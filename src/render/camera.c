@@ -2,6 +2,7 @@
 #include "render/aow_render.h"
 
 #include <math.h>
+#include <stdint.h>
 
 static double clamp(double value, double low, double high)
 {
@@ -123,8 +124,9 @@ void aow_camera_interpolated(const aow_camera_t *cam, double alpha, double *x, d
 
 void aow_camera_hex_to_world(const aow_camera_t *cam, int32_t col, int32_t row, double *x, double *y)
 {
-    *x = (col + ((row & 1) ? 0.5 : 0.0)) * cam->hex_w;
-    *y = row * cam->hex_row_step;
+    double col_step = cam->hex_w * 0.6875;
+    *x = col * col_step;
+    *y = (row + ((col & 1) ? 0.5 : 0.0)) * cam->hex_row_step;
 }
 
 static int32_t coordinate(double value)
@@ -134,16 +136,27 @@ static int32_t coordinate(double value)
 
 void aow_camera_world_to_hex(const aow_camera_t *cam, double x, double y, int32_t *col, int32_t *row)
 {
-    double r = y / cam->hex_row_step;
-    double q = x / cam->hex_w - r * 0.5;
-    double s = -q - r;
-    double rq = round(q), rr = round(r), rs = round(s);
-    double dq = fabs(rq - q), dr = fabs(rr - r), ds = fabs(rs - s);
-    /* Restore q+r+s=0 by correcting the component with the largest error. */
-    if (dq > dr && dq > ds) rq = -rr - rs;
-    else if (dr > ds) rr = -rq - rs;
-    *col = coordinate(rq + floor(rr * 0.5));
-    *row = coordinate(rr);
+    double col_step = cam->hex_w * 0.6875;
+    double rx = cam->hex_w * 0.5, ry = cam->hex_row_step * 0.5;
+    if (!(rx > 0 && ry > 0)) { *col = 0; *row = 0; return; }
+    int32_t c0 = coordinate(floor(x / col_step + 0.5));
+    int32_t r0 = coordinate(floor(y / cam->hex_row_step - ((c0 & 1) ? 0.5 : 0.0) + 0.5));
+    int32_t best_c = c0, best_r = r0;
+    double best_d = HUGE_VAL;
+    for (int dc = -1; dc <= 1; ++dc) {
+        for (int dr = -1; dr <= 1; ++dr) {
+            int32_t c = coordinate((double)((int64_t)c0 + dc));
+            int32_t r = coordinate((double)((int64_t)r0 + dr));
+            double cx, cy, dx, dy, d;
+            aow_camera_hex_to_world(cam, c, r, &cx, &cy);
+            dx = fabs(x - cx) / rx;
+            dy = fabs(y - cy) / ry;
+            d = fmax(dy, dx + 0.625 * dy);
+            if (d < best_d) { best_d = d; best_c = c; best_r = r; }
+        }
+    }
+    *col = best_c;
+    *row = best_r;
 }
 
 void aow_camera_world_to_screen(const aow_camera_t *cam, double x, double y, double *sx, double *sy)
@@ -177,13 +190,14 @@ aow_hex_bounds_t aow_camera_visible_hex_rect(const aow_camera_t *cam, uint32_t m
     if (!map_w || !map_h || !cam->viewport_w || !cam->viewport_h)
         return (aow_hex_bounds_t){0, 0, -1, -1};
     /* Allow a full overlap frame in either direction and the odd row offset. */
+    double col_step = cam->hex_w * 0.6875;
     double mx = fmax(cam->hex_w, AOW_WATER_FRAME_W) + cam->hex_w * 0.5;
-    double my = fmax(cam->hex_h, AOW_WATER_FRAME_H);
+    double my = fmax(cam->hex_h, AOW_WATER_FRAME_H) + cam->hex_row_step * 0.5;
     double right = cam->x + cam->viewport_w / cam->zoom;
     double bottom = cam->y + cam->viewport_h / cam->zoom;
-    double min_col = floor((cam->x - mx) / cam->hex_w);
+    double min_col = floor((cam->x - mx) / col_step);
     double min_row = floor((cam->y - my) / cam->hex_row_step);
-    double max_col = ceil((right + mx) / cam->hex_w);
+    double max_col = ceil((right + mx) / col_step);
     double max_row = ceil((bottom + my) / cam->hex_row_step);
     if (max_col < 0 || max_row < 0 || min_col > map_w - 1 || min_row > map_h - 1)
         return (aow_hex_bounds_t){1, 1, 0, 0};

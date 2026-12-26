@@ -78,6 +78,7 @@ static bool test_camera_pan_zoom_culling(void)
 {
     aow_camera_t cam;
     double x, y, sx, sy, x0, y0, z, ix, iy, iz;
+    int32_t col2, row2;
     const double zooms[] = {0.5, 2.5, 4.0};
     aow_camera_init(&cam, 640, 480, 0.1);
     CHECK(cam.zoom == 0.5);
@@ -95,8 +96,9 @@ static bool test_camera_pan_zoom_culling(void)
     aow_camera_interpolated(&cam, 0.5, &ix, &iy, &iz);
     aow_camera_interpolated(&cam, 1, &x, &y, &z);
     CHECK(fabs(ix * 2 - x) < 1e-6 && fabs(iy * 2 - y) < 1e-6 && iz == z);
+    aow_camera_world_to_hex(&cam, 23.0, 0.0, &col2, &row2); CHECK(col2 == 0 && row2 == 0);
+    aow_camera_world_to_hex(&cam, 25.0, 16.0, &col2, &row2); CHECK(col2 == 1 && row2 == 0);
     for (int32_t row = 2; row <= 3; ++row) {
-        int32_t col2, row2;
         aow_camera_hex_to_world(&cam, 5, row, &x, &y);
         aow_camera_world_to_hex(&cam, x, y, &col2, &row2); CHECK(col2 == 5 && row2 == row);
         aow_camera_world_to_screen(&cam, x, y, &sx, &sy);
@@ -119,7 +121,7 @@ static bool test_camera_pan_zoom_culling(void)
     aow_camera_pan_to(&cam, -20, -20, true);
     wide = aow_camera_visible_hex_rect(&cam, 24, 18);
     CHECK(wide.min_col == 0 && wide.min_row == 0 && wide.max_col < 24 && wide.max_row < 18);
-    aow_camera_pan_to(&cam, 900, 550, true);
+    aow_camera_pan_to(&cam, 700, 450, true);
     wide = aow_camera_visible_hex_rect(&cam, 24, 18);
     CHECK(wide.max_col == 23 && wide.max_row == 17 && wide.min_col >= 0 && wide.min_row >= 0);
     return true;

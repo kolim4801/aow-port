@@ -152,14 +152,14 @@ void aow_soft_draw_hex(aow_surface_t *s, double cx, double cy, double w, double 
         int32_t top = bounded(ceil(cy - ry - 0.5), 0, s->height);
         int32_t end = bounded(ceil(cy + ry - 0.5), 0, s->height);
         for (int32_t y = top; y < end; ++y) {
-            double span = rx * fmin(1.0, 2.0 - 4.0 * fabs(y + 0.5 - cy) / h);
+            double span = rx * (1.0 - 0.625 * fmin(1.0, fabs(y + 0.5 - cy) / ry));
             int32_t l = bounded(ceil(cx - span - 0.5), 0, s->width);
             int32_t r = bounded(ceil(cx + span - 0.5), 0, s->width);
             for (int32_t x = l; x < r; ++x) blend(pixel(s, x, y), fill);
         }
     }
     if (!stroke.a) return;
-    const double vx[] = {0, 1, 1, 0, -1, -1}, vy[] = {-1, -0.5, 0.5, 1, 0.5, -0.5};
+    const double vx[] = {-0.375, 0.375, 1.0, 0.375, -0.375, -1.0}, vy[] = {-1.0, -1.0, 0.0, 1.0, 1.0, 0.0};
     int32_t x[6], y[6];
     for (int i = 0; i < 6; ++i) {
         x[i] = bounded(round(cx + rx * vx[i]), INT32_MIN, INT32_MAX);

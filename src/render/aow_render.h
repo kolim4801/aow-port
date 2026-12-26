@@ -10,7 +10,7 @@
 struct SDL_Texture;
 
 enum {
-    AOW_HEX_TILE_W = 44, AOW_HEX_TILE_H = 48, AOW_HEX_ROW_STEP = 36,
+    AOW_HEX_TILE_W = 48, AOW_HEX_TILE_H = 32, AOW_HEX_ROW_STEP = 32,
     AOW_EARTH_FRAME_W = 86, AOW_EARTH_FRAME_H = 69,
     AOW_WATER_FRAME_W = 86, AOW_WATER_FRAME_H = 84
 };
@@ -204,6 +204,8 @@ typedef struct {
     aow_ilb_t terrain[AOW_TERRAIN_LAVA + 1], features[7];
     aow_ilb_t earth, water, city, flags, font;
     aow_ilb_t cities[4];
+    struct aow_hex_extra_lib { char *path; aow_ilb_t lib; } *extra_libs;
+    size_t extra_lib_count, extra_lib_cap;
     bool has_terrain[AOW_TERRAIN_LAVA + 1], has_features[7];
     bool has_earth, has_water, has_city, has_flags, has_font, has_cities[4];
 } aow_hex_renderer_t;
@@ -281,6 +283,7 @@ const aow_render_telemetry_t *aow_renderer_telemetry(const aow_renderer_t *rende
 
 bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, aow_vfs_t *vfs);
 void aow_hex_renderer_destroy(aow_hex_renderer_t *hex);
+const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *ilb_path, uint32_t slot_index);
 bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                            const aow_camera_t *camera);
 bool aow_hex_renderer_draw_minimap(const aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
