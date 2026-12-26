@@ -1,0 +1,308 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#ifndef AOW_UI_H
+#define AOW_UI_H
+
+#include "input/aow_input.h"
+#include "render/aow_render.h"
+
+#include "audio/aow_audio.h"
+#include "editor/aow_editor.h"
+#include "net/aow_net.h"
+#include "rmg/aow_rmg.h"
+#include "sim/aow_sim.h"
+
+typedef enum {
+    AOW_SCREEN_TITLE, AOW_SCREEN_CAMPAIGN, AOW_SCREEN_SCENARIO,
+    AOW_SCREEN_RMG_SETUP, AOW_SCREEN_NGPLUS_SETUP, AOW_SCREEN_MP_LOBBY,
+    AOW_SCREEN_MOD_MANAGER, AOW_SCREEN_SETTINGS, AOW_SCREEN_STRATEGIC,
+    AOW_SCREEN_CITY, AOW_SCREEN_SPELLBOOK, AOW_SCREEN_DIPLOMACY,
+    AOW_SCREEN_HERO, AOW_SCREEN_TACTICAL, AOW_SCREEN_HOTSEAT_HANDOVER,
+    AOW_SCREEN_EDITOR, AOW_SCREEN_VICTORY
+} aow_ui_screen_t;
+
+typedef struct {
+    bool (*run_strategic_turn)(aow_sim_t *sim, int32_t player, bool smart_ai, void *user);
+    bool (*run_tactical_turn)(aow_sim_t *sim, int32_t side, bool smart_ai, void *user);
+    void *user;
+} aow_ui_ai_hook_t;
+
+typedef struct {
+    bool headless, start_in_editor, vanilla_rules, smart_ai;
+    const char *data_dir, *user_dir, *mods_dir, *screenshot_dir;
+    const char *input_script_path, *replay_path, *pbem_passphrase;
+    uint32_t width, height;
+    bool capture_internal_enabled;
+    uint64_t capture_internal_frame;
+    const char *capture_internal_path;
+    uint16_t host_port;
+    const char *join_endpoint;
+    aow_vfs_t *vfs;               /* Optional, borrowed. */
+    const aow_options_t *options;  /* Optional initial settings. */
+    aow_ui_ai_hook_t ai_hook;
+} aow_ui_config_t;
+
+typedef enum {
+    AOW_UI_ASSET_WMBACKG, AOW_UI_ASSET_CITYWIN, AOW_UI_ASSET_FACTIONS,
+    AOW_UI_ASSET_BOOKWIN, AOW_UI_ASSET_RELFR, AOW_UI_ASSET_VICTORY,
+    AOW_UI_ASSET_AGE10TB, AOW_UI_ASSET_COUNT
+} aow_ui_asset_id_t;
+
+typedef struct {
+    aow_ilb_t library;
+    bool loaded;
+    uint32_t slot;
+    char sprite_key[48];
+} aow_ui_asset_t;
+
+typedef struct aow_ui_session aow_ui_session_t;
+
+typedef struct {
+    aow_renderer_t *renderer;
+    const aow_ilb_t *font;
+    int ui_scale;
+    int32_t mouse_x, mouse_y, click_x, click_y;
+    bool mouse_valid, clicked, down, touch_tap, confirm, cancel;
+    int direction_x, direction_y, wheel;
+    int focus, item_count, previous_items, drag_item;
+    bool drawing, interactive, modal_open;
+    bool backspace;
+    char text_input[AOW_INPUT_TEXT_CAPACITY];
+    char tooltip[192];
+    aow_rect_t list_rect;
+    int list_first, list_rows, list_base;
+} aow_ui_ctx_t;
+
+/* Feed resolved actions before begin. When forwarding SDL events, use
+ * aow_ui_ctx_event for text, wheel and mouse hold state, and the input context
+ * for semantic actions (including click/tap). Coordinates are window pixels. */
+void aow_ui_ctx_action(aow_ui_ctx_t *ctx, const aow_input_action_t *action);
+bool aow_ui_ctx_event(aow_ui_ctx_t *ctx, const union SDL_Event *event);
+void aow_ui_ctx_begin(aow_ui_ctx_t *ctx, aow_renderer_t *renderer,
+                      int ui_scale, const aow_ilb_t *font);
+void aow_ui_ctx_end(aow_ui_ctx_t *ctx);
+int32_t aow_ui_scaled(const aow_ui_ctx_t *ctx, int32_t pixels);
+void aow_ui_draw_panel(aow_ui_ctx_t *ctx, aow_rect_t rect, aow_color_t color);
+void aow_ui_draw_banner(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *title);
+void aow_ui_draw_backdrop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, aow_rect_t rect);
+void aow_ui_draw_text(aow_ui_ctx_t *ctx, int32_t x, int32_t y,
+                      const char *text, aow_color_t color);
+void aow_ui_draw_label(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *text,
+                       aow_color_t color);
+bool aow_ui_button(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *label);
+bool aow_ui_slider(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *label,
+                   int *value, int min, int max);
+bool aow_ui_checkbox(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *label, bool *value);
+bool aow_ui_cycle(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *label,
+                  int *index, const char *const *choices, int count);
+bool aow_ui_text_field(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *label,
+                       char *text, size_t capacity, bool secret);
+void aow_ui_list_begin(aow_ui_ctx_t *ctx, aow_rect_t rect, int count, int *scroll);
+bool aow_ui_list_item(aow_ui_ctx_t *ctx, int index, const char *label, bool selected);
+void aow_ui_progress_bar(aow_ui_ctx_t *ctx, aow_rect_t rect, double fraction);
+bool aow_ui_modal(aow_ui_ctx_t *ctx, const char *message);
+void aow_ui_tooltip(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *text);
+void aow_ui_draw_tooltip(aow_ui_ctx_t *ctx);
+const char *aow_ui_tr(const aow_ui_session_t *session, const char *key);
+void aow_ui_assets_load(aow_ui_session_t *session);
+void aow_ui_assets_free(aow_ui_session_t *session);
+
+typedef struct {
+    const char *path;
+    aow_campaign_t data;
+    bool loaded;
+} aow_ui_campaign_entry_t;
+
+typedef struct {
+    aow_ui_campaign_entry_t entries[2];
+    int selected, node_scroll, briefing_scroll;
+    bool scanned;
+} aow_ui_campaign_state_t;
+
+typedef struct {
+    aow_vfs_list_t files;
+    int selected, scroll;
+    aow_map_t preview;
+    bool scanned, has_preview;
+} aow_ui_scenario_state_t;
+
+typedef struct {
+    char seed[24];
+    bool initialized;
+    int tab;
+    aow_rmg_stats_t stats;
+} aow_ui_rmg_state_t;
+
+typedef struct {
+    int tier;
+    uint32_t modifiers;
+    bool initialized;
+} aow_ui_ngplus_state_t;
+
+typedef struct {
+    int tab, seat, seat_scroll, host_scroll, recipient;
+    bool initialized, net_initialized, allied_coop, launch_pending;
+    char port[8], endpoint[64], pbem_path[512], passphrase[128];
+    uint8_t session_id[AOW_MP_SESSION_ID_SIZE];
+    bool has_session_id;
+    uint64_t last_probe_ms;
+} aow_ui_mp_state_t;
+
+typedef struct {
+    aow_dir_list_t entries;
+    int selected, scroll;
+    char name[96], version[48], description[256], save_path[64];
+    bool scanned, dirty;
+} aow_ui_mod_state_t;
+
+typedef struct {
+    aow_hex_render_map_t map;
+    aow_sim_path_t path;
+    aow_hex_render_unit_t *render_units;
+    size_t render_unit_cap;
+    aow_hex_path_step_t *render_path;
+    size_t render_path_cap;
+    size_t cell_cap;
+    uint32_t stack_id;
+    aow_sim_pos_t hover, selection;
+    aow_rect_t minimap_rect;
+    bool show_minimap, show_grid;
+} aow_ui_strategic_state_t;
+
+typedef struct { size_t index; int scroll, tab; } aow_ui_detail_state_t;
+
+typedef struct {
+    aow_hex_render_map_t map;
+    aow_hex_render_unit_t *render_units;
+    size_t render_unit_cap;
+    aow_hex_path_step_t *render_path;
+    size_t render_path_cap;
+    size_t cell_cap;
+    uint32_t unit_id, target_id;
+    aow_sim_pos_t hover;
+    aow_sim_bitset_t highlights;
+    int log_scroll;
+} aow_ui_tactical_state_t;
+
+typedef struct {
+    int palette_scroll, rules_scroll, rules_tab;
+    aow_editor_tool_t tool;
+    int32_t palette_id;
+    unsigned brush_radius;
+} aow_ui_editor_state_t;
+
+struct aow_ui_session {
+    aow_ui_config_t config;
+    aow_renderer_t renderer;
+    aow_hex_renderer_t hex_renderer;
+    aow_audio_t *audio;
+    aow_input_ctx_t input;
+    aow_ui_ctx_t ui;
+    aow_vfs_t *vfs;
+    bool owns_vfs;
+    aow_ruleset_t rules;
+    bool has_rules;
+    aow_sim_t sim;
+    bool has_sim;
+    aow_campaign_session_t campaign;
+    aow_editor_t editor;
+    bool editor_initialized;
+    aow_mp_session_config_t mp_config;
+    aow_hotseat_handover_t handover;
+    aow_turn_coordinator_t turn_coord;
+    aow_lan_host_t *lan_host;
+    aow_lan_client_t *lan_client;
+    aow_lan_discovery_host_t *lan_disc_host;
+    aow_lan_discovery_client_t *lan_disc_client;
+    aow_sync_tracker_t sync_tracker;
+    aow_rmg_config_t rmg_config;
+    aow_options_t options;
+    aow_mld_t *dict_aow, *dict_resstr;
+    aow_ui_asset_t assets[AOW_UI_ASSET_COUNT];
+    aow_ui_ai_hook_t ai_hook;
+    aow_ui_screen_t screen, prev_screen;
+    bool running, quit_requested;
+    aow_tick_clock_t clock;
+    uint64_t frame_count, sim_ticks;
+    aow_input_script_t input_script;
+    aow_replay_t replay;
+    bool has_input_script, has_replay, capture_requested, capture_internal_done;
+    char screenshot_path[512];
+    aow_music_cue_t music_cue;
+    bool has_music_cue;
+    char status[256], modal_message[256];
+    uint64_t status_until_ms;
+    struct { bool confirm_quit; } title;
+    aow_ui_campaign_state_t campaign_ui;
+    aow_ui_scenario_state_t scenario;
+    aow_ui_rmg_state_t rmg;
+    aow_ui_ngplus_state_t ngplus;
+    aow_ui_mp_state_t mp;
+    aow_ui_mod_state_t mods;
+    struct { int tab; bool dirty; } settings;
+    aow_ui_strategic_state_t strategic;
+    aow_ui_detail_state_t city, spellbook, diplomacy, hero;
+    aow_ui_tactical_state_t tactical;
+    aow_ui_editor_state_t editor_ui;
+    struct { int32_t winner; uint32_t turns; int scroll; } victory;
+};
+
+void aow_ui_config_defaults(aow_ui_config_t *config);
+bool aow_ui_session_init(aow_ui_session_t *session, const aow_ui_config_t *config);
+void aow_ui_session_set_screen(aow_ui_session_t *session, aow_ui_screen_t screen);
+bool aow_ui_session_step_frame(aow_ui_session_t *session, uint64_t now_ns);
+bool aow_ui_session_render(aow_ui_session_t *session);
+int aow_ui_session_run_loop(aow_ui_session_t *session);
+void aow_ui_session_destroy(aow_ui_session_t *session);
+bool aow_ui_session_start_rmg(aow_ui_session_t *session);
+bool aow_ui_session_start_scenario_vfs(aow_ui_session_t *session, const char *path);
+bool aow_ui_session_start_scenario_file(aow_ui_session_t *session, const char *path);
+bool aow_ui_session_start_campaign(aow_ui_session_t *session, const char *path);
+bool aow_ui_session_start_lan(aow_ui_session_t *session, uint16_t port, const char *endpoint);
+bool aow_ui_session_quicksave(aow_ui_session_t *session);
+bool aow_ui_session_quickload(aow_ui_session_t *session);
+bool aow_ui_session_autosave(aow_ui_session_t *session);
+bool aow_ui_session_capture_f12(aow_ui_session_t *session);
+void aow_ui_session_play_ui_sfx(aow_ui_session_t *session, const char *path);
+
+/* Frontend update consumes the widget input. Render only draws. Release the
+ * browser allocations before destroying the session VFS. */
+void aow_ui_screens_free(aow_ui_session_t *session);
+void aow_ui_title_update(aow_ui_session_t *session);
+void aow_ui_title_render(aow_ui_session_t *session);
+void aow_ui_campaign_update(aow_ui_session_t *session);
+void aow_ui_campaign_render(aow_ui_session_t *session);
+void aow_ui_scenario_update(aow_ui_session_t *session);
+void aow_ui_scenario_render(aow_ui_session_t *session);
+void aow_ui_rmg_setup_update(aow_ui_session_t *session);
+void aow_ui_rmg_setup_render(aow_ui_session_t *session);
+void aow_ui_ngplus_setup_update(aow_ui_session_t *session);
+void aow_ui_ngplus_setup_render(aow_ui_session_t *session);
+void aow_ui_mp_lobby_update(aow_ui_session_t *session);
+void aow_ui_mp_lobby_render(aow_ui_session_t *session);
+void aow_ui_mod_manager_update(aow_ui_session_t *session);
+void aow_ui_mod_manager_render(aow_ui_session_t *session);
+void aow_ui_settings_update(aow_ui_session_t *session);
+void aow_ui_settings_render(aow_ui_session_t *session);
+void aow_ui_strategic_update(aow_ui_session_t *session);
+void aow_ui_strategic_render(aow_ui_session_t *session);
+bool aow_ui_strategic_sync_map(aow_ui_session_t *session);
+void aow_ui_strategic_free(aow_ui_session_t *session);
+void aow_ui_tactical_free(aow_ui_session_t *session);
+void aow_ui_city_update(aow_ui_session_t *session);
+void aow_ui_city_render(aow_ui_session_t *session);
+void aow_ui_spellbook_update(aow_ui_session_t *session);
+void aow_ui_spellbook_render(aow_ui_session_t *session);
+void aow_ui_diplomacy_update(aow_ui_session_t *session);
+void aow_ui_diplomacy_render(aow_ui_session_t *session);
+void aow_ui_hero_update(aow_ui_session_t *session);
+void aow_ui_hero_render(aow_ui_session_t *session);
+void aow_ui_hotseat_handover_update(aow_ui_session_t *session);
+void aow_ui_hotseat_handover_render(aow_ui_session_t *session);
+void aow_ui_tactical_update(aow_ui_session_t *session);
+void aow_ui_tactical_render(aow_ui_session_t *session);
+void aow_ui_victory_update(aow_ui_session_t *session);
+void aow_ui_victory_render(aow_ui_session_t *session);
+void aow_ui_editor_update(aow_ui_session_t *session);
+void aow_ui_editor_render(aow_ui_session_t *session);
+
+#endif

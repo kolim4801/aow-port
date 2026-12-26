@@ -1,0 +1,880 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "sim/aow_sim.h"
+#include "platform/aow_platform.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+const aow_hex_t aow_sim_def_pos[6][AOW_SIM_STACK_MAX] = {
+    {{32,26},{30,27},{34,27},{32,28},{28,28},{36,28},{30,29},{34,29}},
+    {{34,27},{36,28},{32,26},{38,29},{30,27},{36,30},{32,28},{34,29}},
+    {{36,30},{34,31},{38,29},{32,32},{36,28},{30,31},{34,29},{32,30}},
+    {{32,32},{34,31},{30,31},{32,30},{36,30},{28,30},{34,29},{30,29}},
+    {{30,31},{28,30},{32,32},{26,29},{34,31},{28,28},{32,30},{30,29}},
+    {{28,28},{30,27},{26,29},{32,26},{28,30},{34,27},{30,29},{32,28}}
+};
+
+static bool bit_init(aow_sim_bitset_t *b, size_t n)
+{
+    if (n > SIZE_MAX - 7u) return false;
+    b->bit_count = n;
+    b->bits = n ? aow_calloc((n + 7u) / 8u, 1) : NULL;
+    return n == 0 || b->bits != NULL;
+}
+
+static bool copy_string(char **dst, const char *src)
+{
+    *dst = src ? aow_strdup(src) : NULL;
+    return !src || *dst;
+}
+
+static bool sim_map_clone(aow_map_t *dst, const aow_map_t *src)
+{
+    size_t i, n;
+    aow_map_t t = *src;
+    t.title = t.description = t.notes = t.author = t.hss_ref = NULL;
+    t.players = NULL; t.player_count = 0;
+    t.structures = NULL; t.structure_count = 0;
+    t.units = NULL; t.unit_count = 0;
+    t.events = NULL; t.event_count = 0;
+    for (i = 0; i < AOW_MAP_MAX_LEVELS; ++i) t.levels[i].hexes = NULL;
+    if (src->level_count > AOW_MAP_MAX_LEVELS) goto fail;
+    if (!copy_string(&t.title, src->title) || !copy_string(&t.description, src->description) ||
+        !copy_string(&t.notes, src->notes) || !copy_string(&t.author, src->author) ||
+        !copy_string(&t.hss_ref, src->hss_ref)) goto fail;
+    for (i = 0; i < src->level_count; ++i) {
+        n = (size_t)src->levels[i].width * src->levels[i].height;
+        if (n) {
+            if (!src->levels[i].hexes) goto fail;
+            t.levels[i].hexes = aow_malloc(n * sizeof(*t.levels[i].hexes));
+            if (!t.levels[i].hexes) goto fail;
+            memcpy(t.levels[i].hexes, src->levels[i].hexes, n * sizeof(*t.levels[i].hexes));
+        }
+    }
+#define CLONE_ARRAY(field, count) do { \
+    if (src->count) { \
+        if (!src->field) goto fail; \
+        t.field = aow_calloc(src->count, sizeof(*t.field)); \
+        if (!t.field) goto fail; \
+        t.count = src->count; \
+    } \
+} while (0)
+    CLONE_ARRAY(players, player_count);
+    for (i = 0; i < t.player_count; ++i) {
+        t.players[i] = src->players[i]; t.players[i].name = NULL;
+        if (!copy_string(&t.players[i].name, src->players[i].name)) goto fail;
+    }
+    CLONE_ARRAY(structures, structure_count);
+    for (i = 0; i < t.structure_count; ++i) {
+        t.structures[i] = src->structures[i]; t.structures[i].name = NULL;
+        if (!copy_string(&t.structures[i].name, src->structures[i].name)) goto fail;
+    }
+    CLONE_ARRAY(units, unit_count);
+    for (i = 0; i < t.unit_count; ++i) {
+        t.units[i] = src->units[i]; t.units[i].name = t.units[i].nickname = NULL;
+        if (!copy_string(&t.units[i].name, src->units[i].name) ||
+            !copy_string(&t.units[i].nickname, src->units[i].nickname)) goto fail;
+    }
+    CLONE_ARRAY(events, event_count);
+    for (i = 0; i < t.event_count; ++i) {
+        t.events[i] = src->events[i]; t.events[i].title = t.events[i].payload = NULL;
+        if (!copy_string(&t.events[i].title, src->events[i].title) ||
+            !copy_string(&t.events[i].payload, src->events[i].payload)) goto fail;
+    }
+#undef CLONE_ARRAY
+    *dst = t;
+    return true;
+fail:
+    aow_map_free(&t);
+    return false;
+}
+
+void aow_sim_free(aow_sim_t *s)
+{
+    size_t i;
+    if (!s) return;
+    for (i = 0; i < s->unit_count; ++i) aow_free(s->units[i].abilities.bits);
+    for (i = 0; i < s->player_count; ++i) {
+        aow_free(s->players[i].name); aow_free(s->players[i].unlocked_spells.bits);
+        aow_free(s->players[i].shroud.bits); aow_free(s->players[i].fog);
+    }
+    for (i = 0; i < s->city_count; ++i) {
+        aow_free(s->cities[i].name); aow_free(s->cities[i].production_queue);
+    }
+    aow_map_free(&s->map);
+    if (s->battle.has_map) aow_map_free(&s->battle.map);
+    aow_campaign_free(&s->campaign.campaign);
+    aow_free(s->campaign.filename); aow_free(s->campaign.selected_heroes);
+    aow_free(s->campaign.selected_items); aow_free(s->ngplus.veterans);
+    aow_free(s->ngplus.unlocked_spells.bits); aow_free(s->ngplus.legendary_artifacts);
+    aow_free(s->units); aow_free(s->stacks); aow_free(s->cities);
+    aow_free(s->players); aow_free(s->heroes); aow_free(s->autosave_dir);
+    memset(s, 0, sizeof(*s));
+}
+
+bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
+                           const aow_ruleset_t *rules, uint64_t seed, bool vanilla_rules)
+{
+    aow_sim_t t = {0};
+    size_t i, j;
+    if (!out || !map || map->unit_count > UINT32_MAX || map->unit_count > INT32_MAX) return false;
+    if (!sim_map_clone(&t.map, map)) goto fail;
+    t.rules = rules; aow_rng_seed(&t.rng, seed);
+    t.bugfixes = aow_bugfix_flags_defaults(vanilla_rules);
+    t.turn = map->day_turn ? map->day_turn : 1; t.active_player = map->active_player;
+    t.simultaneous_turns = map->play_mode == 2; t.winner_player = -1; t.next_combat_id = 1;
+    for (i = 0; i < map->level_count; ++i)
+        t.hex_count += (size_t)map->levels[i].width * map->levels[i].height;
+    t.players = aow_calloc(map->player_count, sizeof(*t.players));
+    if (map->player_count && !t.players) goto fail;
+    t.player_count = map->player_count;
+    for (i = 0; i < t.player_count; ++i) {
+        aow_sim_player_t *p = &t.players[i]; const aow_map_player_t *m = &map->players[i];
+        p->id = m->player_id; p->race_id = m->race_id; p->alignment = (aow_alignment_t)m->alignment;
+        if (p->alignment > AOW_ALIGN_NONE) p->alignment = AOW_ALIGN_NONE;
+        if (!copy_string(&p->name, m->name)) goto fail;
+        p->is_ai = m->is_ai; p->ai_difficulty = m->ai_difficulty;
+        p->is_independent = m->is_independent; p->alive = m->status == 0;
+        p->gold = m->gold; p->mana = m->mana; p->research_pool = m->research_points;
+        p->researching_spell_id = m->researching_spell_id;
+        memcpy(p->diplomacy, m->diplomacy, sizeof(p->diplomacy));
+        p->casting_limit = m->casting_limit > 0 ? m->casting_limit : 15;
+        p->casting_points = p->casting_limit; p->research_percent = 50; p->leader_unit_id = AOW_SIM_NO_ID;
+        if (!bit_init(&p->unlocked_spells, rules && rules->spell_count > 64 ? rules->spell_count : 64) ||
+            !bit_init(&p->shroud, t.hex_count)) goto fail;
+        if (t.hex_count) memset(p->shroud.bits, 0xff, (t.hex_count + 7u) / 8u);
+        p->fog = aow_calloc(t.hex_count, sizeof(*p->fog));
+        if (t.hex_count && !p->fog) goto fail;
+    }
+    t.cities = aow_calloc(map->structure_count, sizeof(*t.cities));
+    if (map->structure_count && !t.cities) goto fail;
+    t.city_count = map->structure_count;
+    for (i = 0; i < t.city_count; ++i) {
+        const aow_map_structure_t *m = &map->structures[i]; aow_sim_city_t *c = &t.cities[i];
+        aow_city_rules_state_t cs = {0};
+        c->structure_index = i; c->kind = m->kind; if (!copy_string(&c->name, m->name)) goto fail;
+        c->x = m->x; c->y = m->y; c->level = m->level; c->owner = m->owner_player;
+        c->race_id = m->race_id; c->city_size = m->city_size; c->population = m->population;
+        c->gold_bonus = m->gold_bonus; c->mana_bonus = m->mana_bonus; c->walls = m->walls;
+        c->wall_hp = m->walls == AOW_WALL_STONE ? 13 : m->walls == AOW_WALL_WOOD ? 7 : 0;
+        c->crops = m->city_size ? (int32_t)m->city_size * 2 : 2;
+        c->production_unit_id = m->production_item_id;
+        cs.tier = m->city_size; cs.walls = (uint8_t)m->walls; cs.crops = c->crops; cs.population = c->population;
+        c->morale = aow_city_morale(&cs, 0); c->civil_status = aow_city_civil_status(c->morale, cs.relation_tier);
+        c->has_link = m->has_link; c->dst_x = m->dst_x; c->dst_y = m->dst_y; c->dst_level = m->dst_level;
+    }
+    t.units = aow_calloc(map->unit_count, sizeof(*t.units));
+    t.stacks = aow_calloc(map->unit_count, sizeof(*t.stacks));
+    t.heroes = aow_calloc(map->unit_count, sizeof(*t.heroes));
+    if (map->unit_count && (!t.units || !t.stacks || !t.heroes)) goto fail;
+    t.unit_count = map->unit_count;
+    for (i = 0; i < t.unit_count; ++i) {
+        const aow_map_unit_t *m = &map->units[i]; aow_sim_unit_t *u = &t.units[i];
+        const aow_unit_def_t *d = NULL;
+        u->id = (uint32_t)i; u->def_index = -1; u->hero_index = -1; u->resource_id = m->resource_id;
+        u->owner = m->owner_player; u->x = m->x; u->y = m->y; u->level = m->level; u->facing = m->facing;
+        u->xp = m->xp; u->morale = m->morale; u->is_leader = m->is_leader; u->map_unit_index = (int32_t)i;
+        u->stats = (aow_unit_stats_t){10,24,3,3,3,3}; u->movement = AOW_MOVE_WALK;
+        u->vision = 4; u->damage_types = AOW_DAMAGE_PHYSICAL;
+        if (rules) for (j = 0; j < rules->unit_count; ++j) if (rules->units[j].resource.id == m->resource_id) {
+            d = &rules->units[j]; u->def_index = (int32_t)j; break;
+        }
+        if (d) {
+#define COPY_STAT(f) if (d->stats.f > 0) u->stats.f = d->stats.f
+            COPY_STAT(hp); COPY_STAT(mp); COPY_STAT(attack); COPY_STAT(defense);
+            COPY_STAT(damage); COPY_STAT(resistance);
+#undef COPY_STAT
+            if (d->movement_flags > 0) u->movement = (uint8_t)d->movement_flags;
+            if (d->vision > 0) u->vision = d->vision;
+            u->transport_capacity = d->transport_capacity;
+            if (!bit_init(&u->abilities, d->abilities.bit_count)) goto fail;
+            if (d->abilities.bit_count) {
+                if (!d->abilities.bits) goto fail;
+                memcpy(u->abilities.bits, d->abilities.bits, (d->abilities.bit_count + 7u) / 8u);
+            }
+        }
+        u->stats.attack += m->attack_bonus; u->stats.defense += m->defense_bonus;
+        u->stats.damage += m->damage_bonus; u->stats.hp += m->hp_bonus;
+        u->stats.mp += m->mp_bonus; u->stats.resistance += m->resistance_bonus;
+        u->max_hp = u->stats.hp > 0 ? u->stats.hp : 1;
+        u->max_mp = u->stats.mp > 0 ? u->stats.mp : 1;
+        u->hp = m->hp > 0 ? m->hp : u->max_hp; u->mp = m->mp > 0 ? m->mp : u->max_mp;
+        for (j = 0; j < t.stack_count; ++j) if (t.stacks[j].owner == u->owner && t.stacks[j].x == u->x &&
+            t.stacks[j].y == u->y && t.stacks[j].level == u->level && t.stacks[j].unit_count < AOW_SIM_STACK_MAX) break;
+        if (j == t.stack_count) {
+            aow_sim_stack_t *st = &t.stacks[t.stack_count++];
+            st->id = (uint32_t)j; st->transporter_id = AOW_SIM_NO_ID; st->owner = u->owner;
+            st->x = u->x; st->y = u->y; st->level = u->level;
+        }
+        t.stacks[j].unit_indices[t.stacks[j].unit_count++] = (uint32_t)i; u->stack_id = (uint32_t)j;
+        if (m->is_hero || m->is_leader) {
+            aow_sim_hero_t *h = &t.heroes[t.hero_count];
+            u->hero_index = (int32_t)t.hero_count++; h->unit_id = u->id; h->xp = m->xp; h->level = m->level_num;
+            if (h->level < 1) h->level = 1;
+            h->skill_points = aow_hero_upgrade_points((uint8_t)h->level, 0);
+            for (j = 0; j < AOW_SIM_EQUIPMENT_SLOTS; ++j) h->equipment[j] = -1;
+            for (j = 0; j < AOW_SIM_BACKPACK_SLOTS; ++j) h->backpack[j] = -1;
+            memcpy(h->spell_spheres, m->spell_spheres, sizeof(h->spell_spheres)); h->sphere_count = m->sphere_count;
+        }
+        if (m->is_leader) for (j = 0; j < t.player_count; ++j) if (t.players[j].id == u->owner) {
+            t.players[j].leader_unit_id = u->id; t.players[j].leader_alive = true; break;
+        }
+    }
+    for (i = 0; i < t.player_count; ++i) {
+        const aow_map_player_t *m = &map->players[i];
+        if (t.players[i].leader_unit_id == AOW_SIM_NO_ID && m->leader_unit_idx >= 0 &&
+            (size_t)m->leader_unit_idx < t.unit_count) {
+            t.players[i].leader_unit_id = t.units[m->leader_unit_idx].id;
+            t.players[i].leader_alive = t.units[m->leader_unit_idx].hp > 0;
+        }
+    }
+    aow_sim_update_vision(&t); aow_sim_free(out); *out = t; return true;
+fail:
+    aow_sim_free(&t); return false;
+}
+
+static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level, int32_t radius)
+{
+    size_t p, i, offset = 0, n; const aow_map_level_t *l;
+    if (level < 0 || level >= s->map.level_count || radius < 0) return;
+    for (p = 0; p < s->player_count; ++p) if (s->players[p].id == owner) break;
+    if (p == s->player_count || !s->players[p].fog) return;
+    for (i = 0; i < (size_t)level; ++i) offset += (size_t)s->map.levels[i].width * s->map.levels[i].height;
+    l = &s->map.levels[level]; n = (size_t)l->width * l->height;
+    for (i = 0; i < n; ++i) {
+        aow_hex_t a = {x, y}, b = {(int32_t)(i % l->width), (int32_t)(i / l->width)};
+        if (aow_hex_distance(a, b) <= (uint64_t)radius) {
+            ++s->players[p].fog[offset + i];
+            s->players[p].shroud.bits[(offset + i) / 8u] &= (uint8_t)~(1u << ((offset + i) % 8u));
+        }
+    }
+}
+
+void aow_sim_update_vision(aow_sim_t *s)
+{
+    size_t i; bool darkness;
+    if (!s) return;
+    darkness = (s->ngplus.modifiers & AOW_NGPLUS_ETERNAL_NIGHT) != 0;
+    for (i = 0; i < s->player_count; ++i) if (s->players[i].fog)
+        memset(s->players[i].fog, 0, s->hex_count * sizeof(*s->players[i].fog));
+    for (i = 0; i < s->unit_count; ++i) {
+        const aow_sim_unit_t *u = &s->units[i];
+        if (u->hp > 0) {
+            int32_t v_lvl = u->vision > 4 ? (u->vision - 4) / 2 : 0;
+            aow_vision_radius_t v = aow_unit_vision(v_lvl, u->level != 0, u->dark_vision, darkness, u->true_sight);
+            reveal(s, u->owner, u->x, u->y, u->level, v.main);
+        }
+    }
+    for (i = 0; i < s->city_count; ++i) {
+        const aow_sim_city_t *c = &s->cities[i];
+        if (c->kind == AOW_STRUCTURE_CITY && !c->razed)
+            reveal(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness));
+    }
+}
+
+/* Canonical encoding uses fixed-width little-endian integers and no padding. */
+typedef struct { uint64_t fnv; aow_sha256_ctx_t *sha; } sim_feeder_t;
+static void feed_bytes(sim_feeder_t *f, const void *p, size_t n)
+{
+    if (!n) return;
+    if (f->sha) aow_sha256_update(f->sha, p, n);
+    else f->fnv = aow_fnv1a64_update(f->fnv, p, n);
+}
+static void feed_u8(sim_feeder_t *f, uint8_t v) { feed_bytes(f, &v, 1); }
+static void feed_u32(sim_feeder_t *f, uint32_t v)
+{
+    uint8_t b[4]; for (size_t i = 0; i < 4; ++i) b[i] = (uint8_t)(v >> (8u * i));
+    feed_bytes(f, b, sizeof b);
+}
+static void feed_i32(sim_feeder_t *f, int32_t v) { feed_u32(f, (uint32_t)v); }
+static void feed_u64(sim_feeder_t *f, uint64_t v)
+{
+    feed_u32(f, (uint32_t)v); feed_u32(f, (uint32_t)(v >> 32));
+}
+static void feed_str(sim_feeder_t *f, const char *s)
+{
+    feed_u8(f, s != NULL);
+    if (s) feed_bytes(f, s, strlen(s) + 1);
+}
+static void feed_bitset(sim_feeder_t *f, const aow_sim_bitset_t *b)
+{
+    size_t n = b->bit_count / 8u;
+    feed_u64(f, b->bit_count); feed_bytes(f, b->bits, n);
+    if (b->bit_count % 8u) feed_u8(f, b->bits[n] & (uint8_t)((1u << (b->bit_count % 8u)) - 1u));
+}
+#define U8(x) feed_u8(f, (uint8_t)(x))
+#define U32(x) feed_u32(f, (uint32_t)(x))
+#define I32(x) feed_i32(f, (int32_t)(x))
+#define U64(x) feed_u64(f, (uint64_t)(x))
+#define STR(x) feed_str(f, (x))
+#define BITS(x) feed_bitset(f, &(x))
+static void feed_hero(sim_feeder_t *f, const aow_sim_hero_t *h)
+{
+    U32(h->unit_id); I32(h->xp); I32(h->level); I32(h->skill_points); I32(h->initial_offset);
+    for (size_t i = 0; i < AOW_SIM_EQUIPMENT_SLOTS; ++i) I32(h->equipment[i]);
+    for (size_t i = 0; i < AOW_SIM_BACKPACK_SLOTS; ++i) I32(h->backpack[i]);
+    feed_bytes(f, h->spell_spheres, sizeof h->spell_spheres); U8(h->sphere_count); I32(h->casting_points);
+}
+static void feed_tactical_stack(sim_feeder_t *f, const aow_tactical_stack_t *s)
+{
+    U32(s->stack_id); U8(s->unit_count);
+    for (size_t i = 0; i < s->unit_count; ++i) {
+        U32(s->unit_ids[i]); I32(s->positions[i].x); I32(s->positions[i].y); I32(s->positions[i].level);
+    }
+}
+static void feed_battle(sim_feeder_t *f, const aow_tactical_battle_t *b)
+{
+    U8(b->active); U8(b->has_map); U64(b->combat_id);
+    if (b->has_map) U64(aow_map_compute_hash(&b->map));
+    feed_bytes(f, b->terrain, sizeof b->terrain); I32(b->attacker_player); I32(b->defender_player);
+    feed_tactical_stack(f, &b->attacker); feed_tactical_stack(f, &b->defender);
+    U8(b->attacker_reinforcement_count);
+    for (size_t i = 0; i < b->attacker_reinforcement_count; ++i) feed_tactical_stack(f, &b->attacker_reinforcements[i]);
+    U8(b->defender_reinforcement_count);
+    for (size_t i = 0; i < b->defender_reinforcement_count; ++i) feed_tactical_stack(f, &b->defender_reinforcements[i]);
+    U32(b->round); U32(b->active_side); U32(b->active_unit_index); I32(b->wall_type);
+    I32(b->wall_hp); I32(b->wall_max_hp); U8(b->wall_breached); I32(b->result); U64(b->log_count);
+    for (size_t i = 0; i < b->log_count; ++i) {
+        const aow_combat_log_entry_t *e = &b->log[i];
+        U32(e->round); U32(e->actor_id); U32(e->target_id); I32(e->value); U32(e->event);
+    }
+}
+uint64_t aow_sim_combat_hash(const aow_tactical_battle_t *battle)
+{
+    sim_feeder_t f = {aow_fnv1a64_init(), NULL};
+    if (battle) feed_battle(&f, battle);
+    return f.fnv;
+}
+static void feed_sim(sim_feeder_t *f, const aow_sim_t *s)
+{
+    U32(s->turn); I32(s->active_player); U8(s->simultaneous_turns); U8(s->game_over);
+    I32(s->winner_player); U64(s->sim_tick); U64(s->next_combat_id); U64(aow_rng_get_state(&s->rng));
+    U8(s->bugfixes.fix_mapviewer_showscene_crash); U8(s->bugfixes.fix_ai_blocked_gate_freeze);
+    U8(s->bugfixes.fix_simturn_combat_spell_desync); U8(s->bugfixes.vanilla_rules);
+    U64(aow_map_compute_hash(&s->map)); U64(s->hex_count); U64(s->player_count);
+    for (size_t i = 0; i < s->player_count; ++i) {
+        const aow_sim_player_t *p = &s->players[i];
+        I32(p->id); I32(p->race_id); STR(p->name); I32(p->alignment);
+        U8(p->is_ai); U8(p->is_independent); U8(p->alive); U8(p->defeated); U8(p->turn_ended);
+        U8(p->ai_difficulty); U8(p->research_percent); I32(p->gold); I32(p->mana);
+        I32(p->power_income); I32(p->gold_income); I32(p->mana_income);
+        I32(p->researching_spell_id); I32(p->research_remaining); I32(p->research_pool);
+        BITS(p->unlocked_spells); I32(p->casting_points); I32(p->casting_limit); U64(p->enchantments);
+        for (size_t j = 0; j < AOW_MAP_DIPLOMACY_SLOTS; ++j) I32(p->diplomacy[j]);
+        U32(p->leader_unit_id); U8(p->leader_alive); BITS(p->shroud);
+        for (size_t j = 0; j < s->hex_count; ++j) U32(p->fog[j]);
+    }
+    U64(s->city_count);
+    for (size_t i = 0; i < s->city_count; ++i) {
+        const aow_sim_city_t *c = &s->cities[i];
+        U64(c->structure_index); I32(c->kind); STR(c->name); I32(c->x); I32(c->y); I32(c->level);
+        I32(c->owner); I32(c->race_id); I32(c->city_size); I32(c->population); I32(c->crops);
+        I32(c->gold_bonus); I32(c->mana_bonus); I32(c->walls); I32(c->wall_hp); I32(c->action);
+        I32(c->production_unit_id); I32(c->production_cost_remaining); I32(c->production_turns);
+        U64(c->production_queue_count);
+        for (size_t j = 0; j < c->production_queue_count; ++j) I32(c->production_queue[j]);
+        I32(c->migration_target_race); I32(c->migration_turns); I32(c->civil_status); I32(c->morale);
+        U8(c->anarchy); U8(c->razed); U8(c->explored); U64(c->enchantments); U8(c->has_link);
+        I32(c->dst_x); I32(c->dst_y); I32(c->dst_level);
+    }
+    U64(s->unit_count);
+    for (size_t i = 0; i < s->unit_count; ++i) {
+        const aow_sim_unit_t *u = &s->units[i];
+        U32(u->id); U32(u->stack_id); I32(u->def_index); I32(u->resource_id); I32(u->owner);
+        I32(u->x); I32(u->y); I32(u->level); I32(u->facing); I32(u->hp); I32(u->max_hp);
+        I32(u->mp); I32(u->max_mp); I32(u->xp); I32(u->morale); I32(u->hero_index); I32(u->rank);
+        I32(u->stats.hp); I32(u->stats.mp); I32(u->stats.attack); I32(u->stats.defense);
+        I32(u->stats.damage); I32(u->stats.resistance); BITS(u->abilities);
+        U32(u->damage_types); U32(u->protections); U32(u->immunities); U32(u->weaknesses);
+        U64(u->enchantments); U8(u->movement); U8(u->transport_capacity); I32(u->vision);
+        U8(u->dark_vision); U8(u->true_sight); U8(u->guarding); U8(u->waiting);
+        U8(u->acted); U8(u->moved); U8(u->is_leader); I32(u->map_unit_index);
+    }
+    U64(s->stack_count);
+    for (size_t i = 0; i < s->stack_count; ++i) {
+        const aow_sim_stack_t *st = &s->stacks[i];
+        U32(st->id); U32(st->transporter_id); I32(st->owner); I32(st->x); I32(st->y); I32(st->level);
+        U8(st->unit_count); for (size_t j = 0; j < st->unit_count; ++j) U32(st->unit_indices[j]);
+        U8(st->movement_modifiers.enchanted_roads); U8(st->movement_modifiers.air_mastery);
+        U8(st->movement_modifiers.enemy_air_mastery); U8(st->movement_modifiers.wind_walking);
+        U8(st->movement_modifiers.pathfinding); U8(st->movement_modifiers.slow);
+    }
+    U64(s->hero_count); for (size_t i = 0; i < s->hero_count; ++i) feed_hero(f, &s->heroes[i]);
+    feed_battle(f, &s->battle);
+    U8(s->ngplus.has_leader); feed_hero(f, &s->ngplus.leader); U64(s->ngplus.veteran_count);
+    for (size_t i = 0; i < s->ngplus.veteran_count; ++i) feed_hero(f, &s->ngplus.veterans[i]);
+    BITS(s->ngplus.unlocked_spells); U64(s->ngplus.artifact_count);
+    for (size_t i = 0; i < s->ngplus.artifact_count; ++i) I32(s->ngplus.legendary_artifacts[i]);
+    U32(s->ngplus.realm_tier); U32(s->ngplus.modifiers);
+    U8(s->campaign.active); STR(s->campaign.filename); I32(s->campaign.transfer_points);
+    I32(s->campaign.transfer_points_spent); U64(s->campaign.selected_hero_count);
+    for (size_t i = 0; i < s->campaign.selected_hero_count; ++i) U32(s->campaign.selected_heroes[i]);
+    U64(s->campaign.selected_item_count);
+    for (size_t i = 0; i < s->campaign.selected_item_count; ++i) I32(s->campaign.selected_items[i]);
+    I32(s->campaign.campaign.current_node_id);
+}
+uint64_t aow_sim_hash_fnv64(const aow_sim_t *sim)
+{
+    sim_feeder_t f = {aow_fnv1a64_init(), NULL};
+    if (sim) feed_sim(&f, sim);
+    return f.fnv;
+}
+void aow_sim_hash_sha256(const aow_sim_t *sim, uint8_t out[32])
+{
+    aow_sha256_ctx_t ctx; aow_sha256_digest_t digest;
+    sim_feeder_t f = {0, &ctx};
+    if (!out) return;
+    aow_sha256_init(&ctx); if (sim) feed_sim(&f, sim);
+    aow_sha256_final(&ctx, &digest); memcpy(out, digest.bytes, sizeof digest.bytes);
+}
+#undef U8
+#undef U32
+#undef I32
+#undef U64
+#undef STR
+#undef BITS
+
+bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save)
+{
+    aow_save_t t = {0};
+    size_t i, j;
+    if (!sim || !save || !sim_map_clone(&t.map, &sim->map)) return false;
+    for (i = 0; i < sim->player_count; ++i) {
+        const aow_sim_player_t *p = &sim->players[i];
+        for (j = 0; j < t.map.player_count; ++j) if (t.map.players[j].player_id == p->id) {
+            aow_map_player_t *m = &t.map.players[j];
+            m->gold = p->gold; m->mana = p->mana; m->research_points = p->research_pool;
+            m->researching_spell_id = p->researching_spell_id; m->status = p->alive ? 0 : 1;
+            memcpy(m->diplomacy, p->diplomacy, sizeof m->diplomacy);
+            break;
+        }
+    }
+    for (i = 0; i < sim->city_count; ++i) {
+        const aow_sim_city_t *c = &sim->cities[i];
+        if (c->structure_index < t.map.structure_count) {
+            aow_map_structure_t *m = &t.map.structures[c->structure_index];
+            m->owner_player = (uint8_t)c->owner; m->city_size = (uint8_t)c->city_size;
+            m->population = c->population; m->walls = c->walls;
+            m->production_item_id = c->production_unit_id;
+        }
+    }
+    for (i = 0; i < sim->unit_count; ++i) {
+        const aow_sim_unit_t *u = &sim->units[i];
+        if (u->map_unit_index >= 0 && (size_t)u->map_unit_index < t.map.unit_count) {
+            aow_map_unit_t *m = &t.map.units[u->map_unit_index];
+            m->x = (uint8_t)u->x; m->y = (uint8_t)u->y; m->level = (uint8_t)u->level;
+            m->hp = u->hp; m->mp = u->mp; m->xp = u->xp; m->owner_player = (uint8_t)u->owner;
+        }
+    }
+    t.turn_number = sim->turn; t.active_player = (uint8_t)sim->active_player;
+    t.rng_state = aow_rng_get_state(&sim->rng); t.sim_tick = sim->sim_tick;
+    if (sim->campaign.active) {
+        t.has_campaign_state = true;
+        if (!copy_string(&t.campaign_filename, sim->campaign.filename)) {
+            aow_save_free(&t); return false;
+        }
+        t.campaign_node_id = sim->campaign.campaign.current_node_id;
+        t.campaign_transfer_points = sim->campaign.transfer_points;
+        t.campaign_difficulty = sim->campaign.campaign.difficulty;
+    }
+    t.map.canonical_hash = aow_map_compute_hash(&t.map);
+    t.state_hash = aow_save_compute_hash(&t);
+    aow_save_free(save); *save = t; return true;
+}
+
+bool aow_sim_import_save(aow_sim_t *sim, const aow_save_t *save,
+                         const aow_ruleset_t *rules, bool vanilla_rules)
+{
+    aow_sim_t t = {0};
+    if (!sim || !save || !aow_sim_init_from_map(&t, &save->map, rules,
+                                                save->rng_state, vanilla_rules)) return false;
+    t.turn = save->turn_number; t.active_player = save->active_player;
+    aow_rng_set_state(&t.rng, save->rng_state); t.sim_tick = save->sim_tick;
+    if (save->has_campaign_state) {
+        t.campaign.active = true;
+        if (!copy_string(&t.campaign.filename, save->campaign_filename)) {
+            aow_sim_free(&t); return false;
+        }
+        t.campaign.campaign.current_node_id = save->campaign_node_id;
+        t.campaign.transfer_points = save->campaign_transfer_points;
+        t.campaign.campaign.difficulty = save->campaign_difficulty;
+    }
+    aow_sim_free(sim); *sim = t; return true;
+}
+
+bool aow_sim_trigger_autosave(aow_sim_t *sim)
+{
+    aow_save_t save = {0};
+    bool result;
+    if (!sim) return false;
+    if (!sim->autosave_dir || !*sim->autosave_dir) return true;
+    if (!aow_mkdir_p(sim->autosave_dir) || !aow_sim_export_save(sim, &save)) return false;
+    result = aow_save_write_rolling_autosave(&save, sim->autosave_dir, NULL, 0);
+    sim->autosave_slot = (uint8_t)((sim->autosave_slot % AOW_SAVE_AUTOSAVE_SLOTS) + 1);
+    aow_save_free(&save); return result;
+}
+
+/* One field order for both directions. The write path only reads its shallow
+ * view of the simulation. The read path owns every allocation immediately. */
+typedef struct {
+    aow_writer_t *w;
+    aow_reader_t *r;
+} snapshot_io_t;
+
+#define REQUIRE(expr) do { if (!(expr)) return false; } while (0)
+#define FIELD(type, x) do { \
+    if (io->w) REQUIRE(aow_writer_write_##type(io->w, (x))); \
+    else REQUIRE(aow_reader_read_##type(io->r, &(x))); \
+} while (0)
+#define U8(x) FIELD(u8, x)
+#define U32(x) FIELD(u32, x)
+#define I32(x) FIELD(i32, x)
+#define U64(x) FIELD(u64, x)
+#define BOOL(x) do { \
+    uint8_t flag = (x); U8(flag); REQUIRE(flag <= 1); \
+    if (io->r) (x) = flag != 0; \
+} while (0)
+#define ENUM(x) do { \
+    int32_t code = (int32_t)(x); I32(code); \
+    if (io->r) (x) = code; \
+} while (0)
+#define SIZE(x) do { \
+    uint64_t length = (x); U64(length); REQUIRE(length <= SIZE_MAX); \
+    if (io->r) (x) = (size_t)length; \
+} while (0)
+#define STRING(x) do { \
+    bool present = (x) != NULL; BOOL(present); \
+    if (present && io->w) REQUIRE(aow_writer_write_cstr(io->w, (x))); \
+    else if (present) { \
+        const char *str; \
+        REQUIRE(aow_reader_read_cstr(io->r, &str) && copy_string(&(x), str)); \
+    } \
+} while (0)
+#define BYTES(p, n) do { \
+    size_t bytes = (n); \
+    if (bytes) REQUIRE((io->w ? aow_writer_write_bytes(io->w, p, bytes) \
+                                             : aow_reader_read_bytes(io->r, p, bytes))); \
+} while (0)
+/* Bound allocations by the minimum encoded record size. Publish counts
+ * only after allocation so the normal destructors can unwind short reads. */
+#define ALLOC(p, n, minimum) do { \
+    size_t amount = (n); \
+    REQUIRE(amount <= SIZE_MAX / sizeof *(p)); \
+    if (amount && io->r) { \
+        REQUIRE(amount <= aow_reader_remaining(io->r) / (minimum)); \
+        (p) = aow_calloc(amount, sizeof *(p)); \
+    } \
+    REQUIRE(!amount || (p) != NULL); \
+} while (0)
+#define ARRAY(p, count, minimum) do { \
+    size_t records = (count); SIZE(records); ALLOC(p, records, minimum); \
+    if (io->r) (count) = records; \
+} while (0)
+#define EACH(i, n) for (size_t i = 0; i < (n); ++i)
+
+static bool snapshot_bits(snapshot_io_t *io, aow_sim_bitset_t *b)
+{
+    SIZE(b->bit_count);
+    size_t n = b->bit_count / 8 + (b->bit_count % 8 != 0);
+    ALLOC(b->bits, n, 1);
+    BYTES(b->bits, n);
+    return true;
+}
+
+static bool snapshot_map(snapshot_io_t *io, aow_map_t *m)
+{
+    STRING(m->title); STRING(m->description); STRING(m->notes);
+    STRING(m->author); STRING(m->hss_ref);
+    U32(m->version); U32(m->map_class_id); BOOL(m->is_tactical); BOOL(m->is_editor_save);
+    U8(m->map_width); U8(m->map_height); U8(m->level_count); U8(m->viewed_layer);
+    REQUIRE(m->level_count <= AOW_MAP_MAX_LEVELS);
+    I32(m->camera_x); I32(m->camera_y); I32(m->camera_z); U8(m->active_player);
+    U32(m->day_turn); U32(m->rng_seed); ENUM(m->victory_condition);
+    I32(m->victory_value); I32(m->victory_gold); I32(m->victory_mana);
+    U8(m->independent_ai_mode); U8(m->game_type); U8(m->play_mode);
+    U8(m->tactical_combat_mode); U8(m->turn_order_mode);
+    I32(m->transfer_points); I32(m->transfer_gold_limit); I32(m->transfer_mana_limit);
+    I32(m->max_hero_level); U64(m->canonical_hash);
+    EACH(i, m->level_count) {
+        aow_map_level_t *l = &m->levels[i];
+        U8(l->layer_index); U32(l->class_id); U8(l->width); U8(l->height); BOOL(l->is_dark);
+        size_t n = (size_t)l->width * l->height;
+        ALLOC(l->hexes, n, 39);
+        EACH(j, n) {
+            aow_map_hex_t *h = &l->hexes[j];
+            I32(h->terrain_id); U32(h->terrain_class_id); I32(h->overlay_id);
+            U32(h->overlay_class_id); I32(h->road_id); U8(h->road_mask); U8(h->river_mask);
+            FIELD(i8, h->elevation); FIELD(u16, h->flags); I32(h->owner_id);
+            I32(h->structure_index); FIELD(u16, h->visibility_mask); U32(h->stack_count);
+        }
+    }
+    ARRAY(m->players, m->player_count, 32);
+    EACH(i, m->player_count) {
+        aow_map_player_t *p = &m->players[i];
+        U8(p->player_id); STRING(p->name); U8(p->race_id); U8(p->player_type);
+        U8(p->status); U8(p->alignment); U32(p->team_flags); I32(p->gold); I32(p->mana);
+        I32(p->research_points); I32(p->researching_spell_id); I32(p->casting_limit);
+        BOOL(p->is_ai); U8(p->ai_difficulty); BOOL(p->is_independent);
+        I32(p->leader_unit_idx); U8(p->camera_x); U8(p->camera_y); U8(p->camera_level);
+        EACH(j, AOW_MAP_DIPLOMACY_SLOTS) ENUM(p->diplomacy[j]);
+    }
+    ARRAY(m->structures, m->structure_count, 48);
+    EACH(i, m->structure_count) {
+        aow_map_structure_t *c = &m->structures[i];
+        U32(c->class_id); ENUM(c->kind); I32(c->resource_id); I32(c->structure_id);
+        STRING(c->name); U8(c->x); U8(c->y); U8(c->level); U8(c->anchor_x); U8(c->anchor_y);
+        U8(c->owner_player); U8(c->race_id); U8(c->city_size); I32(c->population);
+        I32(c->gold_bonus); I32(c->mana_bonus); ENUM(c->walls); U8(c->state_flags);
+        U8(c->defenders_mode); I32(c->production_item_id); U8(c->production_status);
+        U32(c->upgrades); BOOL(c->has_link); U8(c->dst_x); U8(c->dst_y); U8(c->dst_level);
+        U8(c->cave_entrance_type);
+    }
+    ARRAY(m->units, m->unit_count, 80);
+    EACH(i, m->unit_count) {
+        aow_map_unit_t *u = &m->units[i];
+        U32(u->class_id); I32(u->resource_id); I32(u->unique_id);
+        STRING(u->name); STRING(u->nickname); U8(u->x); U8(u->y); U8(u->level);
+        U8(u->facing); U8(u->owner_player); U8(u->race_id); BOOL(u->is_hero); BOOL(u->is_leader);
+        I32(u->hp); I32(u->mp); I32(u->xp); I32(u->level_num); I32(u->morale);
+        I32(u->attack_bonus); I32(u->defense_bonus); I32(u->damage_bonus);
+        I32(u->hp_bonus); I32(u->mp_bonus); I32(u->resistance_bonus);
+        I32(u->face_index); I32(u->library_hero_id);
+        BYTES(u->spell_spheres, sizeof u->spell_spheres); U8(u->sphere_count);
+        U32(u->ability_count); U32(u->item_count); U32(u->stack_id);
+        U8(u->dst_x); U8(u->dst_y); U8(u->dst_level);
+    }
+    ARRAY(m->events, m->event_count, 19);
+    EACH(i, m->event_count) {
+        aow_map_event_t *e = &m->events[i];
+        I32(e->event_id); U32(e->class_id); ENUM(e->type); U8(e->trigger_mode);
+        U8(e->x); U8(e->y); U8(e->level); U8(e->target_player);
+        STRING(e->title); STRING(e->payload);
+    }
+    return true;
+}
+
+static bool write_map(aow_writer_t *w, aow_map_t *m)
+{
+    return snapshot_map(&(snapshot_io_t){.w = w}, m);
+}
+
+static bool read_map(aow_reader_t *r, aow_map_t *m)
+{
+    return snapshot_map(&(snapshot_io_t){.r = r}, m);
+}
+
+static bool snapshot_hero(snapshot_io_t *io, aow_sim_hero_t *h)
+{
+    U32(h->unit_id); I32(h->xp); I32(h->level); I32(h->skill_points); I32(h->initial_offset);
+    EACH(i, AOW_SIM_EQUIPMENT_SLOTS) I32(h->equipment[i]);
+    EACH(i, AOW_SIM_BACKPACK_SLOTS) I32(h->backpack[i]);
+    BYTES(h->spell_spheres, sizeof h->spell_spheres); U8(h->sphere_count); I32(h->casting_points);
+    return true;
+}
+
+static bool snapshot_world(snapshot_io_t *io, aow_sim_t *s)
+{
+    ARRAY(s->players, s->player_count, 80);
+    EACH(i, s->player_count) {
+        aow_sim_player_t *p = &s->players[i];
+        I32(p->id); I32(p->race_id); STRING(p->name); ENUM(p->alignment);
+        BOOL(p->is_ai); BOOL(p->is_independent); BOOL(p->alive); BOOL(p->defeated);
+        BOOL(p->turn_ended); U8(p->ai_difficulty); U8(p->research_percent);
+        I32(p->gold); I32(p->mana); I32(p->power_income); I32(p->gold_income); I32(p->mana_income);
+        I32(p->researching_spell_id); I32(p->research_remaining); I32(p->research_pool);
+        REQUIRE(snapshot_bits(io, &p->unlocked_spells));
+        I32(p->casting_points); I32(p->casting_limit); U64(p->enchantments);
+        EACH(j, AOW_MAP_DIPLOMACY_SLOTS) ENUM(p->diplomacy[j]);
+        U32(p->leader_unit_id); BOOL(p->leader_alive);
+        REQUIRE(snapshot_bits(io, &p->shroud));
+        ALLOC(p->fog, s->hex_count, 4);
+        EACH(j, s->hex_count) U32(p->fog[j]);
+    }
+    ARRAY(s->cities, s->city_count, 96);
+    EACH(i, s->city_count) {
+        aow_sim_city_t *c = &s->cities[i];
+        SIZE(c->structure_index); ENUM(c->kind); STRING(c->name);
+        I32(c->x); I32(c->y); I32(c->level); I32(c->owner); I32(c->race_id);
+        I32(c->city_size); I32(c->population); I32(c->crops); I32(c->gold_bonus);
+        I32(c->mana_bonus); ENUM(c->walls); I32(c->wall_hp); ENUM(c->action);
+        I32(c->production_unit_id); I32(c->production_cost_remaining); I32(c->production_turns);
+        ARRAY(c->production_queue, c->production_queue_count, 4);
+        EACH(j, c->production_queue_count) I32(c->production_queue[j]);
+        I32(c->migration_target_race); I32(c->migration_turns); ENUM(c->civil_status);
+        I32(c->morale); BOOL(c->anarchy); BOOL(c->razed); BOOL(c->explored);
+        U64(c->enchantments); BOOL(c->has_link); I32(c->dst_x); I32(c->dst_y); I32(c->dst_level);
+    }
+    ARRAY(s->units, s->unit_count, 112);
+    EACH(i, s->unit_count) {
+        aow_sim_unit_t *u = &s->units[i];
+        U32(u->id); U32(u->stack_id); I32(u->def_index); I32(u->resource_id);
+        I32(u->owner); I32(u->x); I32(u->y); I32(u->level); I32(u->facing);
+        I32(u->hp); I32(u->max_hp); I32(u->mp); I32(u->max_mp); I32(u->xp);
+        I32(u->morale); I32(u->hero_index); ENUM(u->rank);
+        I32(u->stats.hp); I32(u->stats.mp); I32(u->stats.attack); I32(u->stats.defense);
+        I32(u->stats.damage); I32(u->stats.resistance); REQUIRE(snapshot_bits(io, &u->abilities));
+        U32(u->damage_types); U32(u->protections); U32(u->immunities); U32(u->weaknesses);
+        U64(u->enchantments); U8(u->movement); U8(u->transport_capacity); I32(u->vision);
+        BOOL(u->dark_vision); BOOL(u->true_sight); BOOL(u->guarding); BOOL(u->waiting);
+        BOOL(u->acted); BOOL(u->moved); BOOL(u->is_leader); I32(u->map_unit_index);
+    }
+    ARRAY(s->stacks, s->stack_count, 56);
+    EACH(i, s->stack_count) {
+        aow_sim_stack_t *st = &s->stacks[i];
+        aow_movement_modifiers_t *mods = &st->movement_modifiers;
+        U32(st->id); U32(st->transporter_id); I32(st->owner);
+        I32(st->x); I32(st->y); I32(st->level); U8(st->unit_count);
+        REQUIRE(st->unit_count <= AOW_SIM_STACK_MAX);
+        EACH(j, AOW_SIM_STACK_MAX) U32(st->unit_indices[j]);
+        BOOL(mods->enchanted_roads); BOOL(mods->air_mastery); BOOL(mods->enemy_air_mastery);
+        BOOL(mods->wind_walking); BOOL(mods->pathfinding); BOOL(mods->slow);
+    }
+    ARRAY(s->heroes, s->hero_count, 80);
+    EACH(i, s->hero_count) REQUIRE(snapshot_hero(io, &s->heroes[i]));
+    return true;
+}
+
+static bool snapshot_side(snapshot_io_t *io, aow_tactical_stack_t *st)
+{
+    U32(st->stack_id); U8(st->unit_count); REQUIRE(st->unit_count <= AOW_SIM_STACK_MAX);
+    EACH(i, AOW_SIM_STACK_MAX) {
+        U32(st->unit_ids[i]); I32(st->positions[i].x);
+        I32(st->positions[i].y); I32(st->positions[i].level);
+    }
+    return true;
+}
+
+static bool snapshot_battle(snapshot_io_t *io, aow_tactical_battle_t *b)
+{
+    BOOL(b->active); BOOL(b->has_map); U64(b->combat_id);
+    if (b->has_map) REQUIRE(io->w ? write_map(io->w, &b->map) : read_map(io->r, &b->map));
+    BYTES(b->terrain, sizeof b->terrain);
+    I32(b->attacker_player); I32(b->defender_player);
+    REQUIRE(snapshot_side(io, &b->attacker) && snapshot_side(io, &b->defender));
+    U8(b->attacker_reinforcement_count); U8(b->defender_reinforcement_count);
+    REQUIRE(b->attacker_reinforcement_count <= AOW_SIM_REINFORCEMENTS_MAX &&
+            b->defender_reinforcement_count <= AOW_SIM_REINFORCEMENTS_MAX);
+    EACH(i, AOW_SIM_REINFORCEMENTS_MAX) {
+        REQUIRE(snapshot_side(io, &b->attacker_reinforcements[i]));
+        REQUIRE(snapshot_side(io, &b->defender_reinforcements[i]));
+    }
+    U32(b->round); U32(b->active_side); U32(b->active_unit_index);
+    ENUM(b->wall_type); I32(b->wall_hp); I32(b->wall_max_hp); BOOL(b->wall_breached);
+    ENUM(b->result); SIZE(b->log_count); REQUIRE(b->log_count <= AOW_SIM_COMBAT_LOG_MAX);
+    EACH(i, AOW_SIM_COMBAT_LOG_MAX) {
+        aow_combat_log_entry_t *e = &b->log[i];
+        U32(e->round); U32(e->actor_id); U32(e->target_id); I32(e->value); U32(e->event);
+    }
+    U64(b->state_hash);
+    return true;
+}
+
+static bool snapshot_campaign(snapshot_io_t *io, aow_campaign_session_t *session)
+{
+    aow_campaign_t *c = &session->campaign;
+    BOOL(session->active); STRING(session->filename);
+    I32(session->transfer_points); I32(session->transfer_points_spent);
+    ARRAY(session->selected_heroes, session->selected_hero_count, 4);
+    EACH(i, session->selected_hero_count) U32(session->selected_heroes[i]);
+    ARRAY(session->selected_items, session->selected_item_count, 4);
+    EACH(i, session->selected_item_count) I32(session->selected_items[i]);
+
+    STRING(c->title); STRING(c->description); I32(c->faction_index);
+    I32(c->starting_node_id); I32(c->current_node_id); ENUM(c->difficulty);
+    U8(c->mode_flag); BOOL(c->is_finished);
+    I32(c->transfer_points); I32(c->transfer_gold); I32(c->transfer_mana);
+    ARRAY(c->visited_node_ids, c->visited_count, 4);
+    EACH(i, c->visited_count) I32(c->visited_node_ids[i]);
+    ARRAY(c->scenario_outcomes, c->outcome_count, 1);
+    BYTES(c->scenario_outcomes, c->outcome_count);
+    BOOL(c->has_embedded_save);
+    ARRAY(c->embedded_save_data, c->embedded_save_size, 1);
+    BYTES(c->embedded_save_data, c->embedded_save_size);
+    SIZE(c->node_count); REQUIRE(c->node_count <= AOW_CAM_MAX_NODES);
+    EACH(i, c->node_count) {
+        aow_campaign_node_t *node = &c->nodes[i];
+        I32(node->node_id); STRING(node->scenario_filename); STRING(node->music_filename);
+        STRING(node->editor_id); STRING(node->title); STRING(node->rival_status);
+        I32(node->map_x); I32(node->map_y); U8(node->act_stage);
+        SIZE(node->branch_count); REQUIRE(node->branch_count <= AOW_CAM_MAX_BRANCHES);
+        EACH(j, AOW_CAM_MAX_BRANCHES) I32(node->branch_targets[j]);
+        I32(node->next_on_victory); I32(node->next_on_defeat); BOOL(node->has_scenario);
+        BOOL(node->is_victory_ending); BOOL(node->is_defeat_ending);
+    }
+    return true;
+}
+
+static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
+{
+    uint64_t rng = aow_rng_get_state(&s->rng);
+    aow_ngplus_carryover_t *ng = &s->ngplus;
+    U32(s->turn); I32(s->active_player); BOOL(s->simultaneous_turns); BOOL(s->game_over);
+    I32(s->winner_player); U64(s->sim_tick); U64(s->next_combat_id); U64(rng);
+    if (io->r) aow_rng_set_state(&s->rng, rng);
+    BOOL(s->bugfixes.fix_mapviewer_showscene_crash);
+    BOOL(s->bugfixes.fix_ai_blocked_gate_freeze);
+    BOOL(s->bugfixes.fix_simturn_combat_spell_desync); BOOL(s->bugfixes.vanilla_rules);
+    SIZE(s->hex_count); STRING(s->autosave_dir); U8(s->autosave_slot);
+    REQUIRE(io->w ? write_map(io->w, &s->map) : read_map(io->r, &s->map));
+    REQUIRE(snapshot_world(io, s) && snapshot_battle(io, &s->battle));
+    BOOL(ng->has_leader); REQUIRE(snapshot_hero(io, &ng->leader));
+    ARRAY(ng->veterans, ng->veteran_count, 80);
+    EACH(i, ng->veteran_count) REQUIRE(snapshot_hero(io, &ng->veterans[i]));
+    REQUIRE(snapshot_bits(io, &ng->unlocked_spells));
+    ARRAY(ng->legendary_artifacts, ng->artifact_count, 4);
+    EACH(i, ng->artifact_count) I32(ng->legendary_artifacts[i]);
+    U32(ng->realm_tier); U32(ng->modifiers);
+    return snapshot_campaign(io, &s->campaign);
+}
+
+#undef EACH
+#undef ARRAY
+#undef ALLOC
+#undef BYTES
+#undef STRING
+#undef SIZE
+#undef ENUM
+#undef BOOL
+#undef U64
+#undef I32
+#undef U32
+#undef U8
+#undef FIELD
+#undef REQUIRE
+
+bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
+{
+    aow_writer_t w;
+    if (!sim || !out || !size) return false;
+    aow_sim_t view = *sim;
+    aow_writer_init(&w);
+    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 1) ||
+        !snapshot_state(&(snapshot_io_t){.w = &w}, &view) || aow_writer_error(&w)) {
+        aow_writer_destroy(&w);
+        return false;
+    }
+    *out = aow_writer_detach(&w, size);
+    return true;
+}
+
+bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
+                             const aow_ruleset_t *rules)
+{
+    aow_sim_t t = {0};
+    aow_reader_t r;
+    char magic[8];
+    uint32_t version;
+    if (!sim || !data) return false;
+    aow_reader_init(&r, data, size);
+    if (!aow_reader_read_bytes(&r, magic, sizeof magic) || memcmp(magic, "AOWSIM01", 8) ||
+        !aow_reader_read_u32(&r, &version) || version != 1 ||
+        !snapshot_state(&(snapshot_io_t){.r = &r}, &t) ||
+        aow_reader_error(&r) || aow_reader_remaining(&r) != 0) {
+        aow_sim_free(&t);
+        return false;
+    }
+    t.rules = rules;
+    aow_sim_free(sim);
+    *sim = t;
+    return true;
+}

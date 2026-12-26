@@ -1,0 +1,495 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "ui/aow_ui.h"
+#include "core/aow_core.h"
+#include <SDL.h>
+#include <stdio.h>
+#include <string.h>
+
+static const aow_color_t gold = {225, 187, 105, 255};
+static const aow_color_t ink = {246, 235, 201, 255};
+static const aow_color_t dark = {31, 32, 39, 255};
+static const aow_color_t active = {80, 68, 51, 255};
+
+static int bound(int64_t v, int lo, int hi)
+{
+    return v < lo ? lo : v > hi ? hi : (int)v;
+}
+
+static bool inside(aow_rect_t r, int x, int y)
+{
+    return x >= r.x && y >= r.y && (int64_t)x - r.x < r.w && (int64_t)y - r.y < r.h;
+}
+
+static bool hover(const aow_ui_ctx_t *c, aow_rect_t r)
+{
+    return c->mouse_valid && inside(r, c->mouse_x, c->mouse_y);
+}
+
+static bool paint(const aow_ui_ctx_t *c)
+{
+    return c && c->drawing && c->renderer;
+}
+
+static bool live(const aow_ui_ctx_t *c)
+{
+    return c->interactive && !c->modal_open;
+}
+
+static void pointer_at(aow_ui_ctx_t *c, int x, int y)
+{
+    c->mouse_valid = true;
+    c->mouse_x = x;
+    c->mouse_y = y;
+}
+
+void aow_ui_ctx_action(aow_ui_ctx_t *c, const aow_input_action_t *a)
+{
+    if (!c || !a) return;
+    switch (a->type) {
+    case AOW_INPUT_ACTION_SELECT_OR_MOVE:
+        pointer_at(c, a->x, a->y);
+        c->click_x = a->x;
+        c->click_y = a->y;
+        c->clicked = true;
+        c->touch_tap = a->source == AOW_INPUT_SOURCE_TOUCH;
+        return;
+    case AOW_INPUT_ACTION_CONFIRM: c->confirm = true; break;
+    case AOW_INPUT_ACTION_INSPECT_OR_CONTEXT:
+    case AOW_INPUT_ACTION_CANCEL_OR_MENU:
+    case AOW_INPUT_ACTION_PAUSE_MENU: c->cancel = true; break;
+    case AOW_INPUT_ACTION_NAV_UP:
+    case AOW_INPUT_ACTION_CYCLE_PREV: c->direction_y = -1; break;
+    case AOW_INPUT_ACTION_NAV_DOWN:
+    case AOW_INPUT_ACTION_CYCLE_NEXT: c->direction_y = 1; break;
+    case AOW_INPUT_ACTION_NAV_LEFT: c->direction_x = -1; break;
+    case AOW_INPUT_ACTION_NAV_RIGHT: c->direction_x = 1; break;
+    default: return;
+    }
+    c->mouse_valid = false;
+}
+
+/* Only append complete UTF-8 characters. */
+static size_t append_text(char *dst, size_t cap, const char *src)
+{
+    size_t used = strlen(dst), n = strlen(src);
+    if (used >= cap) return 0;
+    if (n >= cap - used) {
+        n = cap - used - 1;
+        while (n && ((unsigned char)src[n] & 0xc0) == 0x80) --n;
+    }
+    memcpy(dst + used, src, n);
+    dst[used + n] = 0;
+    return n;
+}
+
+bool aow_ui_ctx_event(aow_ui_ctx_t *c, const union SDL_Event *e)
+{
+    if (!c || !e) return false;
+    switch (e->type) {
+    case SDL_MOUSEMOTION:
+        pointer_at(c, e->motion.x, e->motion.y);
+        break;
+    case SDL_MOUSEBUTTONDOWN:
+    case SDL_MOUSEBUTTONUP:
+        if (e->button.button != SDL_BUTTON_LEFT) return false;
+        pointer_at(c, e->button.x, e->button.y);
+        c->down = e->type == SDL_MOUSEBUTTONDOWN;
+        c->drag_item = -1;
+        if (c->down) {
+            c->click_x = c->mouse_x;
+            c->click_y = c->mouse_y;
+        }
+        break;
+    case SDL_MOUSEWHEEL:
+        c->wheel = bound(c->wheel + (int64_t)e->wheel.y *
+                         (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -1 : 1),
+                         INT32_MIN, INT32_MAX);
+        break;
+    case SDL_TEXTINPUT:
+        append_text(c->text_input, sizeof c->text_input, e->text.text);
+        break;
+    case SDL_KEYDOWN:
+        if (e->key.keysym.sym != SDLK_BACKSPACE) return false;
+        c->backspace = true;
+        break;
+    case SDL_WINDOWEVENT:
+        if (e->window.event != SDL_WINDOWEVENT_FOCUS_LOST) return false;
+        c->mouse_valid = c->down = false;
+        c->drag_item = -1;
+        break;
+    default: return false;
+    }
+    return true;
+}
+
+void aow_ui_ctx_begin(aow_ui_ctx_t *c, aow_renderer_t *r, int scale, const aow_ilb_t *font)
+{
+    c->renderer = r;
+    c->font = font;
+    c->ui_scale = aow_ui_scale_clamp(scale);
+    c->drawing = r != NULL;
+    c->interactive = true;
+    c->item_count = 0;
+    c->tooltip[0] = 0;
+    if (!c->down) c->drag_item = -1;
+}
+
+void aow_ui_ctx_end(aow_ui_ctx_t *c)
+{
+    if (!c->interactive) return;
+    if (!c->modal_open) {
+        c->previous_items = c->item_count;
+        if (c->focus >= c->item_count || c->focus < 0) c->focus = 0;
+    }
+    c->clicked = c->touch_tap = c->confirm = c->cancel = c->backspace = false;
+    c->direction_x = c->direction_y = c->wheel = 0;
+    memset(c->text_input, 0, sizeof c->text_input);
+}
+
+int32_t aow_ui_scaled(const aow_ui_ctx_t *c, int32_t px)
+{
+    return aow_ui_scale_px(px, c->ui_scale);
+}
+
+void aow_ui_draw_panel(aow_ui_ctx_t *c, aow_rect_t r, aow_color_t color)
+{
+    if (!paint(c) || r.w <= 0 || r.h <= 0) return;
+    aow_renderer_fill_rect(c->renderer, r, color);
+    aow_soft_stroke_rect(&c->renderer->framebuffer, r, gold);
+}
+
+void aow_ui_draw_text(aow_ui_ctx_t *c, int32_t x, int32_t y, const char *s, aow_color_t color)
+{
+    if (!paint(c) || !s) return;
+    aow_surface_t *dst = &c->renderer->framebuffer;
+    if (c->font) aow_soft_draw_text_ilb(dst, c->font, s, x, y, c->ui_scale, color);
+    else aow_soft_draw_text_builtin(dst, s, x, y, c->ui_scale, color);
+}
+
+void aow_ui_draw_label(aow_ui_ctx_t *c, aow_rect_t r, const char *s, aow_color_t color)
+{
+    if (!paint(c) || !s) return;
+    int pad = aow_ui_scaled(c, 5);
+    int chars = (r.w - 2 * pad) / aow_ui_scaled(c, 8);
+    if (chars <= 0) return;
+    char line[512] = {0};
+    append_text(line, (size_t)bound(chars + 1, 1, sizeof line), s);
+    aow_ui_draw_text(c, r.x + pad, r.y + (r.h - aow_ui_scaled(c, 10)) / 2, line, color);
+}
+
+void aow_ui_draw_banner(aow_ui_ctx_t *c, aow_rect_t r, const char *title)
+{
+    aow_ui_draw_panel(c, r, dark);
+    aow_ui_draw_label(c, r, title, gold);
+}
+
+void aow_ui_draw_backdrop(aow_ui_ctx_t *c, aow_ui_asset_t *a, aow_rect_t r)
+{
+    if (!paint(c)) return;
+    aow_renderer_t *renderer = c->renderer;
+    aow_sprite_t *sprite = a && a->loaded ?
+        aow_sprite_cache_load_ilb_slot(&renderer->cache, &a->library, a->sprite_key, a->slot) : NULL;
+    if (sprite) aow_renderer_draw_sprite(renderer, sprite, r, (aow_color_t){255,255,255,255});
+    else aow_renderer_fill_rect(renderer, r, dark);
+}
+
+/* Defer navigation until the caller has selected the pass flags. */
+static int reserve_items(aow_ui_ctx_t *c, int count)
+{
+    int base = c->item_count;
+    if (!base && count && live(c) && c->previous_items > 0) {
+        int n = c->previous_items;
+        if (c->focus < 0 || c->focus >= n) c->focus = 0;
+        c->focus += c->direction_y;
+        if (c->focus < 0) c->focus = n - 1;
+        if (c->focus >= n) c->focus = 0;
+        c->direction_y = 0;
+    }
+    c->item_count += count;
+    return base;
+}
+
+static bool activate(aow_ui_ctx_t *c, int id, aow_rect_t r)
+{
+    if (!live(c)) return false;
+    if (c->clicked && inside(r, c->click_x, c->click_y)) {
+        c->focus = id;
+        c->clicked = false;
+        return true;
+    }
+    if (c->focus != id || !c->confirm) return false;
+    c->confirm = false;
+    return true;
+}
+
+static void face(aow_ui_ctx_t *c, int id, aow_rect_t r, const char *s, bool selected)
+{
+    if (!paint(c)) return;
+    bool hot = !c->modal_open && (c->focus == id || hover(c, r));
+    aow_ui_draw_panel(c, r, hot || selected ? active : dark);
+    aow_ui_draw_label(c, r, s, hot ? gold : ink);
+}
+
+bool aow_ui_button(aow_ui_ctx_t *c, aow_rect_t r, const char *label)
+{
+    int id = reserve_items(c, 1);
+    bool hit = activate(c, id, r);
+    face(c, id, r, label, false);
+    return hit;
+}
+
+bool aow_ui_checkbox(aow_ui_ctx_t *c, aow_rect_t r, const char *label, bool *v)
+{
+    if (!v) return false;
+    int id = reserve_items(c, 1);
+    bool hit = activate(c, id, r);
+    if (hit) *v = !*v;
+    char s[256];
+    snprintf(s, sizeof s, "[%c] %s", *v ? 'x' : ' ', label ? label : "");
+    face(c, id, r, s, *v);
+    return hit;
+}
+
+bool aow_ui_cycle(aow_ui_ctx_t *c, aow_rect_t r, const char *label,
+                  int *index, const char *const *choices, int count)
+{
+    if (!index || !choices || count <= 0) return false;
+    int id = reserve_items(c, 1), old = *index, i = bound(old, 0, count - 1);
+    bool click = c->clicked && inside(r, c->click_x, c->click_y);
+    int step = activate(c, id, r) ? (click && c->click_x < r.x + r.w / 2 ? -1 : 1) : 0;
+    if (live(c)) {
+        if (id == c->focus && c->direction_x) step = c->direction_x;
+        if (step < 0) i = i ? i - 1 : count - 1;
+        if (step > 0) i = i == count - 1 ? 0 : i + 1;
+        *index = i;
+    }
+    char s[256];
+    snprintf(s, sizeof s, "%s < %s >", label ? label : "", choices[i] ? choices[i] : "");
+    face(c, id, r, s, false);
+    return old != *index;
+}
+
+void aow_ui_progress_bar(aow_ui_ctx_t *c, aow_rect_t r, double fraction)
+{
+    if (!paint(c)) return;
+    aow_ui_draw_panel(c, r, dark);
+    if (!(fraction > 0) || r.w <= 2 || r.h <= 2) return;
+    r.x++;
+    r.y++;
+    r.h -= 2;
+    r.w = (int)((r.w - 2) * (fraction > 1 ? 1 : fraction));
+    if (r.w) aow_renderer_fill_rect(c->renderer, r, gold);
+}
+
+bool aow_ui_slider(aow_ui_ctx_t *c, aow_rect_t r, const char *label,
+                   int *value, int min, int max)
+{
+    if (!value || max < min) return false;
+    int id = reserve_items(c, 1), old = *value, v = bound(old, min, max);
+    int64_t span = (int64_t)max - min;
+    if (live(c)) {
+        bool click = c->clicked && inside(r, c->click_x, c->click_y);
+        if (c->down && c->drag_item < 0 && inside(r, c->click_x, c->click_y))
+            c->drag_item = id;
+        if (click || (c->down && c->drag_item == id)) {
+            c->focus = id;
+            c->clicked = false;
+            int width = r.w > 1 ? r.w - 1 : 1;
+            int x = bound((int64_t)(c->down ? c->mouse_x : c->click_x) - r.x, 0, width);
+            v = (int)(min + (span * x + width / 2) / width);
+        } else if (id == c->focus) {
+            v = bound((int64_t)v + c->direction_x, min, max);
+        }
+        *value = v;
+    }
+    char s[256];
+    snprintf(s, sizeof s, "%s  %d", label ? label : "", v);
+    face(c, id, r, s, false);
+    if (paint(c) && span && r.w > 4) {
+        int y = r.y + r.h - 3;
+        int w = (int)(((int64_t)v - min) * (r.w - 4) / span);
+        aow_soft_line(&c->renderer->framebuffer, r.x + 2, y, r.x + 2 + w, y, gold);
+    }
+    return old != *value;
+}
+
+bool aow_ui_text_field(aow_ui_ctx_t *c, aow_rect_t r, const char *label,
+                       char *text, size_t cap, bool secret)
+{
+    if (!text || !cap || !memchr(text, 0, cap)) return false;
+    int id = reserve_items(c, 1);
+    activate(c, id, r);
+    bool changed = false;
+    if (live(c) && c->focus == id) {
+        size_t n = strlen(text);
+        if (n && c->backspace) {
+            do { --n; } while (n && ((unsigned char)text[n] & 0xc0) == 0x80);
+            text[n] = 0;
+            changed = true;
+        }
+        if (append_text(text, cap, c->text_input)) changed = true;
+        c->backspace = false;
+        memset(c->text_input, 0, sizeof c->text_input);
+    }
+    if (paint(c)) {
+        char s[512];
+        snprintf(s, sizeof s, "%s ", label ? label : "");
+        if (secret) {
+            size_t n = strlen(s);
+            for (const char *p = text; *p && n + 1 < sizeof s; ++p)
+                if (((unsigned char)*p & 0xc0) != 0x80) s[n++] = '*';
+            s[n] = 0;
+        } else append_text(s, sizeof s, text);
+        if (id == c->focus) append_text(s, sizeof s, "_");
+        face(c, id, r, s, false);
+    }
+    return changed;
+}
+
+void aow_ui_list_begin(aow_ui_ctx_t *c, aow_rect_t r, int count, int *scroll)
+{
+    count = bound(count, 0, INT32_MAX - c->item_count);
+    c->list_rect = r;
+    c->list_rows = bound(r.h / aow_ui_scaled(c, 24), 0, count);
+    c->list_base = reserve_items(c, c->list_rows ? count : 0);
+    int limit = count - c->list_rows;
+    int first = bound(scroll ? *scroll : 0, 0, limit);
+    if (live(c) && c->list_rows) {
+        int pos = c->focus - c->list_base;
+        if (hover(c, r) && c->wheel) {
+            first = bound((int64_t)first - c->wheel, 0, limit);
+            c->wheel = 0;
+            if (pos >= 0 && pos < count)
+                c->focus = c->list_base + bound(pos, first, first + c->list_rows - 1);
+        } else if (pos >= 0 && pos < count) {
+            first = bound(first, pos - c->list_rows + 1, pos);
+        }
+        if (scroll) *scroll = first;
+    }
+    c->list_first = first;
+    aow_ui_draw_panel(c, r, dark);
+}
+
+bool aow_ui_list_item(aow_ui_ctx_t *c, int index, const char *label, bool selected)
+{
+    if (index < c->list_first || index - c->list_first >= c->list_rows) return false;
+    aow_rect_t r = c->list_rect;
+    r.h = aow_ui_scaled(c, 24);
+    r.y += (index - c->list_first) * r.h;
+    int id = c->list_base + index;
+    bool hit = activate(c, id, r);
+    face(c, id, r, label, selected);
+    return hit;
+}
+
+bool aow_ui_modal(aow_ui_ctx_t *c, const char *message)
+{
+    int w = c->renderer ? (int)c->renderer->framebuffer.width : 640;
+    int h = c->renderer ? (int)c->renderer->framebuffer.height : 480;
+    int width = bound(aow_ui_scaled(c, 440), 0, w);
+    int height = bound(aow_ui_scaled(c, 120), 0, h);
+    aow_rect_t box = {(w-width)/2, (h-height)/2, width, height};
+    aow_rect_t ok = {box.x + width/3, box.y + height*2/3, width/3, height/4};
+    aow_ui_draw_panel(c, box, dark);
+    box.h = height*2/3;
+    aow_ui_draw_label(c, box, message, ink);
+    aow_ui_draw_panel(c, ok, active);
+    aow_ui_draw_label(c, ok, "OK", gold);
+    if (!c->interactive) return false;
+    bool close = c->confirm || c->cancel || (c->clicked && inside(ok, c->click_x, c->click_y));
+    c->modal_open = !close;
+    c->confirm = c->cancel = c->clicked = false;
+    c->drag_item = -1;
+    return close;
+}
+
+void aow_ui_tooltip(aow_ui_ctx_t *c, aow_rect_t r, const char *text)
+{
+    if (!c->modal_open && text && (hover(c, r) ||
+        (!c->mouse_valid && c->item_count > 0 && c->focus == c->item_count - 1))) {
+        c->tooltip[0] = 0;
+        append_text(c->tooltip, sizeof c->tooltip, text);
+    }
+}
+
+void aow_ui_draw_tooltip(aow_ui_ctx_t *c)
+{
+    if (!paint(c) || c->modal_open || !c->tooltip[0]) return;
+    int w = (int)c->renderer->framebuffer.width, h = (int)c->renderer->framebuffer.height;
+    int offset = aow_ui_scaled(c, 16);
+    aow_rect_t r = {0, 0, bound(aow_ui_scaled(c, 12 + 8 * (int)strlen(c->tooltip)), 0, w),
+                    bound(aow_ui_scaled(c, 24), 0, h)};
+    r.x = c->mouse_valid ? bound((int64_t)c->mouse_x + offset, 0, w-r.w) : (w-r.w)/2;
+    r.y = c->mouse_valid ? bound((int64_t)c->mouse_y + offset, 0, h-r.h) : h-r.h;
+    aow_ui_draw_banner(c, r, c->tooltip);
+}
+
+const char *aow_ui_tr(const aow_ui_session_t *s, const char *key)
+{
+    if (!key) return "";
+    if (!s) return key;
+    const char *t = s->dict_aow ? aow_mld_translate(s->dict_aow, 0, key) : NULL;
+    if ((!t || !strcmp(t, key)) && s->dict_resstr)
+        t = aow_mld_translate(s->dict_resstr, 0, key);
+    return t ? t : key;
+}
+
+void aow_ui_assets_free(aow_ui_session_t *s)
+{
+    if (!s) return;
+    if (s->dict_aow) aow_mld_free(s->dict_aow);
+    if (s->dict_resstr) aow_mld_free(s->dict_resstr);
+    s->dict_aow = s->dict_resstr = NULL;
+    for (int i = 0; i < AOW_UI_ASSET_COUNT; ++i) {
+        aow_ui_asset_t *a = &s->assets[i];
+        if (s->ui.font == &a->library) s->ui.font = NULL;
+        if (a->loaded) aow_ilb_free(&a->library);
+        *a = (aow_ui_asset_t){0};
+    }
+}
+
+static void load_dict(aow_vfs_t *vfs, const char *path, aow_mld_t **out)
+{
+    uint8_t *data = NULL;
+    size_t size = 0;
+    if (aow_vfs_read_file(vfs, path, 0, &data, &size, NULL)) {
+        aow_mld_load(data, size, out);
+        aow_free(data);
+    }
+}
+
+void aow_ui_assets_load(aow_ui_session_t *s)
+{
+    static const char *const paths[AOW_UI_ASSET_COUNT] = {
+        [AOW_UI_ASSET_WMBACKG] = "Int/Scenes/WMBackg.ILB",
+        [AOW_UI_ASSET_CITYWIN] = "Int/Scenes/CityWin.ILB",
+        [AOW_UI_ASSET_FACTIONS] = "Int/Scenes/FactionS.ILB",
+        [AOW_UI_ASSET_BOOKWIN] = "Int/Scenes/BookWin.ILB",
+        [AOW_UI_ASSET_RELFR] = "Int/Scenes/RelFr.ILB",
+        [AOW_UI_ASSET_VICTORY] = "Int/Scenes/Victory.ILB",
+        [AOW_UI_ASSET_AGE10TB] = "Int/Fonts/Age10tb.ILB"
+    };
+    if (!s || !s->vfs) return;
+    aow_ui_assets_free(s);
+    load_dict(s->vfs, "Dict/AoW.mld", &s->dict_aow);
+    load_dict(s->vfs, "Dict/ResStr.mld", &s->dict_resstr);
+    for (int i = 0; i < AOW_UI_ASSET_COUNT; ++i) {
+        aow_ui_asset_t *a = &s->assets[i];
+        uint8_t *data = NULL;
+        size_t size = 0;
+        if (!aow_vfs_read_file(s->vfs, paths[i], 0, &data, &size, NULL)) continue;
+        bool parsed = aow_ilb_load(data, size, &a->library);
+        aow_free(data);
+        if (!parsed) continue;
+        for (uint32_t j = 0; j < a->library.slot_count; ++j) {
+            const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&a->library, j);
+            if (!slot || !slot->image.width || !slot->image.height ||
+                slot->image.class_id == AOW_ILB_CLASS_NODE) continue;
+            a->slot = j;
+            a->loaded = true;
+            snprintf(a->sprite_key, sizeof a->sprite_key, "%s", paths[i]);
+            break;
+        }
+        if (!a->loaded) aow_ilb_free(&a->library);
+    }
+}

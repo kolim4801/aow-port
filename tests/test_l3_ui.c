@@ -1,0 +1,285 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#define _POSIX_C_SOURCE 200809L
+#include "ui/aow_ui.h"
+#include "platform/aow_platform.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#if defined(__has_feature)
+#if __has_feature(address_sanitizer)
+#define UI_TEST_ASAN 1
+#endif
+#endif
+
+#define CHECK(expr) do { if (!(expr)) { \
+    fprintf(stderr, "%s:%d: %s failed\n", __func__, __LINE__, #expr); \
+    return false; \
+} } while (0)
+
+typedef aow_ui_session_t Session;
+typedef struct { uint64_t title, strategic; } Hashes;
+
+static bool count_turn(aow_sim_t *sim, int32_t player, bool smart, void *user)
+{
+    (void)sim;
+    (void)player;
+    (void)smart;
+    ++*(unsigned *)user;
+    return true;
+}
+
+static bool frame(Session *s)
+{
+    CHECK(aow_ui_session_step_frame(s, aow_time_ns()));
+    CHECK(aow_ui_session_render(s));
+    CHECK(aow_renderer_framebuffer_hash(&s->renderer) != 0);
+    return true;
+}
+
+static bool screen(Session *s, aow_ui_screen_t target)
+{
+    aow_ui_session_set_screen(s, target);
+    CHECK(frame(s));
+    CHECK(s->screen == target);
+    return true;
+}
+
+static bool game(Session *s)
+{
+    s->rmg_config.width = s->rmg_config.height = 40;
+    s->rmg_config.num_layers = 3;
+    s->rmg_config.num_players = 2;
+    s->rmg_config.seed = 4242;
+    CHECK(aow_ui_session_start_rmg(s));
+    CHECK(s->sim.map.level_count == 3 && s->sim.map.map_width == 40 &&
+          s->sim.map.map_height == 40);
+    return true;
+}
+
+static bool action(Session *s, aow_input_action_type_t type, aow_input_source_t source)
+{
+    aow_input_action_t a = {.type = type, .mode = s->input.mode, .source = source,
+                            .seat_id = 0, .x = 2, .y = 2};
+    CHECK(aow_input_push_action(&s->input, &a));
+    return frame(s);
+}
+
+static bool battle(Session *s)
+{
+    for (size_t i = 0; i < s->sim.stack_count; ++i) {
+        const aow_sim_stack_t *a = &s->sim.stacks[i];
+        for (size_t j = i + 1; j < s->sim.stack_count; ++j) {
+            const aow_sim_stack_t *b = &s->sim.stacks[j];
+            if (a->owner != b->owner && aow_sim_combat_begin(&s->sim, a->id, b->id, NULL))
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool edit(Session *s)
+{
+    aow_editor_t *ed = &s->editor;
+    uint8_t *data = NULL;
+    size_t size = 0;
+    CHECK(screen(s, AOW_SCREEN_EDITOR));
+    CHECK(s->editor_initialized && ed->has_map);
+    CHECK(aow_map_save_hsm_memory(&ed->map, &data, &size));
+    bool loaded = aow_editor_load_map_memory(ed, data, size);
+    aow_free(data);
+    CHECK(loaded && !ed->map_dirty);
+    uint64_t before = ed->map.canonical_hash;
+    CHECK(aow_editor_paint_terrain(ed, 2, 3, 0, 0, 9, 47));
+    uint64_t after = ed->map.canonical_hash;
+    CHECK(ed->map_dirty && before != after && frame(s));
+    CHECK(aow_editor_undo(ed) && !ed->map_dirty && ed->map.canonical_hash == before);
+    CHECK(aow_editor_redo(ed) && ed->map_dirty && ed->map.canonical_hash == after);
+    return frame(s);
+}
+
+static bool flow(Session *s)
+{
+    CHECK(game(s));
+    for (int i = AOW_SCREEN_TITLE; i <= AOW_SCREEN_STRATEGIC; ++i)
+        CHECK(screen(s, (aow_ui_screen_t)i));
+    CHECK(s->sim.map.viewed_layer == 0);
+    for (unsigned layer = 1; layer <= 2; ++layer) {
+        CHECK(action(s, AOW_INPUT_ACTION_TOGGLE_LAYER, AOW_INPUT_SOURCE_KBM));
+        CHECK(s->sim.map.viewed_layer == layer);
+    }
+    bool minimap = s->strategic.show_minimap;
+    CHECK(action(s, AOW_INPUT_ACTION_TOGGLE_MINIMAP, AOW_INPUT_SOURCE_KBM));
+    CHECK(s->strategic.show_minimap != minimap);
+    double zoom = s->renderer.camera.target_zoom;
+    CHECK(action(s, AOW_INPUT_ACTION_ZOOM_IN, AOW_INPUT_SOURCE_KBM));
+    CHECK(s->renderer.camera.target_zoom > zoom);
+    for (int i = AOW_SCREEN_CITY; i <= AOW_SCREEN_HERO; ++i)
+        CHECK(screen(s, (aow_ui_screen_t)i));
+    CHECK(battle(s));
+    CHECK(screen(s, AOW_SCREEN_TACTICAL) && frame(s) && s->sim.battle.active);
+    CHECK(aow_sim_combat_auto_resolve(&s->sim) && !s->sim.battle.active);
+    s->handover.pending = true;
+    s->handover.incoming_player = (uint8_t)s->sim.active_player;
+    CHECK(screen(s, AOW_SCREEN_HOTSEAT_HANDOVER));
+    const aow_surface_t *fb = &s->renderer.framebuffer;
+    for (uint32_t y = 0; y < fb->height; ++y)
+        for (uint32_t x = 0; x < fb->width; ++x)
+            CHECK(fb->rgba[y * fb->stride + 4u * x + 3u] == 255);
+    CHECK(aow_input_press_key(&s->input, "enter", AOW_INPUT_SOURCE_KBM, 0, s->sim_ticks));
+    CHECK(frame(s) && !s->handover.pending && s->screen == AOW_SCREEN_STRATEGIC);
+    CHECK(edit(s));
+    return screen(s, AOW_SCREEN_VICTORY);
+}
+
+static bool navigation(Session *s)
+{
+    const aow_controller_button_t buttons[] = {AOW_CONTROLLER_BUTTON_DPAD_DOWN,
+        AOW_CONTROLLER_BUTTON_DPAD_UP, AOW_CONTROLLER_BUTTON_A};
+    CHECK(screen(s, AOW_SCREEN_TITLE));
+    CHECK(aow_input_controller_connect(&s->input, 42));
+    CHECK(aow_input_adopt_controller(&s->input, 0, 42));
+    for (unsigned i = 0; i < 3; ++i) {
+        CHECK(aow_input_controller_button(&s->input, 42, buttons[i], true, 10 * i));
+        CHECK(aow_input_controller_button(&s->input, 42, buttons[i], false, 10 * i + 1));
+        CHECK(frame(s));
+        if (i < 2) CHECK(s->ui.focus == (i == 0 ? 1 : 0));
+    }
+    CHECK(s->screen == AOW_SCREEN_CAMPAIGN);
+    CHECK(screen(s, AOW_SCREEN_TITLE));
+    CHECK(aow_input_press_key(&s->input, "down", AOW_INPUT_SOURCE_KBM, 0, s->sim_ticks));
+    CHECK(frame(s) && s->ui.focus == 1);
+    CHECK(action(s, AOW_INPUT_ACTION_SELECT_OR_MOVE, AOW_INPUT_SOURCE_TOUCH));
+    CHECK(game(s) && frame(s));
+    for (int i = 0; i < 2; ++i) {
+        CHECK(action(s, AOW_INPUT_ACTION_TOGGLE_RADIAL, AOW_INPUT_SOURCE_CONTROLLER));
+        CHECK(s->input.radial.open == (i == 0));
+    }
+    for (int i = 0; i < 2; ++i) {
+        CHECK(action(s, AOW_INPUT_ACTION_TOGGLE_CHEAT_SHEET, AOW_INPUT_SOURCE_CONTROLLER));
+        CHECK(s->input.cheat_sheet_visible == (i == 0));
+    }
+    return true;
+}
+
+static bool png(const char *path)
+{
+    static const unsigned char signature[] = {137,80,78,71,13,10,26,10};
+    unsigned char bytes[101];
+    FILE *file = fopen(path, "rb");
+    CHECK(file);
+    size_t n = fread(bytes, 1, sizeof bytes, file);
+    CHECK(fclose(file) == 0);
+    CHECK(n == sizeof bytes && !memcmp(bytes, signature, sizeof signature));
+    return true;
+}
+
+static bool exports(Session *s)
+{
+    CHECK(game(s) && frame(s) && frame(s));
+    CHECK(s->capture_internal_done && png(s->config.capture_internal_path));
+    CHECK(aow_ui_session_autosave(s));
+    uint32_t turn = s->sim.turn;
+    CHECK(aow_ui_session_quicksave(s));
+    ++s->sim.turn;
+    CHECK(screen(s, AOW_SCREEN_TITLE));
+    CHECK(aow_ui_session_quickload(s));
+    CHECK(s->sim.turn == turn && s->screen == AOW_SCREEN_STRATEGIC && frame(s));
+    CHECK(aow_ui_session_capture_f12(s));
+    return png(s->screenshot_path);
+}
+
+static bool hashes(Session *s, Hashes *out)
+{
+    CHECK(screen(s, AOW_SCREEN_TITLE));
+    out->title = aow_renderer_framebuffer_hash(&s->renderer);
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    out->strategic = aow_renderer_framebuffer_hash(&s->renderer);
+    return true;
+}
+
+static bool corpus(Session *s)
+{
+    CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
+    CHECK(aow_ui_tr(s, "OK") != NULL);
+    CHECK(screen(s, AOW_SCREEN_TITLE));
+    CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Campaign/Elf1.csm"));
+    CHECK(screen(s, AOW_SCREEN_STRATEGIC));
+    CHECK(screen(s, AOW_SCREEN_CITY));
+    if (battle(s)) {
+        CHECK(screen(s, AOW_SCREEN_TACTICAL));
+    } else {
+        /* An update without an active battle immediately leaves Tactical. */
+        aow_ui_session_set_screen(s, AOW_SCREEN_TACTICAL);
+        CHECK(aow_ui_session_render(s) && aow_renderer_framebuffer_hash(&s->renderer));
+    }
+    size_t rss = aow_render_current_rss_bytes();
+    printf("1080p RSS %.2f MiB\n", rss / 1048576.0);
+#if defined(__SANITIZE_ADDRESS__) || defined(UI_TEST_ASAN)
+    /* Allow for ASan's default 256 MiB quarantine. */
+    CHECK(rss > 0 && rss < 512u * 1024u * 1024u);
+#else
+    CHECK(rss > 0 && rss < 128u * 1024u * 1024u);
+#endif
+    return true;
+}
+
+static bool run(const aow_ui_config_t *cfg, bool (*test)(Session *), Hashes *out)
+{
+    Session *s = calloc(1, sizeof *s);
+    CHECK(s);
+    bool ok = aow_ui_session_init(s, cfg);
+    if (ok) {
+        ok = out ? hashes(s, out) : test(s);
+        aow_ui_session_destroy(s);
+    }
+    free(s);
+    CHECK(ok);
+    return true;
+}
+
+static bool suite(const char *root, const char *capture)
+{
+    unsigned calls = 0;
+    aow_ui_config_t cfg;
+    aow_ui_config_defaults(&cfg);
+    cfg.headless = true;
+    cfg.width = 960;
+    cfg.height = 540;
+    cfg.user_dir = cfg.screenshot_dir = root;
+    cfg.capture_internal_enabled = true;
+    cfg.capture_internal_frame = 2;
+    cfg.capture_internal_path = capture;
+    cfg.ai_hook = (aow_ui_ai_hook_t){count_turn, count_turn, &calls};
+    CHECK(run(&cfg, flow, NULL));
+    CHECK(remove(capture) == 0);
+    cfg.capture_internal_enabled = false;
+    CHECK(run(&cfg, navigation, NULL));
+    cfg.capture_internal_enabled = true;
+    CHECK(run(&cfg, exports, NULL));
+    cfg.capture_internal_enabled = false;
+    cfg.width = 640;
+    cfg.height = 480;
+    Hashes a = {0}, b = {0};
+    CHECK(run(&cfg, NULL, &a) && run(&cfg, NULL, &b));
+    CHECK(a.title && a.title == b.title && a.strategic && a.strategic == b.strategic);
+    cfg.data_dir = getenv("AOW_DATA_DIR");
+    if (!cfg.data_dir || !aow_path_is_dir(cfg.data_dir)) {
+        puts("[SKIP] owner-corpus test (AOW_DATA_DIR not set)");
+        return true;
+    }
+    cfg.width = 1920;
+    cfg.height = 1080;
+    return run(&cfg, corpus, NULL);
+}
+
+int main(void)
+{
+    char root[] = "/srv/storage/tmp/aow-test-l3-ui-XXXXXX";
+    if (!mkdtemp(root)) { perror("mkdtemp"); return EXIT_FAILURE; }
+    char *capture = aow_path_join(root, "internal.png");
+    bool ok = capture && suite(root, capture);
+    aow_free(capture);
+    if (!aow_rmdir_recursive(root)) ok = false;
+    return ok ? EXIT_SUCCESS : EXIT_FAILURE;
+}

@@ -1,0 +1,592 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "ui/aow_ui.h"
+#include "platform/aow_platform.h"
+#include "vfs/aow_vfs.h"
+#include <SDL.h>
+#include <inttypes.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static aow_sfx_t *ui_sfx_cache[8];
+static char *ui_sfx_paths[8];
+static size_t ui_sfx_count;
+
+static aow_input_mode_t screen_input_mode(aow_ui_screen_t screen)
+{
+    switch (screen) {
+    case AOW_SCREEN_STRATEGIC: return AOW_INPUT_MODE_STRATEGIC;
+    case AOW_SCREEN_TACTICAL: return AOW_INPUT_MODE_TACTICAL;
+    case AOW_SCREEN_CITY: return AOW_INPUT_MODE_CITY;
+    case AOW_SCREEN_SPELLBOOK: return AOW_INPUT_MODE_SPELLBOOK;
+    case AOW_SCREEN_DIPLOMACY: return AOW_INPUT_MODE_DIPLOMACY;
+    case AOW_SCREEN_EDITOR: return AOW_INPUT_MODE_EDITOR;
+    default: return AOW_INPUT_MODE_MENU;
+    }
+}
+
+static aow_music_cue_t screen_music_cue(aow_ui_screen_t screen)
+{
+    if (screen == AOW_SCREEN_TACTICAL) return AOW_MUSIC_CUE_COMBAT_DEFEND;
+    if (screen == AOW_SCREEN_VICTORY) return AOW_MUSIC_CUE_VICTORY_SUNSET;
+    if (screen >= AOW_SCREEN_STRATEGIC && screen <= AOW_SCREEN_EDITOR)
+        return AOW_MUSIC_CUE_STRATEGIC_PEACE;
+    return AOW_MUSIC_CUE_TITLE;
+}
+
+static void dispatch_update(aow_ui_session_t *s)
+{
+    switch (s->screen) {
+    case AOW_SCREEN_TITLE: aow_ui_title_update(s); break;
+    case AOW_SCREEN_CAMPAIGN: aow_ui_campaign_update(s); break;
+    case AOW_SCREEN_SCENARIO: aow_ui_scenario_update(s); break;
+    case AOW_SCREEN_RMG_SETUP: aow_ui_rmg_setup_update(s); break;
+    case AOW_SCREEN_NGPLUS_SETUP: aow_ui_ngplus_setup_update(s); break;
+    case AOW_SCREEN_MP_LOBBY: aow_ui_mp_lobby_update(s); break;
+    case AOW_SCREEN_MOD_MANAGER: aow_ui_mod_manager_update(s); break;
+    case AOW_SCREEN_SETTINGS: aow_ui_settings_update(s); break;
+    case AOW_SCREEN_STRATEGIC: aow_ui_strategic_update(s); break;
+    case AOW_SCREEN_CITY: aow_ui_city_update(s); break;
+    case AOW_SCREEN_SPELLBOOK: aow_ui_spellbook_update(s); break;
+    case AOW_SCREEN_DIPLOMACY: aow_ui_diplomacy_update(s); break;
+    case AOW_SCREEN_HERO: aow_ui_hero_update(s); break;
+    case AOW_SCREEN_TACTICAL: aow_ui_tactical_update(s); break;
+    case AOW_SCREEN_HOTSEAT_HANDOVER: aow_ui_hotseat_handover_update(s); break;
+    case AOW_SCREEN_EDITOR: aow_ui_editor_update(s); break;
+    case AOW_SCREEN_VICTORY: aow_ui_victory_update(s); break;
+    }
+}
+
+static void dispatch_render(aow_ui_session_t *s)
+{
+    switch (s->screen) {
+    case AOW_SCREEN_TITLE: aow_ui_title_render(s); break;
+    case AOW_SCREEN_CAMPAIGN: aow_ui_campaign_render(s); break;
+    case AOW_SCREEN_SCENARIO: aow_ui_scenario_render(s); break;
+    case AOW_SCREEN_RMG_SETUP: aow_ui_rmg_setup_render(s); break;
+    case AOW_SCREEN_NGPLUS_SETUP: aow_ui_ngplus_setup_render(s); break;
+    case AOW_SCREEN_MP_LOBBY: aow_ui_mp_lobby_render(s); break;
+    case AOW_SCREEN_MOD_MANAGER: aow_ui_mod_manager_render(s); break;
+    case AOW_SCREEN_SETTINGS: aow_ui_settings_render(s); break;
+    case AOW_SCREEN_STRATEGIC: aow_ui_strategic_render(s); break;
+    case AOW_SCREEN_CITY: aow_ui_city_render(s); break;
+    case AOW_SCREEN_SPELLBOOK: aow_ui_spellbook_render(s); break;
+    case AOW_SCREEN_DIPLOMACY: aow_ui_diplomacy_render(s); break;
+    case AOW_SCREEN_HERO: aow_ui_hero_render(s); break;
+    case AOW_SCREEN_TACTICAL: aow_ui_tactical_render(s); break;
+    case AOW_SCREEN_HOTSEAT_HANDOVER: aow_ui_hotseat_handover_render(s); break;
+    case AOW_SCREEN_EDITOR: aow_ui_editor_render(s); break;
+    case AOW_SCREEN_VICTORY: aow_ui_victory_render(s); break;
+    }
+}
+
+void aow_ui_config_defaults(aow_ui_config_t *config)
+{
+    if (!config) return;
+    memset(config, 0, sizeof(*config));
+    config->width = 960;
+    config->height = 540;
+    config->host_port = AOW_LAN_DEFAULT_TCP_PORT;
+}
+
+bool aow_ui_session_init(aow_ui_session_t *s, const aow_ui_config_t *config)
+{
+    aow_render_config_t rc;
+    aow_audio_config_t ac = {0};
+    char *options_path = NULL;
+    size_t i;
+    bool ok = false;
+    if (!s || !config) return false;
+    memset(s, 0, sizeof(*s));
+    s->config = *config;
+    s->ai_hook = config->ai_hook;
+    if (config->options) {
+        aow_options_defaults(&s->options);
+        s->options = *config->options;
+        for (i = 0; i < config->options->mods.count; ++i)
+            s->options.mods.enabled[i] = config->options->mods.enabled[i]
+                ? aow_strdup(config->options->mods.enabled[i]) : NULL;
+    } else {
+        aow_options_defaults(&s->options);
+        if (config->user_dir) {
+            options_path = aow_options_path(config->user_dir);
+            if (options_path && aow_path_is_file(options_path))
+                (void)aow_options_load(&s->options, options_path);
+        }
+        aow_free(options_path);
+    }
+    if (config->vanilla_rules) s->options.gameplay.vanilla_rules = true;
+    if (config->smart_ai) s->options.gameplay.smart_ai = true;
+    if (config->width) s->options.display.width = config->width;
+    if (config->height) s->options.display.height = config->height;
+    s->vfs = config->vfs;
+    if (!s->vfs) {
+        s->vfs = aow_vfs_create();
+        if (!s->vfs) goto done;
+        s->owns_vfs = true;
+        if (config->data_dir && !aow_vfs_mount_auto(s->vfs, 0, "data", config->data_dir)) goto done;
+        if (config->mods_dir) (void)aow_vfs_mount_mods_dir(s->vfs, config->mods_dir,
+            (const char *const *)s->options.mods.enabled, s->options.mods.count);
+    }
+    if (!aow_ruleset_load(&s->rules, s->vfs, s->options.gameplay.vanilla_rules) &&
+        !aow_ruleset_init_synthetic(&s->rules, s->options.gameplay.vanilla_rules)) goto done;
+    s->has_rules = true;
+    aow_render_config_defaults(&rc);
+    rc.width = s->options.display.width;
+    rc.height = s->options.display.height;
+    rc.backend = config->headless ? AOW_RENDER_BACKEND_SOFTWARE : AOW_RENDER_BACKEND_AUTO;
+    rc.headless = config->headless;
+    rc.vsync = s->options.display.vsync;
+    rc.ui_scale_percent = (int)s->options.display.ui_scale;
+    rc.initial_zoom = s->options.display.zoom;
+    rc.screenshot_dir = config->screenshot_dir;
+    (void)aow_crt_mode_parse(s->options.display.crt_mode, &rc.crt_mode);
+    rc.aspect_mode = AOW_ASPECT_WIDESCREEN_EXPAND;
+    (void)aow_aspect_mode_parse(s->options.display.aspect_mode, &rc.aspect_mode);
+    snprintf(s->options.display.aspect_mode, sizeof s->options.display.aspect_mode,
+             "%s", aow_aspect_mode_name(rc.aspect_mode));
+    if (!aow_renderer_init(&s->renderer, &rc)) goto done;
+    if (s->renderer.window && s->options.display.fullscreen &&
+        SDL_SetWindowFullscreen(s->renderer.window, SDL_WINDOW_FULLSCREEN_DESKTOP) != 0)
+        aow_logf(AOW_LOG_WARN, "ui", "Unable to enable fullscreen: %s", SDL_GetError());
+    if (!aow_hex_renderer_init(&s->hex_renderer, &s->renderer, s->vfs)) goto done;
+    ac.vfs = s->vfs;
+    ac.options = &s->options;
+    ac.headless = config->headless;
+    s->audio = aow_audio_create(&ac);
+    if (!s->audio) goto done;
+    aow_input_init(&s->input);
+    aow_input_set_viewport(&s->input, rc.width, rc.height);
+    aow_input_apply_options(&s->input, &s->options);
+    aow_rmg_config_defaults(&s->rmg_config);
+    aow_mp_session_config_init(&s->mp_config, 2);
+    if (!aow_tick_clock_init(&s->clock, s->options.gameplay.sim_hz, aow_time_ns())) goto done;
+    aow_ui_assets_load(s);
+    if (config->input_script_path) {
+        size_t line = 0;
+        char error[128] = {0};
+        if (!aow_input_script_load(&s->input_script, config->input_script_path,
+                                   &line, error, sizeof error)) {
+            aow_logf(AOW_LOG_ERROR, "input", "%s (line %zu): %s", config->input_script_path,
+                     line, error);
+            goto done;
+        }
+        s->has_input_script = true;
+    }
+    if (config->replay_path) {
+        if (!aow_replay_load(&s->replay, config->replay_path)) {
+            aow_logf(AOW_LOG_ERROR, "replay", "Unable to load %s", config->replay_path);
+            goto done;
+        }
+        s->has_replay = true;
+    }
+    s->strategic.show_minimap = true;
+    s->running = true;
+    aow_ui_session_set_screen(s, config->start_in_editor ? AOW_SCREEN_EDITOR : AOW_SCREEN_TITLE);
+    ok = true;
+done:
+    if (!ok) aow_ui_session_destroy(s);
+    return ok;
+}
+
+void aow_ui_session_set_screen(aow_ui_session_t *s, aow_ui_screen_t screen)
+{
+    aow_music_cue_t cue;
+    if (!s) return;
+    s->prev_screen = s->screen;
+    s->screen = screen;
+    aow_input_set_mode(&s->input, screen_input_mode(screen));
+    s->ui.focus = 0;
+    s->ui.previous_items = 0;
+    cue = screen_music_cue(screen);
+    if (s->audio && (!s->has_music_cue || s->music_cue != cue)) {
+        (void)aow_audio_play_music_cue(s->audio, cue, 0, 0.5f);
+        s->music_cue = cue;
+        s->has_music_cue = true;
+    }
+}
+
+bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
+{
+    aow_input_action_t action;
+    uint64_t tick;
+    if (!s || !s->running) return false;
+    aow_tick_clock_advance(&s->clock, now_ns);
+    if (s->clock.accumulator_ns < s->clock.step_ns)
+        aow_tick_clock_add_delta_ns(&s->clock, s->clock.step_ns);
+    if (aow_tick_clock_consume(&s->clock)) {
+        tick = ++s->sim_ticks;
+        aow_input_set_tick(&s->input, tick);
+        if (s->has_input_script) (void)aow_input_script_step(&s->input_script, &s->input, tick);
+        if (s->has_replay) (void)aow_replay_play_tick(&s->replay, &s->input, tick);
+        aow_input_update(&s->input, (float)s->clock.step_ns / 1000000000.0f, now_ns / 1000000U);
+        aow_camera_step(&s->renderer.camera, (double)s->clock.step_ns / 1000000000.0);
+    }
+    while (aow_input_pop_action(&s->input, &action)) {
+        switch (action.type) {
+        case AOW_INPUT_ACTION_SCREENSHOT: s->capture_requested = true; break;
+        case AOW_INPUT_ACTION_QUICKSAVE: (void)aow_ui_session_quicksave(s); break;
+        case AOW_INPUT_ACTION_QUICKLOAD: (void)aow_ui_session_quickload(s); break;
+        case AOW_INPUT_ACTION_TOGGLE_MINIMAP: s->strategic.show_minimap = !s->strategic.show_minimap; break;
+        case AOW_INPUT_ACTION_TOGGLE_LAYER:
+            if (s->has_sim && s->sim.map.level_count > 0)
+                s->sim.map.viewed_layer = (uint8_t)((s->sim.map.viewed_layer + 1u) % s->sim.map.level_count);
+            break;
+        case AOW_INPUT_ACTION_ZOOM_IN: aow_camera_zoom_at(&s->renderer.camera, s->renderer.camera.target_zoom * 1.2, action.x, action.y, false); break;
+        case AOW_INPUT_ACTION_ZOOM_OUT: aow_camera_zoom_at(&s->renderer.camera, s->renderer.camera.target_zoom / 1.2, action.x, action.y, false); break;
+        case AOW_INPUT_ACTION_ZOOM_SET: aow_camera_zoom_at(&s->renderer.camera, action.zoom, action.x, action.y, false); break;
+        case AOW_INPUT_ACTION_PAN_DELTA: aow_camera_pan(&s->renderer.camera, action.dx, action.dy, false); break;
+        case AOW_INPUT_ACTION_TOGGLE_RADIAL:
+            if (s->input.radial.open) aow_input_cancel_radial(&s->input);
+            else aow_input_open_radial(&s->input, action.source, action.seat_id, 0,
+                (float)s->renderer.framebuffer.width * 0.5f,
+                (float)s->renderer.framebuffer.height * 0.5f);
+            break;
+        case AOW_INPUT_ACTION_TOGGLE_CHEAT_SHEET: s->input.cheat_sheet_visible = !s->input.cheat_sheet_visible; break;
+        case AOW_INPUT_ACTION_OPEN_SPELLBOOK: aow_ui_session_set_screen(s, AOW_SCREEN_SPELLBOOK); break;
+        case AOW_INPUT_ACTION_OPEN_DIPLOMACY: aow_ui_session_set_screen(s, AOW_SCREEN_DIPLOMACY); break;
+        default: break;
+        }
+        aow_ui_ctx_action(&s->ui, &action);
+    }
+    aow_ui_ctx_begin(&s->ui, &s->renderer, (int)s->options.display.ui_scale,
+                     s->assets[AOW_UI_ASSET_AGE10TB].loaded ? &s->assets[AOW_UI_ASSET_AGE10TB].library : NULL);
+    if (s->modal_message[0] && aow_ui_modal(&s->ui, s->modal_message)) s->modal_message[0] = '\0';
+    else dispatch_update(s);
+    aow_ui_ctx_end(&s->ui);
+    if (s->quit_requested) s->running = false;
+    ++s->frame_count;
+    return s->running;
+}
+
+bool aow_ui_session_render(aow_ui_session_t *s)
+{
+    bool ok;
+    if (!s) return false;
+    aow_renderer_begin_frame(&s->renderer, (aow_color_t){0, 0, 0, 255});
+    s->ui.drawing = true;
+    s->ui.interactive = false;
+    s->ui.item_count = 0;
+    s->ui.font = s->assets[AOW_UI_ASSET_AGE10TB].loaded ? &s->assets[AOW_UI_ASSET_AGE10TB].library : NULL;
+    dispatch_render(s);
+    if (s->modal_message[0]) (void)aow_ui_modal(&s->ui, s->modal_message);
+    else aow_ui_draw_tooltip(&s->ui);
+    ok = aow_renderer_end_frame(&s->renderer);
+    if (s->capture_requested) {
+        s->capture_requested = false;
+        (void)aow_ui_session_capture_f12(s);
+    }
+    if (s->config.capture_internal_enabled && !s->capture_internal_done &&
+        s->frame_count >= s->config.capture_internal_frame)
+        s->capture_internal_done = aow_renderer_capture_internal(&s->renderer,
+            s->config.capture_internal_path, s->frame_count);
+    return ok;
+}
+
+static int checkpoint_order(const void *left, const void *right)
+{
+    const aow_replay_checkpoint_t *a = left, *b = right;
+    return (a->tick > b->tick) - (a->tick < b->tick);
+}
+
+int aow_ui_session_run_loop(aow_ui_session_t *s)
+{
+    SDL_Event event;
+    size_t checkpoint = 0;
+    if (!s) return 1;
+    if (s->replay.checkpoint_count > 1)
+        qsort(s->replay.checkpoints, s->replay.checkpoint_count,
+              sizeof(*s->replay.checkpoints), checkpoint_order);
+    const bool automated = s->config.capture_internal_enabled || s->has_input_script || s->has_replay;
+    const bool batch = s->config.headless && (automated || (!s->lan_host && !s->lan_client));
+    do {
+        while (checkpoint < s->replay.checkpoint_count &&
+               s->replay.checkpoints[checkpoint].tick <= s->sim_ticks) {
+            const aow_replay_checkpoint_t *expected = &s->replay.checkpoints[checkpoint++];
+            uint64_t hash = s->has_sim ? aow_sim_hash_fnv64(&s->sim) : 0;
+            if (hash != expected->expected_hash) {
+                aow_logf(AOW_LOG_ERROR, "replay",
+                         "Tick %" PRIu64 " expected %016" PRIx64 ", got %016" PRIx64,
+                         expected->tick, expected->expected_hash, hash);
+                return 1;
+            }
+        }
+        const bool finished = (!s->config.capture_internal_enabled || s->capture_internal_done) &&
+            (!s->has_input_script || aow_input_script_is_done(&s->input_script)) &&
+            s->replay.next_frame == s->replay.frame_count && checkpoint == s->replay.checkpoint_count;
+        if (batch && s->renderer.telemetry.frame_count && finished) return 0;
+        if (!s->running) return batch && !finished ? 1 : 0;
+
+        while (SDL_PollEvent(&event)) {
+            if (event.type == SDL_QUIT) s->quit_requested = true;
+            if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_RESIZED) {
+                aow_renderer_resize(&s->renderer, (uint32_t)event.window.data1, (uint32_t)event.window.data2);
+                aow_input_set_viewport(&s->input, event.window.data1, event.window.data2);
+            }
+            aow_ui_ctx_event(&s->ui, &event);
+            (void)aow_input_handle_sdl_event(&s->input, &event);
+        }
+        if (s->config.capture_internal_enabled && !s->frame_count &&
+            s->config.capture_internal_frame == 0 && !s->capture_internal_done) {
+            if (!aow_ui_session_render(s) || !s->capture_internal_done) return 1;
+            if (batch && !s->has_input_script && !s->has_replay) return 0;
+        }
+        uint64_t now = batch ? s->clock.last_time_ns + s->clock.step_ns : aow_time_ns();
+        (void)aow_ui_session_step_frame(s, now);
+        if (!aow_ui_session_render(s)) return 1;
+        if (s->config.capture_internal_enabled && !s->capture_internal_done &&
+            s->frame_count >= s->config.capture_internal_frame) {
+            aow_logf(AOW_LOG_ERROR, "render", "Unable to write %s", s->config.capture_internal_path);
+            return 1;
+        }
+        if (s->config.headless && s->config.join_endpoint &&
+            aow_lan_client_state(s->lan_client) == AOW_LAN_DISCONNECTED) return 1;
+        if (!batch) aow_sleep_ms(1);
+    } while (true);
+}
+
+void aow_ui_session_destroy(aow_ui_session_t *s)
+{
+    size_t i;
+    if (!s) return;
+    s->running = false;
+    if (s->audio) {
+        for (i = 0; i < ui_sfx_count; ++i) {
+            if (ui_sfx_cache[i]) {
+                aow_audio_stop_sfx_buffer(s->audio, ui_sfx_cache[i]);
+                aow_sfx_destroy(ui_sfx_cache[i]);
+            }
+            aow_free(ui_sfx_paths[i]);
+            ui_sfx_cache[i] = NULL;
+            ui_sfx_paths[i] = NULL;
+        }
+    }
+    ui_sfx_count = 0;
+    aow_ui_screens_free(s);
+    aow_ui_strategic_free(s);
+    aow_ui_tactical_free(s);
+    if (s->has_sim) aow_sim_free(&s->sim);
+    aow_campaign_free(&s->campaign.campaign);
+    aow_free(s->campaign.filename);
+    aow_free(s->campaign.selected_heroes);
+    aow_free(s->campaign.selected_items);
+    if (s->editor_initialized) aow_editor_free(&s->editor);
+    if (s->has_input_script) aow_input_script_free(&s->input_script);
+    if (s->has_replay) aow_replay_free(&s->replay);
+    aow_ui_assets_free(s);
+    if (s->audio) aow_audio_destroy(s->audio);
+    aow_hex_renderer_destroy(&s->hex_renderer);
+    aow_renderer_shutdown(&s->renderer);
+    aow_input_destroy(&s->input);
+    if (s->has_rules) aow_ruleset_free(&s->rules);
+    if (s->owns_vfs) aow_vfs_destroy(s->vfs);
+    aow_options_free(&s->options);
+    memset(s, 0, sizeof(*s));
+}
+
+static aow_sim_pos_t strategic_start(const aow_sim_t *sim)
+{
+    uint32_t leader = AOW_SIM_NO_ID;
+    for (size_t i = 0; i < sim->player_count; ++i)
+        if (sim->players[i].id == sim->active_player) {
+            leader = sim->players[i].leader_unit_id;
+            break;
+        }
+
+    const aow_sim_stack_t *first = NULL;
+    for (size_t i = 0; i < sim->stack_count; ++i) {
+        const aow_sim_stack_t *stack = &sim->stacks[i];
+        if (stack->owner != sim->active_player) continue;
+        if (!first) first = stack;
+        for (size_t j = 0; j < stack->unit_count; ++j) {
+            const aow_sim_unit_t *unit = &sim->units[stack->unit_indices[j]];
+            if (unit->id == leader || unit->is_leader)
+                return (aow_sim_pos_t){stack->x, stack->y, stack->level};
+        }
+    }
+    if (first) return (aow_sim_pos_t){first->x, first->y, first->level};
+    for (size_t i = 0; i < sim->city_count; ++i) {
+        const aow_sim_city_t *city = &sim->cities[i];
+        if (city->owner == sim->active_player && city->kind == AOW_STRUCTURE_CITY && !city->razed)
+            return (aow_sim_pos_t){city->x, city->y, city->level};
+    }
+    return (aow_sim_pos_t){sim->map.map_width / 2, sim->map.map_height / 2, AOW_LAYER_SURFACE};
+}
+
+static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
+{
+    char *udir, *dir;
+    if (!s || !map || !s->has_rules) return false;
+    if (s->has_sim) { aow_sim_free(&s->sim); s->has_sim = false; }
+    if (!aow_sim_init_from_map(&s->sim, map, &s->rules, s->rmg_config.seed,
+                               s->options.gameplay.vanilla_rules)) return false;
+    s->has_sim = true;
+    udir = aow_user_data_dir(s->config.user_dir);
+    dir = aow_vfs_mod_save_dir(s->vfs, udir);
+    aow_free(udir);
+    if (dir) {
+        if (aow_mkdir_p(dir)) {
+            aow_free(s->sim.autosave_dir);
+            s->sim.autosave_dir = dir;
+        }
+        else aow_free(dir);
+    }
+    const aow_sim_pos_t start = strategic_start(&s->sim);
+    s->sim.map.viewed_layer = (uint8_t)start.level;
+    s->strategic.map.active_layer = (aow_hex_layer_t)start.level;
+    aow_camera_t *camera = &s->renderer.camera;
+    double x, y;
+    aow_camera_hex_to_world(camera, start.x, start.y, &x, &y);
+    camera->prev_zoom = camera->target_zoom = camera->zoom;
+    aow_camera_pan_to(camera, x - camera->viewport_w / (2 * camera->zoom),
+                      y - (camera->viewport_h + 52 - 96) / (2 * camera->zoom), true);
+    (void)aow_ui_session_autosave(s);
+    (void)aow_ui_strategic_sync_map(s);
+    aow_ui_session_set_screen(s, AOW_SCREEN_STRATEGIC);
+    return true;
+}
+
+bool aow_ui_session_start_rmg(aow_ui_session_t *s)
+{
+    aow_map_t map = {0};
+    bool ok;
+    if (!s || !aow_rmg_generate(&s->rmg_config, &s->rules, &map, &s->rmg.stats)) return false;
+    ok = begin_map_session(s, &map);
+    aow_map_free(&map);
+    return ok;
+}
+
+bool aow_ui_session_start_scenario_vfs(aow_ui_session_t *s, const char *path)
+{
+    uint8_t *data = NULL;
+    size_t size = 0;
+    aow_map_t map = {0};
+    bool ok;
+    if (!s || !path || !aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL)) return false;
+    ok = aow_map_load_hsm_memory(data, size, &map);
+    aow_free(data);
+    if (ok) ok = begin_map_session(s, &map);
+    aow_map_free(&map);
+    return ok;
+}
+
+bool aow_ui_session_start_scenario_file(aow_ui_session_t *s, const char *path)
+{
+    aow_map_t map = {0};
+    bool ok = s && aow_map_load_hsm(path, &map) && begin_map_session(s, &map);
+    aow_map_free(&map);
+    return ok;
+}
+
+bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
+{
+    uint8_t *data = NULL;
+    size_t size = 0;
+    aow_campaign_t campaign = {0};
+    bool ok;
+    if (!s || !path || !aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL)) return false;
+    ok = aow_campaign_load_cam_memory(data, size, &campaign);
+    aow_free(data);
+    if (ok) {
+        aow_campaign_free(&s->campaign.campaign);
+        aow_free(s->campaign.filename);
+        aow_free(s->campaign.selected_heroes);
+        aow_free(s->campaign.selected_items);
+        s->campaign = (aow_campaign_session_t){0};
+        ok = aow_campaign_session_init(&s->campaign, &campaign);
+        if (ok) {
+            ok = false;
+            const aow_campaign_node_t *node = aow_campaign_find_node(&s->campaign.campaign,
+                s->campaign.campaign.starting_node_id);
+            static const char *prefixes[] = {"", "Scenario/Campaign/", "Campaign/", "Scenario/"};
+            size_t i;
+            if (node && node->scenario_filename) {
+                for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+                    char *candidate = aow_path_join(prefixes[i], node->scenario_filename);
+                    if (candidate && aow_ui_session_start_scenario_vfs(s, candidate)) {
+                        ok = true;
+                        aow_free(candidate);
+                        break;
+                    }
+                    aow_free(candidate);
+                }
+            }
+        }
+    }
+    aow_campaign_free(&campaign);
+    return ok;
+}
+
+bool aow_ui_session_quicksave(aow_ui_session_t *s)
+{
+    aow_save_t save = {0};
+    char *dir, *path;
+    bool ok;
+    if (!s || !s->has_sim || !aow_sim_export_save(&s->sim, &save)) return false;
+    {
+        char *udir = aow_user_data_dir(s->config.user_dir);
+        dir = aow_vfs_mod_save_dir(s->vfs, udir);
+        aow_free(udir);
+    }
+    path = dir ? aow_path_join(dir, "quicksave.sav") : NULL;
+    ok = path && aow_mkdir_p(dir) && aow_save_save_sav(path, &save);
+    aow_free(path); aow_free(dir); aow_save_free(&save);
+    return ok;
+}
+
+bool aow_ui_session_quickload(aow_ui_session_t *s)
+{
+    char *dir, *path;
+    aow_save_t save = {0};
+    bool ok;
+    if (!s || !s->has_rules) return false;
+    {
+        char *udir = aow_user_data_dir(s->config.user_dir);
+        dir = aow_vfs_mod_save_dir(s->vfs, udir);
+        aow_free(udir);
+    }
+    path = dir ? aow_path_join(dir, "quicksave.sav") : NULL;
+    ok = path && aow_save_load_sav(path, &save);
+    if (ok) {
+        if (s->has_sim) aow_sim_free(&s->sim);
+        ok = aow_sim_import_save(&s->sim, &save, &s->rules, s->options.gameplay.vanilla_rules);
+        s->has_sim = ok;
+        if (ok) {
+            (void)aow_ui_strategic_sync_map(s);
+            aow_ui_session_set_screen(s, AOW_SCREEN_STRATEGIC);
+        }
+    }
+    aow_save_free(&save); aow_free(path); aow_free(dir);
+    return ok;
+}
+
+bool aow_ui_session_autosave(aow_ui_session_t *s)
+{
+    return s && s->has_sim && aow_sim_trigger_autosave(&s->sim);
+}
+
+bool aow_ui_session_capture_f12(aow_ui_session_t *s)
+{
+    if (!s) return false;
+    return aow_renderer_capture_f12(&s->renderer, s->screenshot_path, sizeof(s->screenshot_path));
+}
+
+void aow_ui_session_play_ui_sfx(aow_ui_session_t *s, const char *path)
+{
+    size_t i;
+    aow_sfx_t *sfx;
+    aow_sfx_play_params_t params = {.volume = 1.0f, .pan = 0.0f, .pitch = 1.0f, .loop = false};
+    if (!s || !s->audio || !path) return;
+    for (i = 0; i < ui_sfx_count; ++i) if (strcmp(ui_sfx_paths[i], path) == 0) {
+        (void)aow_audio_play_sfx(s->audio, ui_sfx_cache[i], &params);
+        return;
+    }
+    if (ui_sfx_count >= sizeof(ui_sfx_cache) / sizeof(ui_sfx_cache[0])) return;
+    sfx = aow_sfx_load_wav_vfs(s->vfs, path);
+    if (!sfx) return;
+    ui_sfx_paths[ui_sfx_count] = aow_strdup(path);
+    if (!ui_sfx_paths[ui_sfx_count]) { aow_sfx_destroy(sfx); return; }
+    ui_sfx_cache[ui_sfx_count++] = sfx;
+    (void)aow_audio_play_sfx(s->audio, sfx, &params);
+}

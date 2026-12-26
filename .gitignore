@@ -1,0 +1,11 @@
+build/
+build-*/
+dist/
+Testing/
+*.swp
+*~
+.DS_Store
+CHECKLIST.md
+.v2c/
+.video_agent/
+notes-private/

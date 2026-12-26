@@ -1,0 +1,690 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "ui/aow_ui.h"
+#include "platform/aow_platform.h"
+#include <SDL.h>
+#include <errno.h>
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef aow_ui_session_t Session;
+typedef struct {
+    Session *s;
+    aow_ui_ctx_t *ui;
+    int x, y, width, step;
+} Page;
+
+static void copy_string(char *dst, size_t cap, const char *src)
+{
+    snprintf(dst, cap, "%s", src ? src : "");
+}
+
+static void notice(Session *s, const char *msg)
+{
+    copy_string(s->status, sizeof s->status, aow_ui_tr(s, msg));
+    s->status_until_ms = aow_time_ms() + 4000;
+}
+
+static aow_rect_t area(Page p, int col, int row, int width, int height)
+{
+    return (aow_rect_t){p.x + p.width * col / 12, p.y + row * p.step,
+                         p.width * width / 12 - 4, height * p.step - 3};
+}
+
+static Page page(Session *s, bool draw, const char *title)
+{
+    aow_ui_ctx_t *u = &s->ui;
+    u->drawing = draw;
+    u->interactive = !draw;
+    u->item_count = 0;
+    int w = (int)s->renderer.framebuffer.width, h = (int)s->renderer.framebuffer.height;
+    if (!w) w = s->config.width ? (int)s->config.width : 800;
+    if (!h) h = s->config.height ? (int)s->config.height : 600;
+    int width = aow_ui_scaled(u, 860);
+    if (width > w - 24) width = w - 24;
+    Page p = {s, u, (w-width)/2, 6, width, (h-12)/13};
+    aow_ui_draw_backdrop(u, &s->assets[AOW_UI_ASSET_WMBACKG], (aow_rect_t){0,0,w,h});
+    aow_ui_draw_panel(u, area(p,0,0,12,13), (aow_color_t){25,28,34,235});
+    aow_ui_draw_banner(u, area(p,0,0,12,1), aow_ui_tr(s,title));
+    if (draw && s->status_until_ms > aow_time_ms())
+        aow_ui_draw_label(u, area(p,0,12,9,1), s->status, (aow_color_t){255,220,140,255});
+    return p;
+}
+
+static void label(Page p, int x, int y, int w, const char *str)
+{
+    aow_ui_draw_label(p.ui, area(p,x,y,w,1), str, (aow_color_t){246,235,201,255});
+}
+
+static bool button(Page p, int x, int y, int w, const char *str)
+{
+    return aow_ui_button(p.ui, area(p,x,y,w,1), aow_ui_tr(p.s,str));
+}
+
+static bool slide(Page p, int x, int y, const char *str, int *v, int lo, int hi)
+{
+    return aow_ui_slider(p.ui, area(p,x,y,6,1), aow_ui_tr(p.s,str), v, lo, hi);
+}
+
+static bool check(Page p, int x, int y, const char *str, bool *v)
+{
+    return aow_ui_checkbox(p.ui, area(p,x,y,6,1), aow_ui_tr(p.s,str), v);
+}
+
+static void back(Page p)
+{
+    if (button(p,9,12,3,"Back") || (p.ui->interactive && p.ui->cancel)) {
+        p.ui->cancel = false;
+        aow_ui_session_set_screen(p.s,AOW_SCREEN_TITLE);
+    }
+}
+
+static void do_title(Session *s, bool draw)
+{
+    Page p = page(s,draw,"Age of Wonders");
+    static const char *const names[] = {"Campaign","Scenarios","Random Map","Endless Realm (NG+)",
+        "Multiplayer","Load Game","Scenario & Rules Editor","Mod Manager","Settings","Quit"};
+    static const aow_ui_screen_t screens[] = {AOW_SCREEN_CAMPAIGN,AOW_SCREEN_SCENARIO,
+        AOW_SCREEN_RMG_SETUP,AOW_SCREEN_NGPLUS_SETUP,AOW_SCREEN_MP_LOBBY,AOW_SCREEN_TITLE,
+        AOW_SCREEN_EDITOR,AOW_SCREEN_MOD_MANAGER,AOW_SCREEN_SETTINGS,AOW_SCREEN_TITLE};
+    for (int i = 0; i < 10; ++i) {
+        if (!button(p,2,i+1,8,names[i])) continue;
+        if (i == 5) {
+            if (!aow_ui_session_quickload(s)) notice(s,"Cannot load saved game");
+        } else if (i == 9) s->quit_requested = true;
+        else aow_ui_session_set_screen(s,screens[i]);
+        return;
+    }
+}
+
+static bool read_asset(Session *s, const char *path, uint8_t **data, size_t *size)
+{
+    return s->vfs && aow_vfs_read_file(s->vfs,path,0,data,size,NULL);
+}
+
+static void scan_campaigns(Session *s)
+{
+    static const char *const paths[2][3] = {
+        {"Keepers.CAM","Scenario/Campaign/Keepers.CAM","Campaign/Keepers.CAM"},
+        {"Storm.CAM","Scenario/Campaign/Storm.CAM","Campaign/Storm.CAM"}};
+    aow_ui_campaign_state_t *c = &s->campaign_ui;
+    for (int i = 0; i < 2; ++i) {
+        aow_ui_campaign_entry_t *e = &c->entries[i];
+        for (int j = 0; j < 3; ++j) {
+            uint8_t *data;
+            size_t size;
+            if (!read_asset(s,paths[i][j],&data,&size)) continue;
+            e->loaded = aow_campaign_load_cam_memory(data,size,&e->data);
+            aow_free(data);
+            if (e->loaded) {
+                e->path = paths[i][j];
+                e->data.current_node_id = e->data.starting_node_id;
+                break;
+            }
+        }
+    }
+    c->selected = !c->entries[0].loaded && c->entries[1].loaded;
+    c->scanned = true;
+}
+
+static void briefing(Page p, const char *str, int *scroll)
+{
+    if (!str) return;
+    aow_rect_t r = area(p,6,3,6,7);
+    int chars = (r.w-10)/aow_ui_scaled(p.ui,8);
+    if (chars < 1) return;
+    int lines = r.h/aow_ui_scaled(p.ui,20);
+    if (p.ui->interactive && p.ui->mouse_valid && p.ui->mouse_x >= r.x &&
+        p.ui->mouse_x < r.x+r.w && p.ui->mouse_y >= r.y && p.ui->mouse_y < r.y+r.h) {
+        if (p.ui->wheel > 0 && *scroll) --*scroll;
+        if (p.ui->wheel < 0) ++*scroll;
+        p.ui->wheel = 0;
+    }
+    int line = 0;
+    while (*str) {
+        size_t n = strcspn(str,"\r\n");
+        if (n > (size_t)chars) {
+            n = (size_t)chars;
+            while (n && str[n] != ' ') --n;
+            if (!n) n = (size_t)chars;
+        }
+        if (line >= *scroll && line < *scroll + lines) {
+            char buf[512];
+            snprintf(buf,sizeof buf,"%.*s",(int)n,str);
+            aow_ui_draw_label(p.ui,(aow_rect_t){r.x,r.y+(line-*scroll)*aow_ui_scaled(p.ui,20),
+                              r.w,aow_ui_scaled(p.ui,20)},buf,(aow_color_t){240,227,198,255});
+        }
+        str += n;
+        str += strspn(str," \r\n");
+        ++line;
+    }
+    if (p.ui->interactive && *scroll > (line > lines ? line-lines : 0))
+        *scroll = line > lines ? line-lines : 0;
+}
+
+static void do_campaign(Session *s, bool draw)
+{
+    Page p = page(s,draw,"Campaign");
+    aow_ui_campaign_state_t *c = &s->campaign_ui;
+    if (!draw && !c->scanned) scan_campaigns(s);
+    for (int i = 0; i < 2; ++i) {
+        const char *name = c->entries[i].data.title;
+        if (button(p,6*i,1,6,name ? name : i ? "Storm" : "Keepers")) {
+            c->selected = i;
+            c->node_scroll = c->briefing_scroll = 0;
+        }
+    }
+    aow_ui_campaign_entry_t *e = &c->entries[c->selected];
+    aow_campaign_t *cam = &e->data;
+    if (e->loaded) {
+        label(p,6,2,6,cam->title ? cam->title : e->path);
+        briefing(p,cam->description,&c->briefing_scroll);
+        aow_ui_list_begin(p.ui,area(p,0,2,6,8),(int)cam->node_count,&c->node_scroll);
+        const char *file = NULL;
+        for (size_t i = 0; i < cam->node_count; ++i) {
+            aow_campaign_node_t *node = &cam->nodes[i];
+            const char *name = node->title ? node->title : node->scenario_filename;
+            if (aow_ui_list_item(p.ui,(int)i,name ? name : "Ending",cam->current_node_id == node->node_id))
+                cam->current_node_id = node->node_id;
+            if (cam->current_node_id == node->node_id) file = node->scenario_filename;
+        }
+        if (button(p,0,10,6,"Launch Scenario")) {
+            bool ok = false;
+            if (cam->current_node_id == cam->starting_node_id)
+                ok = aow_ui_session_start_campaign(s,e->path);
+            else if (file) {
+                const char *dirs[] = {"","Scenario/Campaign/","Campaign/","Scenario/"};
+                for (int i = 0; i < 4 && !ok; ++i) {
+                    char path[1024];
+                    if (snprintf(path,sizeof path,"%s%s",dirs[i],file) < (int)sizeof path &&
+                        aow_vfs_exists(s->vfs,path)) ok = aow_ui_session_start_scenario_vfs(s,path);
+                }
+            }
+            if (!ok) notice(s,"Scenario unavailable");
+            return;
+        }
+    } else label(p,0,2,12,"Campaign unavailable");
+    back(p);
+}
+
+static void preview(Session *s, int i)
+{
+    aow_ui_scenario_state_t *b = &s->scenario;
+    if (b->has_preview) aow_map_free(&b->preview);
+    b->preview = (aow_map_t){0};
+    b->selected = i;
+    b->has_preview = false;
+    uint8_t *data;
+    size_t size;
+    if (read_asset(s,b->files.items[i].path,&data,&size)) {
+        b->has_preview = aow_map_load_hsm_memory(data,size,&b->preview);
+        aow_free(data);
+    }
+}
+
+static void scan_maps(Session *s)
+{
+    aow_ui_scenario_state_t *b = &s->scenario;
+    b->scanned = true;
+    const char *roots[] = {"Scenario","Mods"};
+    for (int j = 0; s->vfs && j < 2; ++j) {
+        aow_vfs_list_t list = {0};
+        if (!aow_vfs_list(s->vfs,roots[j],&list)) continue;
+        size_t total = b->files.count + list.count;
+        aow_vfs_stat_t *items = total ? aow_realloc(b->files.items,total*sizeof *items) : NULL;
+        if (items) {
+            b->files.items = items;
+            for (size_t i = 0; i < list.count; ++i) {
+                const char *ext = strrchr(list.items[i].path,'.');
+                if (!ext || (SDL_strcasecmp(ext,".hsm") && SDL_strcasecmp(ext,".csm"))) continue;
+                items[b->files.count++] = list.items[i];
+                list.items[i].path = NULL;
+            }
+        }
+        aow_vfs_list_free(&list);
+    }
+    if (b->files.count) preview(s,0);
+}
+
+static void do_scenario(Session *s, bool draw)
+{
+    Page p = page(s,draw,"Scenarios");
+    aow_ui_scenario_state_t *b = &s->scenario;
+    if (!draw && !b->scanned) scan_maps(s);
+    aow_ui_list_begin(p.ui,area(p,0,1,6,10),(int)b->files.count,&b->scroll);
+    for (int i = 0; i < (int)b->files.count; ++i) {
+        const char *path = b->files.items[i].path, *base = strrchr(path,'/');
+        if (aow_ui_list_item(p.ui,i,base ? base+1 : path,b->selected == i)) preview(s,i);
+    }
+    if (b->has_preview) {
+        aow_map_t *m = &b->preview;
+        char info[128];
+        snprintf(info,sizeof info,"%d x %d, %d layers, %zu players",
+                 m->map_width,m->map_height,m->level_count,m->player_count);
+        label(p,6,2,6,m->title);
+        label(p,6,3,6,info);
+    } else label(p,6,2,6,b->files.count ? "Preview unavailable" : "No scenarios found");
+    if (b->files.count && button(p,6,10,6,"Launch")) {
+        if (!aow_ui_session_start_scenario_vfs(s,b->files.items[b->selected].path))
+            notice(s,"Cannot launch scenario");
+        return;
+    }
+    back(p);
+}
+
+static void do_rmg(Session *s, bool draw)
+{
+    Page p = page(s,draw,"Random Map Setup");
+    aow_ui_rmg_state_t *u = &s->rmg;
+    if (!u->initialized) { aow_rmg_config_defaults(&s->rmg_config); snprintf(u->seed,sizeof u->seed,"%" PRIu64,s->rmg_config.seed); u->initialized=true; }
+    if (button(p,0,1,2,u->tab ? "General" : "World")) u->tab = !u->tab;
+    aow_rmg_config_t *c = &s->rmg_config;
+    if (!u->tab) {
+        aow_ui_text_field(p.ui,area(p,0,2,6,1),"Seed",u->seed,sizeof u->seed,false);
+        int size = c->width == 40 ? 0 : c->width == 64 ? 1 : c->width == 96 ? 2 : 3;
+        if (button(p,0,3,6,"Map Size")) { static const int sizes[]={40,64,96,128}; c->width=sizes[(size+1)%4]; c->height=c->width; }
+        if (slide(p,0,4,"Layers",&c->num_layers,1,3)) {}
+        if (slide(p,0,5,"Players",&c->num_players,2,12)) {}
+        check(p,0,6,"Symmetric MP",&c->symmetric_mp); check(p,0,7,"Water",&c->allow_water_maps);
+        slide(p,0,8,"Water %",&c->water_percent,0,60);
+    } else {
+        int climate[]={ (int)c->climate.temperate,(int)c->climate.frozen,(int)c->climate.desert,
+                        (int)c->climate.tropical,(int)c->climate.wasteland,(int)c->climate.underground };
+        static const char *const names[]={"Temperate","Frozen","Desert","Tropical","Wasteland","Underground"};
+        for(int i=0;i<6;i++) slide(p,0,2+i,names[i],&climate[i],0,100);
+        c->climate=(aow_rmg_climate_weights_t){(uint32_t)climate[0],(uint32_t)climate[1],(uint32_t)climate[2],
+            (uint32_t)climate[3],(uint32_t)climate[4],(uint32_t)climate[5]};
+        slide(p,6,2,"Magic Nodes",&c->magic_node_density,0,100); slide(p,6,3,"Neutral Sites",&c->neutral_site_density,0,100);
+        slide(p,6,4,"Heroes/Items",&c->hero_item_density,0,100);
+    }
+    if (button(p,6,10,3,"Generate & Play")) {
+        char *end=NULL; errno=0; uint64_t seed=strtoull(u->seed,&end,0);
+        if (!errno && end != u->seed && !*end) c->seed=seed;
+        aow_rmg_config_sanitize(c);
+        if (!aow_ui_session_start_rmg(s)) notice(s,"Cannot generate map");
+        return;
+    }
+    back(p);
+}
+
+static void do_ngplus(Session *s, bool draw)
+{
+    Page p=page(s,draw,"Endless Realm"); aow_ui_ngplus_state_t *u=&s->ngplus;
+    if (!u->initialized) { u->tier=1; u->modifiers=AOW_REALM_MOD_ETERNAL_NIGHT; u->initialized=true; }
+    slide(p,0,2,"Realm Tier",&u->tier,1,10);
+    bool night=(u->modifiers&AOW_REALM_MOD_ETERNAL_NIGHT)!=0, surge=(u->modifiers&AOW_REALM_MOD_ELEMENTAL_SURGE)!=0;
+    bool corrupt=(u->modifiers&AOW_REALM_MOD_CORRUPTED_DOMAINS)!=0, hostile=(u->modifiers&AOW_REALM_MOD_HOSTILE_NODES)!=0;
+    check(p,0,3,"Eternal Night",&night); check(p,0,4,"Elemental Surge",&surge);
+    check(p,0,5,"Corrupted Domains",&corrupt); check(p,0,6,"Hostile Nodes",&hostile);
+    u->modifiers=(night?AOW_REALM_MOD_ETERNAL_NIGHT:0)|(surge?AOW_REALM_MOD_ELEMENTAL_SURGE:0)|
+        (corrupt?AOW_REALM_MOD_CORRUPTED_DOMAINS:0)|(hostile?AOW_REALM_MOD_HOSTILE_NODES:0);
+    char summary[160]; snprintf(summary,sizeof summary,"Carryover: %zu veterans, %zu spells, %zu artifacts",
+        s->sim.ngplus.veteran_count,s->sim.ngplus.unlocked_spells.bit_count,s->sim.ngplus.artifact_count);
+    label(p,0,8,9,summary);
+    if (button(p,5,10,4,"Launch Endless Realm")) {
+        s->rmg_config.realm_tier=u->tier; s->rmg_config.realm_modifiers=u->modifiers;
+        if (!aow_ui_session_start_rmg(s)) notice(s,"Cannot start realm");
+        return;
+    }
+    back(p);
+}
+
+static void do_settings(Session *s, bool draw)
+{
+    Page p=page(s,draw,"Settings"); aow_options_t *o=&s->options;
+    static const char *const crt[]={"none","crt_aperture","crt_composite","lcd_subpixel"};
+    static const char *const aspect[]={"integer_4_3","smooth_4_3","widescreen_expand"};
+    static const char *const music[]={"auto","tracker","soundtrack"};
+    static const char *const labels[]={"CRT mode","Aspect mode","Music Source"};
+    char *values[]={o->display.crt_mode,o->display.aspect_mode,o->audio.music_source};
+    const char *const *choices[]={crt,aspect,music}; const int counts[]={4,3,3}; int rows[]={1,2,9};
+    for(int k=0;k<3;k++) if(button(p,0,rows[k],6,labels[k])) { int i=0; while(i<counts[k] && strcmp(values[k],choices[k][i])) i++; snprintf(values[k],AOW_OPTIONS_MODE_SIZE,"%s",choices[k][(i+1)%counts[k]]); }
+    int v=(int)o->display.ui_scale; slide(p,0,3,"UI Scale",&v,100,150); o->display.ui_scale=(unsigned)v;
+    v=(int)(o->display.zoom*100.0); slide(p,0,4,"Zoom",&v,50,400); o->display.zoom=v/100.0;
+    v=(int)o->audio.master_volume; slide(p,0,5,"Master",&v,0,100); o->audio.master_volume=(unsigned)v;
+    v=(int)o->audio.music_volume; slide(p,0,6,"Music",&v,0,100); o->audio.music_volume=(unsigned)v;
+    v=(int)o->audio.sfx_volume; slide(p,0,7,"SFX",&v,0,100); o->audio.sfx_volume=(unsigned)v;
+    check(p,6,3,"Smart AI",&o->gameplay.smart_ai); check(p,6,4,"Vanilla Rules",&o->gameplay.vanilla_rules);
+    if(button(p,6,10,3,"Save & Apply")) {
+        aow_crt_mode_t cm; aow_aspect_mode_t am;
+        if(aow_crt_mode_parse(o->display.crt_mode,&cm)) aow_renderer_set_crt_mode(&s->renderer,cm);
+        if(aow_aspect_mode_parse(o->display.aspect_mode,&am)) aow_renderer_set_aspect_mode(&s->renderer,am);
+        aow_renderer_set_ui_scale(&s->renderer,(int)o->display.ui_scale);
+        aow_audio_apply_options(s->audio,o); aow_input_apply_options(&s->input,o);
+        char *path=aow_options_path(s->config.user_dir);
+        if(path) { if(!aow_options_save(o,path)) notice(s,"Could not save options"); aow_free(path); }
+        return;
+    }
+    back(p);
+}
+
+static void do_mp_lobby(Session *s, bool draw)
+{
+    Page p = page(s,draw,"Multiplayer");
+    aow_ui_mp_state_t *m = &s->mp;
+    aow_mp_session_config_t *c = &s->mp_config;
+    if (!m->initialized && !draw) {
+        copy_string(m->port,sizeof m->port,"2300");
+        copy_string(m->endpoint,sizeof m->endpoint,"127.0.0.1:2300");
+        snprintf(m->pbem_path,sizeof m->pbem_path,"%s/turn.aowpbem",
+                 s->config.user_dir ? s->config.user_dir : "/srv/storage/tmp");
+        copy_string(m->passphrase,sizeof m->passphrase,s->config.pbem_passphrase);
+        if (c->player_count < 2) aow_mp_session_config_init(c,2);
+        m->initialized = true;
+    }
+    if (button(p,0,1,4,"Hotseat/Co-op")) m->tab = 0;
+    if (button(p,4,1,4,"PBEM")) m->tab = 1;
+    if (button(p,8,1,4,"LAN")) m->tab = 2;
+    if (m->tab != 1) {
+        static const char *const modes[] = {"Classic","Simultaneous"};
+        int mode = c->turn_mode;
+        if (aow_ui_cycle(p.ui,area(p,0,2,6,1),"Turn Mode",&mode,modes,2))
+            c->turn_mode = (aow_turn_mode_t)mode;
+    }
+    if (!m->tab) {
+        int count = c->player_count;
+        if (slide(p,0,3,"Player Count",&count,2,12)) {
+            aow_mp_session_config_init(c,(uint8_t)count);
+            m->seat = m->recipient = 0;
+        }
+        check(p,0,4,"Hotseat Handover",&c->hotseat_handover);
+        check(p,0,5,"Allied Co-op",&m->allied_coop);
+        aow_ui_list_begin(p.ui,area(p,6,2,6,8),count,&m->seat_scroll);
+        for (int i = 0; i < count; ++i) {
+            char row[64];
+            snprintf(row,sizeof row,"Seat %d  %s  Team %d",i,
+                     c->players[i].kind == AOW_MP_AI ? "AI" : "Human",c->players[i].team_id);
+            if (aow_ui_list_item(p.ui,i,row,i == m->seat)) m->seat = i;
+        }
+        aow_mp_player_t *seat = &c->players[m->seat];
+        bool human = seat->kind == AOW_MP_HUMAN;
+        if (check(p,0,7,"Human (off = AI)",&human)) seat->kind = human ? AOW_MP_HUMAN : AOW_MP_AI;
+        int team = seat->team_id;
+        if (slide(p,0,8,"Team ID",&team,0,11)) {
+            seat->team_id = (uint8_t)team;
+            c->allied_team_masks[team] |= 1u << team;
+        }
+        if (!draw) c->fog_of_war_privacy_mask = c->hotseat_handover ? (1u << count)-1u : 0;
+        if (button(p,3,10,6,"Start Hotseat")) {
+            aow_hotseat_handover_t handover = {0};
+            if (!aow_hotseat_advance(c,s->sim.turn,AOW_MP_NO_PLAYER,&handover)) {
+                notice(s,"Select a human player");
+                return;
+            }
+            if (!s->has_sim) {
+                s->rmg_config.num_players = count;
+                if (!aow_ui_session_start_rmg(s)) { notice(s,"Cannot generate map"); return; }
+            }
+            s->sim.simultaneous_turns = c->turn_mode == AOW_TURN_SIMULTANEOUS;
+            aow_turn_coordinator_init(&s->turn_coord,c,(1u << count)-1u,s->sim.turn);
+            handover.turn_number = s->sim.turn;
+            handover.pending = c->hotseat_handover;
+            s->handover = handover;
+            aow_ui_session_set_screen(s,handover.pending ? AOW_SCREEN_HOTSEAT_HANDOVER : AOW_SCREEN_STRATEGIC);
+            return;
+        }
+    } else if (m->tab == 1) {
+        slide(p,0,2,"Recipient",&m->recipient,0,c->player_count-1);
+        aow_ui_text_field(p.ui,area(p,0,3,12,1),"Passphrase",m->passphrase,sizeof m->passphrase,true);
+        aow_ui_text_field(p.ui,area(p,0,4,12,1),"PBEM Path",m->pbem_path,sizeof m->pbem_path,false);
+        uint8_t *data = NULL;
+        size_t size = 0, len = strlen(m->passphrase);
+        aow_pbem_info_t info = {0};
+        if (button(p,0,6,6,"Export .aowpbem")) {
+            if (!m->has_session_id)
+                m->has_session_id = aow_net_random_bytes(m->session_id,sizeof m->session_id);
+            memcpy(info.session_id,m->session_id,sizeof info.session_id);
+            info.config = *c;
+            info.turn_number = s->sim.turn;
+            info.sender_player = (uint8_t)s->sim.active_player;
+            info.recipient_player = (uint8_t)m->recipient;
+            bool ok = s->has_sim && m->has_session_id && aow_sim_snapshot_export(&s->sim,&data,&size) &&
+                aow_pbem_export_file(m->pbem_path,&info,data,size,m->passphrase,len) == AOW_PBEM_OK;
+            notice(s,ok ? "Turn exported" : "Cannot export turn");
+            aow_free(data);
+        }
+        if (button(p,6,6,6,"Import .aowpbem")) {
+            bool ok = aow_pbem_import_file(m->pbem_path,m->passphrase,len,&info,&data,&size) == AOW_PBEM_OK &&
+                info.config.player_count >= 2 &&
+                aow_sim_snapshot_import(&s->sim,data,size,s->has_rules ? &s->rules : NULL);
+            aow_free(data);
+            if (ok) {
+                s->has_sim = m->has_session_id = true;
+                memcpy(m->session_id,info.session_id,sizeof m->session_id);
+                *c = info.config;
+                m->seat = m->recipient = info.recipient_player;
+                aow_turn_coordinator_init(&s->turn_coord,c,(1u << c->player_count)-1u,s->sim.turn);
+                aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
+                return;
+            }
+            notice(s,"Cannot import turn");
+        }
+    } else {
+        aow_ui_text_field(p.ui,area(p,0,3,6,1),"Port",m->port,sizeof m->port,false);
+        bool host = button(p,6,3,6,"Host LAN");
+        aow_ui_text_field(p.ui,area(p,0,4,6,1),"Endpoint",m->endpoint,sizeof m->endpoint,false);
+        bool join = button(p,6,4,6,"Join LAN");
+        bool discover = button(p,0,5,6,"Discover LAN");
+        if ((host || join || discover) && !m->net_initialized)
+            m->net_initialized = aow_net_global_init();
+        const uint16_t udp = AOW_LAN_DEFAULT_UDP_PORT;
+        if ((host || join || discover) && !m->net_initialized) notice(s,"Network unavailable");
+        else if (host) {
+            char *end;
+            long port = strtol(m->port,&end,10);
+            if (port < AOW_LAN_PORT_MIN || port > AOW_LAN_PORT_MAX || *end) {
+                notice(s,"Port must be 2300 to 2400");
+                return;
+            }
+            aow_lan_announcement_t ad = {.game_name="Age of Wonders",.map_name="Random Map",
+                .player_count=1,.max_players=c->player_count,.turn_mode=c->turn_mode,.tcp_port=(uint16_t)port};
+            if (!aow_net_random_bytes(ad.session_id,sizeof ad.session_id)) {
+                notice(s,"Cannot create session");
+                return;
+            }
+            aow_lan_discovery_host_close(s->lan_disc_host);
+            aow_lan_host_close(s->lan_host);
+            s->lan_host = aow_lan_host_open(ad.tcp_port);
+            s->lan_disc_host = s->lan_host ? aow_lan_discovery_host_open(udp,NULL,udp,&ad) : NULL;
+            if (s->lan_disc_host) {
+                memcpy(m->session_id,ad.session_id,sizeof m->session_id);
+                m->has_session_id = true;
+                aow_lan_discovery_host_announce(s->lan_disc_host);
+                notice(s,"Hosting LAN game");
+            } else {
+                aow_lan_host_close(s->lan_host);
+                s->lan_host = NULL;
+                notice(s,"Cannot host LAN game");
+            }
+        } else if (join) {
+            char ip[AOW_LAN_IPV4_SIZE];
+            uint16_t port;
+            if (aow_lan_parse_endpoint(m->endpoint,ip,&port)) {
+                aow_lan_client_close(s->lan_client);
+                s->lan_client = aow_lan_client_open(ip,port);
+                notice(s,s->lan_client ? "Connecting" : "Cannot join LAN game");
+            } else notice(s,"Invalid endpoint");
+        } else if (discover) {
+            if (!s->lan_disc_client) s->lan_disc_client = aow_lan_discovery_client_open(0,10000);
+            if (!s->lan_disc_client || !aow_lan_discovery_client_probe(s->lan_disc_client,NULL,udp))
+                notice(s,"Discovery failed");
+        }
+        if (!draw) {
+            if (s->lan_host) aow_lan_host_poll(s->lan_host,0);
+            if (s->lan_client) aow_lan_client_poll(s->lan_client,0);
+            if (s->lan_disc_host) aow_lan_discovery_host_poll(s->lan_disc_host);
+            if (s->lan_disc_client) aow_lan_discovery_client_poll(s->lan_disc_client,aow_time_ms());
+        }
+        if (s->lan_disc_client) {
+            size_t count = 0;
+            const aow_lan_discovered_t *hosts = aow_lan_discovery_client_hosts(s->lan_disc_client,&count);
+            aow_ui_list_begin(p.ui,area(p,0,6,12,6),(int)count,&m->host_scroll);
+            for (size_t i = 0; i < count; ++i) {
+                char endpoint[32], row[128];
+                snprintf(endpoint,sizeof endpoint,"%s:%u",hosts[i].ip,hosts[i].announcement.tcp_port);
+                snprintf(row,sizeof row,"%s  %s",hosts[i].announcement.game_name,endpoint);
+                if (aow_ui_list_item(p.ui,(int)i,row,!strcmp(endpoint,m->endpoint)))
+                    copy_string(m->endpoint,sizeof m->endpoint,endpoint);
+            }
+        }
+    }
+    back(p);
+}
+
+static bool mod_enabled(const aow_options_t *o, const char *name)
+{
+    for (size_t i = 0; i < o->mods.count; ++i)
+        if (o->mods.enabled[i] && !strcmp(o->mods.enabled[i], name)) return true;
+    return false;
+}
+
+static void mod_set_enabled(aow_options_t *o, const char *name, bool enabled)
+{
+    size_t i = 0;
+    while (i < o->mods.count && (!o->mods.enabled[i] || strcmp(o->mods.enabled[i], name))) ++i;
+    if (enabled && i == o->mods.count && o->mods.count < AOW_OPTIONS_MAX_MODS) {
+        char *copy = aow_strdup(name);
+        if (copy) o->mods.enabled[o->mods.count++] = copy;
+    } else if (!enabled && i < o->mods.count) {
+        aow_free(o->mods.enabled[i]);
+        for (; i + 1 < o->mods.count; ++i) o->mods.enabled[i] = o->mods.enabled[i + 1];
+        o->mods.enabled[--o->mods.count] = NULL;
+    }
+}
+
+static void mod_move(aow_options_t *o, const char *name, int direction)
+{
+    size_t i = 0;
+    while (i < o->mods.count && (!o->mods.enabled[i] || strcmp(o->mods.enabled[i], name))) ++i;
+    if (i >= o->mods.count || (direction < 0 && !i) ||
+        (direction > 0 && i + 1 >= o->mods.count)) return;
+    size_t j = direction < 0 ? i - 1 : i + 1;
+    char *tmp = o->mods.enabled[i];
+    o->mods.enabled[i] = o->mods.enabled[j];
+    o->mods.enabled[j] = tmp;
+}
+
+static void mod_manifest_value(char *dst, size_t cap, const char *text, const char *key)
+{
+    char needle[64];
+    snprintf(needle, sizeof needle, "%s", key);
+    const char *line = text;
+    while (line && *line) {
+        const char *end = strchr(line, '\n');
+        size_t len = end ? (size_t)(end - line) : strlen(line);
+        const char *p = line;
+        while ((size_t)(p - line) < len && (*p == ' ' || *p == '\t')) ++p;
+        size_t key_len = strlen(needle);
+        if ((size_t)(p - line) + key_len < len && !strncmp(p, needle, key_len)) {
+            p += key_len;
+            while ((size_t)(p - line) < len && (*p == ' ' || *p == '\t')) ++p;
+            if ((size_t)(p - line) < len && *p++ == '=') {
+                while ((size_t)(p - line) < len && (*p == ' ' || *p == '\t')) ++p;
+                if ((size_t)(p - line) < len && (*p == '\"' || *p == '\'')) {
+                    char quote = *p++; size_t n = 0;
+                    while ((size_t)(p - line) < len && *p != quote && n + 1 < cap) dst[n++] = *p++;
+                    dst[n] = '\0'; return;
+                }
+            }
+        }
+        line = end ? end + 1 : NULL;
+    }
+}
+
+static void do_mod_manager(Session *s, bool draw)
+{
+    Page p = page(s, draw, "Mod Manager");
+    aow_ui_mod_state_t *m = &s->mods;
+    if (!m->scanned && !draw) {
+        char *owned = s->config.mods_dir ? NULL : aow_mods_dir(s->config.user_dir);
+        const char *dir = s->config.mods_dir ? s->config.mods_dir : owned;
+        if (dir) (void)aow_dir_list(dir, &m->entries);
+        aow_free(owned);
+        m->scanned = true;
+    }
+    int count = 0;
+    for (size_t i = 0; i < m->entries.count; ++i) if (m->entries.items[i].is_dir) ++count;
+    aow_ui_list_begin(p.ui, area(p, 0, 1, 6, 9), count, &m->scroll);
+    int row = 0;
+    for (size_t i = 0; i < m->entries.count; ++i) {
+        aow_dir_entry_t *entry = &m->entries.items[i];
+        if (!entry->is_dir) continue;
+        char text[160];
+        snprintf(text, sizeof text, "%s  %s", mod_enabled(&s->options, entry->name) ? "[ON]" : "[OFF]", entry->name);
+        if (aow_ui_list_item(p.ui, row, text, m->selected == row)) m->selected = row;
+        ++row;
+    }
+    int selected = -1; row = 0;
+    for (size_t i = 0; i < m->entries.count; ++i) if (m->entries.items[i].is_dir) {
+        if (row++ == m->selected) { selected = (int)i; break; }
+    }
+    if (selected >= 0) {
+        aow_dir_entry_t *entry = &m->entries.items[selected];
+        char *owned = s->config.mods_dir ? NULL : aow_mods_dir(s->config.user_dir);
+        const char *dir = s->config.mods_dir ? s->config.mods_dir : owned;
+        char *mod_dir = dir ? aow_path_join(dir, entry->name) : NULL;
+        char *manifest = mod_dir ? aow_path_join(mod_dir, "mod.toml") : NULL;
+        uint8_t *data = NULL; size_t size = 0;
+        m->name[0] = m->version[0] = m->description[0] = '\0';
+        if (manifest && aow_file_read_all(manifest, 65536, &data, &size)) {
+            mod_manifest_value(m->name, sizeof m->name, (const char *)data, "name");
+            mod_manifest_value(m->version, sizeof m->version, (const char *)data, "version");
+            mod_manifest_value(m->description, sizeof m->description, (const char *)data, "description");
+        }
+        aow_free(data); aow_free(manifest); aow_free(mod_dir); aow_free(owned);
+        label(p, 6, 1, 6, m->name[0] ? m->name : entry->name);
+        label(p, 6, 2, 6, m->version);
+        label(p, 6, 3, 6, m->description);
+        bool on = mod_enabled(&s->options, entry->name);
+        if (button(p, 6, 5, 3, on ? "Disable" : "Enable")) mod_set_enabled(&s->options, entry->name, !on);
+        if (button(p, 9, 5, 3, "Move Up")) mod_move(&s->options, entry->name, -1);
+        if (button(p, 6, 6, 3, "Move Down")) mod_move(&s->options, entry->name, 1);
+    }
+    char *rel = aow_vfs_mod_save_relpath(s->vfs);
+    copy_string(m->save_path, sizeof m->save_path, rel ? rel : "saves/base/");
+    aow_free(rel);
+    label(p, 6, 8, 6, m->save_path);
+    if (button(p, 6, 10, 6, "Apply & Save")) {
+        char *owned = s->config.mods_dir ? NULL : aow_mods_dir(s->config.user_dir);
+        const char *dir = s->config.mods_dir ? s->config.mods_dir : owned;
+        if (s->vfs) (void)aow_vfs_mount_mods_dir(s->vfs, dir,
+            (const char *const *)s->options.mods.enabled, s->options.mods.count);
+        aow_free(owned);
+        rel = aow_vfs_mod_save_relpath(s->vfs);
+        copy_string(m->save_path, sizeof m->save_path, rel ? rel : "saves/base/");
+        aow_free(rel);
+        char *path = aow_options_path(s->config.user_dir);
+        if (path && !aow_options_save(&s->options, path)) notice(s, "Could not save options");
+        aow_free(path);
+        m->dirty = false;
+    }
+    back(p);
+}
+
+void aow_ui_screens_free(aow_ui_session_t *session)
+{
+    if (!session) return;
+    for (size_t i = 0; i < 2; ++i) aow_campaign_free(&session->campaign_ui.entries[i].data);
+    aow_vfs_list_free(&session->scenario.files);
+    if (session->scenario.has_preview) aow_map_free(&session->scenario.preview);
+    aow_dir_list_free(&session->mods.entries);
+    aow_lan_discovery_client_close(session->lan_disc_client); session->lan_disc_client = NULL;
+    aow_lan_discovery_host_close(session->lan_disc_host); session->lan_disc_host = NULL;
+    aow_lan_client_close(session->lan_client); session->lan_client = NULL;
+    aow_lan_host_close(session->lan_host); session->lan_host = NULL;
+    if (session->mp.net_initialized) { aow_net_global_shutdown(); session->mp.net_initialized = false; }
+}
+
+#define UI_SCREEN_WRAPPERS(name, fn) \
+    void aow_ui_##name##_update(aow_ui_session_t *session) { fn(session, false); } \
+    void aow_ui_##name##_render(aow_ui_session_t *session) { fn(session, true); }
+UI_SCREEN_WRAPPERS(title, do_title)
+UI_SCREEN_WRAPPERS(campaign, do_campaign)
+UI_SCREEN_WRAPPERS(scenario, do_scenario)
+UI_SCREEN_WRAPPERS(rmg_setup, do_rmg)
+UI_SCREEN_WRAPPERS(ngplus_setup, do_ngplus)
+UI_SCREEN_WRAPPERS(mp_lobby, do_mp_lobby)
+UI_SCREEN_WRAPPERS(mod_manager, do_mod_manager)
+UI_SCREEN_WRAPPERS(settings, do_settings)
+#undef UI_SCREEN_WRAPPERS

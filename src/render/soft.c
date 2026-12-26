@@ -1,0 +1,458 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "render/aow_render.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+static bool valid(const aow_surface_t *s)
+{
+    size_t row;
+    return s && s->rgba && s->width && s->height && s->width <= INT32_MAX &&
+           s->height <= INT32_MAX && !aow_mul_size_overflow(s->width, 4, &row) &&
+           s->stride >= row && s->height - 1 <= (SIZE_MAX - row) / s->stride;
+}
+
+bool aow_soft_create(aow_surface_t *s, uint32_t w, uint32_t h)
+{
+    size_t stride, bytes;
+    if (!s || !w || !h || w > INT32_MAX || h > INT32_MAX ||
+        aow_mul_size_overflow(w, 4, &stride) || aow_mul_size_overflow(stride, h, &bytes))
+        return false;
+    uint8_t *data = calloc(1, bytes);
+    if (!data) return false;
+    *s = (aow_surface_t){data, w, h, stride, true};
+    return true;
+}
+
+void aow_soft_destroy(aow_surface_t *s)
+{
+    if (!s) return;
+    if (s->owned) free(s->rgba);
+    *s = (aow_surface_t){0};
+}
+
+static uint8_t *pixel(const aow_surface_t *s, int32_t x, int32_t y)
+{
+    return s->rgba + (size_t)y * s->stride + (size_t)x * 4;
+}
+
+static void store_pixel(uint8_t *p, aow_color_t c)
+{
+    p[0] = c.r;
+    p[1] = c.g;
+    p[2] = c.b;
+    p[3] = c.a;
+}
+
+/* Straight-alpha source over, including transparent intermediate surfaces. */
+static void blend(uint8_t *p, aow_color_t c)
+{
+    if (!c.a) return;
+    if (c.a == 255 || !p[3]) {
+        store_pixel(p, c);
+        return;
+    }
+    uint32_t a = c.a * 255u, b = p[3] * (255u - c.a), sum = a + b;
+    p[0] = (c.r * a + p[0] * b + sum / 2) / sum;
+    p[1] = (c.g * a + p[1] * b + sum / 2) / sum;
+    p[2] = (c.b * a + p[2] * b + sum / 2) / sum;
+    p[3] = (sum + 127) / 255;
+}
+
+static aow_rect_t bounds(const aow_surface_t *s)
+{
+    return (aow_rect_t){0, 0, (int32_t)s->width, (int32_t)s->height};
+}
+
+static aow_rect_t intersect(aow_rect_t a, aow_rect_t b)
+{
+    int32_t x = a.x > b.x ? a.x : b.x, y = a.y > b.y ? a.y : b.y;
+    int64_t right = (int64_t)a.x + a.w, bottom = (int64_t)a.y + a.h;
+    if (right > (int64_t)b.x + b.w) right = (int64_t)b.x + b.w;
+    if (bottom > (int64_t)b.y + b.h) bottom = (int64_t)b.y + b.h;
+    if (right <= x || bottom <= y) return (aow_rect_t){0};
+    return (aow_rect_t){x, y, (int32_t)(right - x), (int32_t)(bottom - y)};
+}
+
+void aow_soft_clear(aow_surface_t *s, aow_color_t color)
+{
+    if (!valid(s)) return;
+    for (uint32_t x = 0; x < s->width; ++x) store_pixel(pixel(s, x, 0), color);
+    for (uint32_t y = 1; y < s->height; ++y)
+        memcpy(pixel(s, 0, y), s->rgba, (size_t)s->width * 4);
+}
+
+void aow_soft_fill_rect(aow_surface_t *s, aow_rect_t rect, aow_color_t color)
+{
+    if (!valid(s) || !color.a) return;
+    aow_rect_t r = intersect(bounds(s), rect);
+    for (int32_t y = r.y; y < r.y + r.h; ++y) {
+        uint8_t *p = pixel(s, r.x, y);
+        for (int32_t x = 0; x < r.w; ++x, p += 4) blend(p, color);
+    }
+}
+
+void aow_soft_stroke_rect(aow_surface_t *s, aow_rect_t r, aow_color_t color)
+{
+    if (r.w <= 0 || r.h <= 0) return;
+    int64_t right = (int64_t)r.x + r.w - 1, bottom = (int64_t)r.y + r.h - 1;
+    aow_soft_fill_rect(s, (aow_rect_t){r.x, r.y, r.w, 1}, color);
+    if (r.h > 1 && bottom <= INT32_MAX)
+        aow_soft_fill_rect(s, (aow_rect_t){r.x, (int32_t)bottom, r.w, 1}, color);
+    if (r.h <= 2 || r.y == INT32_MAX) return;
+    aow_soft_fill_rect(s, (aow_rect_t){r.x, r.y + 1, 1, r.h - 2}, color);
+    if (r.w > 1 && right <= INT32_MAX)
+        aow_soft_fill_rect(s, (aow_rect_t){(int32_t)right, r.y + 1, 1, r.h - 2}, color);
+}
+
+static bool clip_axis(double start, double delta, double limit, double *lo, double *hi)
+{
+    if (!delta) return start >= 0 && start <= limit;
+    double a = -start / delta, b = (limit - start) / delta;
+    *lo = fmax(*lo, fmin(a, b));
+    *hi = fmin(*hi, fmax(a, b));
+    return *lo <= *hi;
+}
+
+void aow_soft_line(aow_surface_t *s, int32_t x0, int32_t y0, int32_t x1, int32_t y1, aow_color_t c)
+{
+    if (!valid(s) || !c.a) return;
+    double vx = (double)x1 - x0, vy = (double)y1 - y0, lo = 0, hi = 1;
+    if (!clip_axis(x0, vx, s->width - 1, &lo, &hi) ||
+        !clip_axis(y0, vy, s->height - 1, &lo, &hi)) return;
+    x1 = (int32_t)round(x0 + hi * vx);
+    y1 = (int32_t)round(y0 + hi * vy);
+    x0 = (int32_t)round(x0 + lo * vx);
+    y0 = (int32_t)round(y0 + lo * vy);
+    int64_t dx = llabs((int64_t)x1 - x0), dy = -llabs((int64_t)y1 - y0);
+    int32_t sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1;
+    int64_t err = dx + dy;
+    for (;;) {
+        blend(pixel(s, x0, y0), c);
+        if (x0 == x1 && y0 == y1) break;
+        int64_t twice = 2 * err;
+        if (twice >= dy) { err += dy; x0 += sx; }
+        if (twice <= dx) { err += dx; y0 += sy; }
+    }
+}
+
+static int32_t bounded(double n, int32_t low, int32_t high)
+{
+    return (int32_t)fmin(high, fmax(low, n));
+}
+
+void aow_soft_draw_hex(aow_surface_t *s, double cx, double cy, double w, double h,
+                       aow_color_t stroke, aow_color_t fill)
+{
+    if (!valid(s) || !(w > 0 && h > 0) || !isfinite(cx) || !isfinite(cy) ||
+        !isfinite(w) || !isfinite(h)) return;
+    double rx = w / 2, ry = h / 2;
+    if (fill.a) {
+        int32_t top = bounded(ceil(cy - ry - 0.5), 0, s->height);
+        int32_t end = bounded(ceil(cy + ry - 0.5), 0, s->height);
+        for (int32_t y = top; y < end; ++y) {
+            double span = rx * fmin(1.0, 2.0 - 4.0 * fabs(y + 0.5 - cy) / h);
+            int32_t l = bounded(ceil(cx - span - 0.5), 0, s->width);
+            int32_t r = bounded(ceil(cx + span - 0.5), 0, s->width);
+            for (int32_t x = l; x < r; ++x) blend(pixel(s, x, y), fill);
+        }
+    }
+    if (!stroke.a) return;
+    const double vx[] = {0, 1, 1, 0, -1, -1}, vy[] = {-1, -0.5, 0.5, 1, 0.5, -0.5};
+    int32_t x[6], y[6];
+    for (int i = 0; i < 6; ++i) {
+        x[i] = bounded(round(cx + rx * vx[i]), INT32_MIN, INT32_MAX);
+        y[i] = bounded(round(cy + ry * vy[i]), INT32_MIN, INT32_MAX);
+    }
+    for (int i = 0; i < 6; ++i)
+        aow_soft_line(s, x[i], y[i], x[(i + 1) % 6], y[(i + 1) % 6], stroke);
+}
+
+/* Interpolate premultiplied samples to avoid dark fringes around glyphs. */
+static aow_color_t bilinear(const aow_surface_t *s, aow_rect_t r, double u, double v)
+{
+    double x = fmax(r.x, u - 0.5), y = fmax(r.y, v - 0.5);
+    int32_t x0 = (int32_t)x, y0 = (int32_t)y;
+    int32_t x1 = x0 + (x0 + 1 < r.x + r.w), y1 = y0 + (y0 + 1 < r.y + r.h);
+    double fx = x - x0, fy = y - y0;
+    const uint8_t *p[] = {pixel(s,x0,y0), pixel(s,x1,y0), pixel(s,x0,y1), pixel(s,x1,y1)};
+    double weights[] = {(1-fx)*(1-fy), fx*(1-fy), (1-fx)*fy, fx*fy};
+    double a = 0, red = 0, green = 0, blue = 0;
+    for (int i = 0; i < 4; ++i) {
+        double k = weights[i] * p[i][3];
+        a += k;
+        red += k * p[i][0];
+        green += k * p[i][1];
+        blue += k * p[i][2];
+    }
+    if (a < 0.5) return (aow_color_t){0};
+    return (aow_color_t){red/a + 0.5, green/a + 0.5, blue/a + 0.5, a + 0.5};
+}
+
+static uint8_t modulate(unsigned value, unsigned tint)
+{
+    return (uint8_t)((value * tint + 127) / 255);
+}
+
+void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rect_t sr,
+                           aow_rect_t dr, aow_rect_t clip, aow_color_t tint, aow_scale_filter_t filter)
+{
+    if (!valid(dst) || !valid(src) || !tint.a || dr.w <= 0 || dr.h <= 0) return;
+    aow_rect_t from = intersect(bounds(src), sr);
+    aow_rect_t to = intersect(intersect(bounds(dst), clip), dr);
+    if (!from.w || !to.w) return;
+    bool white = tint.r == 255 && tint.g == 255 && tint.b == 255 && tint.a == 255;
+    bool linear = filter == AOW_FILTER_BILINEAR && (sr.w != dr.w || sr.h != dr.h);
+    double du = (double)sr.w / dr.w, dv = (double)sr.h / dr.h;
+    for (int32_t y = to.y; y < to.y + to.h; ++y) {
+        double v = sr.y + (y + 0.5 - dr.y) * dv;
+        if (v < from.y || v >= from.y + from.h) continue;
+        uint8_t *out = pixel(dst, to.x, y);
+        for (int32_t x = to.x; x < to.x + to.w; ++x, out += 4) {
+            double u = sr.x + (x + 0.5 - dr.x) * du;
+            if (u < from.x || u >= from.x + from.w) continue;
+            aow_color_t c;
+            if (linear) {
+                c = bilinear(src, from, u, v);
+            } else {
+                const uint8_t *p = pixel(src, (int32_t)u, (int32_t)v);
+                if (!p[3]) continue;
+                if (white && p[3] == 255) {
+                    if (out != p) memcpy(out, p, 4);
+                    continue;
+                }
+                c = (aow_color_t){p[0], p[1], p[2], p[3]};
+            }
+            if (!white) {
+                c.r = modulate(c.r, tint.r);
+                c.g = modulate(c.g, tint.g);
+                c.b = modulate(c.b, tint.b);
+                c.a = modulate(c.a, tint.a);
+            }
+            blend(out, c);
+        }
+    }
+}
+
+void aow_soft_blit(aow_surface_t *dst, const aow_surface_t *src, aow_rect_t sr,
+                   aow_rect_t dr, aow_color_t tint, aow_scale_filter_t filter)
+{
+    aow_soft_blit_clipped(dst, src, sr, dr, dr, tint, filter);
+}
+
+/* Eight rows per ASCII cell, most significant bit at the left. */
+static const uint8_t glyphs[95][8] = {
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0}, /*   */
+    {0x10, 0x10, 0x10, 0x10, 0x10, 0x00, 0x10, 0}, /* ! */
+    {0x28, 0x28, 0x00, 0x00, 0x00, 0x00, 0x00, 0}, /* " */
+    {0x28, 0x28, 0x7c, 0x28, 0x28, 0x7c, 0x28, 0}, /* # */
+    {0x10, 0x3c, 0x50, 0x38, 0x14, 0x78, 0x10, 0}, /* $ */
+    {0x44, 0x04, 0x08, 0x10, 0x20, 0x40, 0x44, 0}, /* % */
+    {0x30, 0x28, 0x20, 0x30, 0x54, 0x48, 0x38, 0}, /* & */
+    {0x10, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0}, /* ' */
+    {0x08, 0x10, 0x20, 0x20, 0x20, 0x10, 0x08, 0}, /* ( */
+    {0x20, 0x10, 0x08, 0x08, 0x08, 0x10, 0x20, 0}, /* ) */
+    {0x00, 0x54, 0x28, 0x38, 0x28, 0x54, 0x00, 0}, /* * */
+    {0x00, 0x00, 0x10, 0x7c, 0x10, 0x00, 0x00, 0}, /* + */
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x20, 0}, /* , */
+    {0x00, 0x00, 0x00, 0x7c, 0x00, 0x00, 0x00, 0}, /* - */
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0}, /* . */
+    {0x04, 0x04, 0x08, 0x10, 0x10, 0x20, 0x40, 0}, /* / */
+    {0x38, 0x44, 0x4c, 0x54, 0x64, 0x44, 0x38, 0}, /* 0 */
+    {0x10, 0x30, 0x10, 0x10, 0x10, 0x10, 0x38, 0}, /* 1 */
+    {0x38, 0x44, 0x04, 0x08, 0x10, 0x20, 0x7c, 0}, /* 2 */
+    {0x78, 0x04, 0x04, 0x38, 0x04, 0x04, 0x78, 0}, /* 3 */
+    {0x08, 0x18, 0x28, 0x48, 0x7c, 0x08, 0x08, 0}, /* 4 */
+    {0x7c, 0x40, 0x40, 0x78, 0x04, 0x04, 0x78, 0}, /* 5 */
+    {0x18, 0x20, 0x40, 0x78, 0x44, 0x44, 0x38, 0}, /* 6 */
+    {0x7c, 0x04, 0x08, 0x10, 0x20, 0x20, 0x20, 0}, /* 7 */
+    {0x38, 0x44, 0x44, 0x38, 0x44, 0x44, 0x38, 0}, /* 8 */
+    {0x38, 0x44, 0x44, 0x3c, 0x04, 0x08, 0x30, 0}, /* 9 */
+    {0x00, 0x00, 0x10, 0x00, 0x00, 0x10, 0x00, 0}, /* : */
+    {0x00, 0x00, 0x10, 0x00, 0x00, 0x10, 0x20, 0}, /* ; */
+    {0x08, 0x10, 0x20, 0x40, 0x20, 0x10, 0x08, 0}, /* < */
+    {0x00, 0x00, 0x7c, 0x00, 0x7c, 0x00, 0x00, 0}, /* = */
+    {0x20, 0x10, 0x08, 0x04, 0x08, 0x10, 0x20, 0}, /* > */
+    {0x38, 0x44, 0x04, 0x08, 0x10, 0x00, 0x10, 0}, /* ? */
+    {0x38, 0x44, 0x54, 0x5c, 0x58, 0x40, 0x38, 0}, /* @ */
+    {0x38, 0x44, 0x44, 0x7c, 0x44, 0x44, 0x44, 0}, /* A */
+    {0x78, 0x44, 0x44, 0x78, 0x44, 0x44, 0x78, 0}, /* B */
+    {0x38, 0x40, 0x40, 0x40, 0x40, 0x40, 0x38, 0}, /* C */
+    {0x78, 0x44, 0x44, 0x44, 0x44, 0x44, 0x78, 0}, /* D */
+    {0x7c, 0x40, 0x40, 0x78, 0x40, 0x40, 0x7c, 0}, /* E */
+    {0x7c, 0x40, 0x40, 0x78, 0x40, 0x40, 0x40, 0}, /* F */
+    {0x38, 0x40, 0x40, 0x5c, 0x44, 0x44, 0x38, 0}, /* G */
+    {0x44, 0x44, 0x44, 0x7c, 0x44, 0x44, 0x44, 0}, /* H */
+    {0x38, 0x10, 0x10, 0x10, 0x10, 0x10, 0x38, 0}, /* I */
+    {0x1c, 0x08, 0x08, 0x08, 0x08, 0x48, 0x30, 0}, /* J */
+    {0x44, 0x48, 0x50, 0x60, 0x50, 0x48, 0x44, 0}, /* K */
+    {0x40, 0x40, 0x40, 0x40, 0x40, 0x40, 0x7c, 0}, /* L */
+    {0x44, 0x6c, 0x54, 0x54, 0x44, 0x44, 0x44, 0}, /* M */
+    {0x44, 0x64, 0x54, 0x4c, 0x44, 0x44, 0x44, 0}, /* N */
+    {0x38, 0x44, 0x44, 0x44, 0x44, 0x44, 0x38, 0}, /* O */
+    {0x78, 0x44, 0x44, 0x78, 0x40, 0x40, 0x40, 0}, /* P */
+    {0x38, 0x44, 0x44, 0x44, 0x54, 0x48, 0x34, 0}, /* Q */
+    {0x78, 0x44, 0x44, 0x78, 0x50, 0x48, 0x44, 0}, /* R */
+    {0x3c, 0x40, 0x40, 0x38, 0x04, 0x04, 0x78, 0}, /* S */
+    {0x7c, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0}, /* T */
+    {0x44, 0x44, 0x44, 0x44, 0x44, 0x44, 0x38, 0}, /* U */
+    {0x44, 0x44, 0x44, 0x44, 0x44, 0x28, 0x10, 0}, /* V */
+    {0x44, 0x44, 0x44, 0x54, 0x54, 0x54, 0x28, 0}, /* W */
+    {0x44, 0x44, 0x28, 0x10, 0x28, 0x44, 0x44, 0}, /* X */
+    {0x44, 0x44, 0x28, 0x10, 0x10, 0x10, 0x10, 0}, /* Y */
+    {0x7c, 0x04, 0x08, 0x10, 0x20, 0x40, 0x7c, 0}, /* Z */
+    {0x38, 0x20, 0x20, 0x20, 0x20, 0x20, 0x38, 0}, /* [ */
+    {0x40, 0x40, 0x20, 0x10, 0x10, 0x08, 0x04, 0}, /* \ */
+    {0x38, 0x08, 0x08, 0x08, 0x08, 0x08, 0x38, 0}, /* ] */
+    {0x10, 0x28, 0x44, 0x00, 0x00, 0x00, 0x00, 0}, /* ^ */
+    {0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7c, 0}, /* _ */
+    {0x20, 0x10, 0x00, 0x00, 0x00, 0x00, 0x00, 0}, /* ` */
+    {0x00, 0x00, 0x38, 0x04, 0x3c, 0x44, 0x3c, 0}, /* a */
+    {0x40, 0x40, 0x78, 0x44, 0x44, 0x44, 0x78, 0}, /* b */
+    {0x00, 0x00, 0x3c, 0x40, 0x40, 0x40, 0x3c, 0}, /* c */
+    {0x04, 0x04, 0x3c, 0x44, 0x44, 0x44, 0x3c, 0}, /* d */
+    {0x00, 0x00, 0x38, 0x44, 0x7c, 0x40, 0x38, 0}, /* e */
+    {0x0c, 0x10, 0x20, 0x78, 0x20, 0x20, 0x20, 0}, /* f */
+    {0x00, 0x00, 0x3c, 0x44, 0x44, 0x3c, 0x38, 0}, /* g */
+    {0x40, 0x40, 0x78, 0x44, 0x44, 0x44, 0x44, 0}, /* h */
+    {0x10, 0x00, 0x30, 0x10, 0x10, 0x10, 0x38, 0}, /* i */
+    {0x08, 0x00, 0x18, 0x08, 0x08, 0x08, 0x30, 0}, /* j */
+    {0x40, 0x40, 0x48, 0x50, 0x60, 0x30, 0x48, 0}, /* k */
+    {0x30, 0x10, 0x10, 0x10, 0x10, 0x10, 0x38, 0}, /* l */
+    {0x00, 0x00, 0x68, 0x54, 0x54, 0x54, 0x54, 0}, /* m */
+    {0x00, 0x00, 0x78, 0x44, 0x44, 0x44, 0x44, 0}, /* n */
+    {0x00, 0x00, 0x38, 0x44, 0x44, 0x44, 0x38, 0}, /* o */
+    {0x00, 0x00, 0x78, 0x44, 0x44, 0x78, 0x40, 0}, /* p */
+    {0x00, 0x00, 0x3c, 0x44, 0x44, 0x3c, 0x04, 0}, /* q */
+    {0x00, 0x00, 0x58, 0x64, 0x40, 0x40, 0x40, 0}, /* r */
+    {0x00, 0x00, 0x3c, 0x40, 0x38, 0x04, 0x78, 0}, /* s */
+    {0x20, 0x20, 0x78, 0x20, 0x20, 0x20, 0x18, 0}, /* t */
+    {0x00, 0x00, 0x44, 0x44, 0x44, 0x4c, 0x3c, 0}, /* u */
+    {0x00, 0x00, 0x44, 0x44, 0x44, 0x28, 0x10, 0}, /* v */
+    {0x00, 0x00, 0x44, 0x44, 0x54, 0x54, 0x28, 0}, /* w */
+    {0x00, 0x00, 0x44, 0x28, 0x10, 0x28, 0x44, 0}, /* x */
+    {0x00, 0x00, 0x44, 0x44, 0x44, 0x3c, 0x38, 0}, /* y */
+    {0x00, 0x00, 0x7c, 0x08, 0x10, 0x20, 0x7c, 0}, /* z */
+    {0x0c, 0x10, 0x10, 0x20, 0x10, 0x10, 0x0c, 0}, /* { */
+    {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0}, /* | */
+    {0x60, 0x10, 0x10, 0x08, 0x10, 0x10, 0x60, 0}, /* } */
+    {0x00, 0x24, 0x58, 0x00, 0x00, 0x00, 0x00, 0}, /* ~ */
+};
+
+void aow_soft_draw_text_builtin(aow_surface_t *dst, const char *text, int32_t x, int32_t y,
+                                int percent, aow_color_t color)
+{
+    if (!valid(dst) || !text || !color.a) return;
+    int size = aow_ui_scale_px(8, aow_ui_scale_clamp(percent));
+    int64_t left = x, top = y;
+    for (; *text && top < dst->height; ++text) {
+        unsigned ch = (unsigned char)*text;
+        if (ch == '\n') {
+            top += size;
+            left = x;
+            continue;
+        }
+        if (left >= dst->width) continue;
+        if (ch < 32 || ch > 126) ch = '?';
+        for (int j = 0; j < size; ++j) {
+            if (top + j < 0 || top + j >= dst->height) continue;
+            uint8_t bits = glyphs[ch - 32][(j * 8 + 4) / size];
+            for (int i = 0; i < size; ++i) {
+                if (left + i < 0 || left + i >= dst->width) continue;
+                if (bits & (0x80u >> ((i * 8 + 4) / size)))
+                    blend(pixel(dst, (int32_t)(left + i), (int32_t)(top + j)), color);
+            }
+        }
+        left += size;
+    }
+}
+
+void aow_soft_draw_text_ilb(aow_surface_t *dst, const aow_ilb_t *font, const char *text,
+                            int32_t x, int32_t y, int percent, aow_color_t tint)
+{
+    if (!valid(dst) || !text || !*text || !tint.a) return;
+    percent = aow_ui_scale_clamp(percent);
+    uint32_t w, h = font && font->slots && font->slot_count ? aow_ilb_font_line_height(font) : 0;
+    aow_surface_t tmp = {0};
+    if (!h || !aow_ilb_font_measure(font, text, 0, AOW_ILB_FONT_NORMAL, &w) ||
+        !aow_soft_create(&tmp, w, h)) {
+        aow_soft_draw_text_builtin(dst, text, x, y, percent, tint);
+        return;
+    }
+    if (aow_ilb_font_draw_rgba(font, text, 0, AOW_ILB_FONT_NORMAL, tmp.rgba, w, h, tmp.stride, 0, 0)) {
+        for (uint32_t row = 0; row < h; ++row) {
+            uint8_t *p = tmp.rgba + row * tmp.stride;
+            for (uint32_t col = 0; col < w; ++col, p += 4) {
+                if (!p[3]) continue;
+                uint8_t luma = p[0] > p[1] ? p[0] : p[1];
+                if (p[2] > luma) luma = p[2];
+                if (luma) p[0] = p[1] = p[2] = (uint8_t)(luma < 160 ? 180 + luma / 3 : 255);
+            }
+        }
+        aow_rect_t dr = {x, y, aow_ui_scale_px(w, percent), aow_ui_scale_px(h, percent)};
+        aow_soft_blit(dst, &tmp, bounds(&tmp), dr, tint,
+                      percent == 100 ? AOW_FILTER_NEAREST : AOW_FILTER_BILINEAR);
+    } else {
+        aow_soft_draw_text_builtin(dst, text, x, y, percent, tint);
+    }
+    aow_soft_destroy(&tmp);
+}
+
+static uint8_t channel(float v)
+{
+    return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)(v + 0.5f);
+}
+
+static void composite_row(uint8_t *p, uint32_t width, float scan)
+{
+    const float warm[] = {1.05f, 1.0f, 0.92f};
+    const float luma[] = {0.299f, 0.587f, 0.114f};
+    uint8_t left[3];
+    memcpy(left, p, 3);
+    for (uint32_t x = 0; x < width; ++x, p += 4) {
+        const uint8_t *right = x + 1 < width ? p + 4 : p;
+        float blur[3], detail = 0;
+        for (int k = 0; k < 3; ++k) {
+            blur[k] = (left[k] + 2 * p[k] + right[k]) * 0.25f;
+            detail += luma[k] * (p[k] - blur[k]);
+            left[k] = p[k];
+        }
+        for (int k = 0; k < 3; ++k) {
+            float v = blur[k] + 0.7f * detail + (0.12f / 255) * blur[k] * blur[k];
+            p[k] = channel(v * warm[k] * scan);
+        }
+    }
+}
+
+void aow_soft_apply_postfx(aow_surface_t *dst, aow_crt_mode_t mode)
+{
+    if (mode == AOW_CRT_NONE || !valid(dst)) return;
+    for (uint32_t y = 0; y < dst->height; ++y) {
+        uint8_t *p = pixel(dst, 0, y);
+        uint32_t row = dst->height - 1 - y; /* GL fragment coordinates start at the bottom. */
+        if (mode == AOW_CRT_COMPOSITE) {
+            composite_row(p, dst->width, row & 1 ? 0.90f : 1.0f);
+            continue;
+        }
+        float dy = (2.0f * y + 1) / dst->height - 1;
+        for (uint32_t x = 0; x < dst->width; ++x, p += 4) {
+            unsigned stripe = x % 3;
+            float gain, base, boost;
+            if (mode == AOW_CRT_APERTURE) {
+                float dx = (2.0f * x + 1) / dst->width - 1;
+                gain = (row & 1 ? 0.82f : 1.0f) * (1 - 0.06f * (dx * dx + dy * dy));
+                base = 0.82f;
+                boost = 0.32f;
+            } else if (mode == AOW_CRT_LCD_SUBPIXEL) {
+                gain = (row % 3 == 2 ? 0.78f : 1.0f) * (stripe == 2 ? 0.94f : 1.0f);
+                base = 0.70f;
+                boost = 0.55f;
+            } else {
+                return;
+            }
+            for (unsigned k = 0; k < 3; ++k)
+                p[k] = channel(p[k] * gain * (base + (stripe == k ? boost : 0)));
+        }
+    }
+}

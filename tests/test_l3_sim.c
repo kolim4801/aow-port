@@ -1,0 +1,574 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#include "sim/aow_sim.h"
+#include "platform/aow_platform.h"
+#include "vfs/aow_vfs.h"
+
+#include <inttypes.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #x); \
+    exit(EXIT_FAILURE); \
+} } while (0)
+
+static void make_map(aow_map_t *map, unsigned levels)
+{
+    aow_map_init(map);
+    map->map_width = 10;
+    map->map_height = 10;
+    map->level_count = (uint8_t)levels;
+    for (unsigned z = 0; z < levels; ++z) {
+        aow_map_level_t *level = &map->levels[z];
+        level->layer_index = (uint8_t)z;
+        level->width = 10;
+        level->height = 10;
+        level->hexes = aow_calloc(100, sizeof(*level->hexes));
+        CHECK(level->hexes);
+        for (size_t i = 0; i < 100; ++i) {
+            level->hexes[i].terrain_id = 1;
+            level->hexes[i].overlay_id = -1;
+            level->hexes[i].road_id = -1;
+            level->hexes[i].structure_index = -1;
+            level->hexes[i].owner_id = -1;
+        }
+    }
+    map->player_count = 2;
+    map->players = aow_calloc(2, sizeof(*map->players));
+    map->unit_count = 3;
+    map->units = aow_calloc(3, sizeof(*map->units));
+    CHECK(map->players && map->units);
+    for (size_t i = 0; i < 2; ++i) {
+        map->players[i].player_id = (uint8_t)i;
+        map->players[i].leader_unit_idx = (int32_t)(i ? 2 : 0);
+        map->players[i].gold = 1000;
+        map->players[i].mana = 1000;
+        map->players[i].casting_limit = 1000;
+        map->players[i].researching_spell_id = -1;
+    }
+    map->units[0].is_leader = true;
+    map->units[0].is_hero = true;
+    map->units[1].is_hero = true;
+    map->units[2].is_leader = true;
+    map->units[2].is_hero = true;
+    map->units[2].owner_player = 1;
+    map->units[2].x = 8;
+    map->units[2].y = 8;
+}
+
+static void same_hash(const aow_sim_t *a, const aow_sim_t *b)
+{
+    uint8_t x[32], y[32];
+    CHECK(aow_sim_hash_fnv64(a) == aow_sim_hash_fnv64(b));
+    aow_sim_hash_sha256(a, x);
+    aow_sim_hash_sha256(b, y);
+    CHECK(memcmp(x, y, sizeof(x)) == 0);
+}
+
+static void test_multilayer_pathfinding_and_gate_guard(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    aow_ruleset_t rules = {0};
+    aow_sim_path_t a = {0}, b = {0};
+    make_map(&map, 3);
+    map.structure_count = 4;
+    map.structures = aow_calloc(4, sizeof(*map.structures));
+    CHECK(map.structures);
+    for (size_t i = 0; i < 4; ++i) {
+        aow_map_structure_t *c = &map.structures[i];
+        c->kind = AOW_STRUCTURE_CAVE;
+        c->has_link = true;
+        c->x = c->y = (uint8_t)(i < 2 ? 2 : 5);
+        c->dst_x = c->x;
+        c->dst_y = c->y;
+        c->level = (uint8_t)(i == 0 ? 0 : i == 3 ? 2 : 1);
+        c->dst_level = (uint8_t)(i == 0 ? 1 : i == 1 ? 0 : i == 2 ? 2 : 1);
+    }
+    for (unsigned y = 0; y < 8; ++y) map.levels[1].hexes[y * 10 + 4].terrain_id = 7;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    const aow_sim_pos_t goal = {7, 7, 2};
+    CHECK(aow_sim_find_path(&sim, &sim.stacks[0], goal, &a));
+    CHECK(aow_sim_find_path(&sim, &sim.stacks[0], goal, &b));
+    CHECK(a.count == b.count && a.total_cost == b.total_cost && a.count > 0);
+    bool visited[3] = {true, false, false};
+    aow_sim_pos_t previous = {0, 0, 0};
+    for (size_t i = 0; i < a.count; ++i) {
+        CHECK(a.steps[i].x == b.steps[i].x && a.steps[i].y == b.steps[i].y &&
+              a.steps[i].level == b.steps[i].level);
+        CHECK(aow_sim_stack_move_cost(&sim, &sim.stacks[0], previous, a.steps[i]) != AOW_MOVE_IMPASSABLE);
+        CHECK(a.steps[i].level >= 0 && a.steps[i].level < 3);
+        visited[a.steps[i].level] = true;
+        previous = a.steps[i];
+    }
+    CHECK(visited[0] && visited[1] && visited[2]);
+    CHECK(previous.x == goal.x && previous.y == goal.y && previous.level == goal.level);
+    aow_free(a.steps);
+    aow_free(b.steps);
+    a = (aow_sim_path_t){0};
+    sim.map.levels[0].hexes[9 * 10 + 9].terrain_id = 7;
+    CHECK(!aow_sim_find_path(&sim, &sim.stacks[0], (aow_sim_pos_t){9, 9, 0}, &a));
+    aow_free(a.steps);
+    const aow_turn_progress_t progress = {0};
+    CHECK(aow_sim_gate_step_guard(&sim, progress, progress, true, false) == AOW_GATE_REPLAN);
+    CHECK(aow_sim_gate_step_guard(&sim, progress, progress, true, true) == AOW_GATE_DONE);
+    sim.bugfixes = aow_bugfix_flags_defaults(true);
+    CHECK(aow_sim_gate_step_guard(&sim, progress, progress, true, false) == AOW_GATE_CONTINUE);
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
+static void test_strategic_turn_economy_magic_diplomacy_heroes(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 42, false));
+    aow_sim_cmd_t cmd = {.player = 0, .actor_id = 0, .kind = AOW_CMD_GUARD};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.units[0].guarding);
+    cmd.kind = AOW_CMD_WAIT;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.units[0].waiting);
+    cmd.kind = AOW_CMD_SPLIT_STACK;
+    cmd.unit_mask = 2;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    cmd.kind = AOW_CMD_MERGE_STACK;
+    cmd.actor_id = (uint32_t)(sim.stack_count - 1);
+    cmd.target_id = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.stacks[0].unit_count == 2);
+    cmd.kind = AOW_CMD_DIPLO_SET_STATE;
+    cmd.target_id = 1;
+    cmd.value = AOW_DIPLOMACY_ALLIANCE;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[0].diplomacy[1] == AOW_DIPLOMACY_ALLIANCE);
+    cmd.value = AOW_DIPLOMACY_WAR;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[1].diplomacy[0] == AOW_DIPLOMACY_WAR);
+    cmd.value = AOW_DIPLOMACY_PEACE;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[0].diplomacy[1] == AOW_DIPLOMACY_PEACE);
+    cmd = (aow_sim_cmd_t){.player = 0, .actor_id = sim.units[0].id,
+                          .kind = AOW_CMD_HERO_UPGRADE_STAT, .value = 0};
+    sim.heroes[sim.units[0].hero_index].skill_points = 100;
+    sim.units[0].stats.attack = 1;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.units[0].stats.attack == 2);
+    cmd.kind = AOW_CMD_HERO_EQUIP_ITEM;
+    cmd.value = 3;
+    cmd.argument = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.heroes[sim.units[0].hero_index].equipment[0] == 3);
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
+static void test_tactical_combat_and_fast_combat_determinism(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t a = {0}, b = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&a, &map, &rules, 81, false));
+    CHECK(aow_sim_init_from_map(&b, &map, &rules, 81, false));
+    CHECK(aow_sim_combat_begin(&a, 0, 1, NULL));
+    CHECK(aow_sim_combat_begin(&b, 0, 1, NULL));
+    CHECK(aow_sim_combat_hash(&a.battle) == aow_sim_combat_hash(&b.battle));
+    CHECK(aow_bugfix_spell_guard(&a.bugfixes, a.battle.combat_id, a.battle.combat_id, true, true, false));
+    CHECK(!aow_bugfix_spell_guard(&a.bugfixes, a.battle.combat_id, a.battle.combat_id + 1, true, true, false));
+    CHECK(aow_sim_combat_auto_resolve(&a));
+    CHECK(aow_sim_combat_auto_resolve(&b));
+    CHECK(aow_sim_combat_hash(&a.battle) == aow_sim_combat_hash(&b.battle));
+    same_hash(&a, &b);
+    aow_sim_free(&a);
+    aow_sim_free(&b);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
+static void check_snapshot(const aow_sim_t *source, const aow_ruleset_t *rules)
+{
+    uint8_t *bytes = NULL;
+    size_t size = 0;
+    aow_sim_t restored = {0};
+    CHECK(aow_sim_snapshot_export(source, &bytes, &size));
+    CHECK(aow_sim_snapshot_import(&restored, bytes, size, rules));
+    same_hash(source, &restored);
+    aow_free(bytes);
+    aow_sim_free(&restored);
+}
+
+static void test_snapshot_and_replay_parity(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t a = {0}, b = {0};
+    aow_input_ctx_t ia, ib;
+    aow_input_script_t sa = {0}, sb = {0};
+    char text[256];
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&a, &map, &rules, 2024, false));
+    CHECK(aow_sim_init_from_map(&b, &map, &rules, 2024, false));
+    check_snapshot(&a, &rules);
+    CHECK(snprintf(text, sizeof(text), "assert_hash %016" PRIx64 "\norder guard\nwait 1\norder end_turn\n", aow_sim_hash_fnv64(&a)) > 0);
+    CHECK(aow_input_script_parse(&sa, text, NULL, NULL, 0));
+    CHECK(aow_input_script_parse(&sb, text, NULL, NULL, 0));
+    aow_input_init(&ia);
+    aow_input_init(&ib);
+    CHECK(aow_sim_run_script(&a, &ia, &sa));
+    CHECK(aow_sim_run_script(&b, &ib, &sb));
+    same_hash(&a, &b);
+    aow_input_script_free(&sa);
+    aow_input_script_free(&sb);
+    {
+        aow_replay_t recorded = {0}, decoded = {0};
+        aow_writer_t writer;
+        aow_reader_t reader;
+        aow_sim_t initial = {0}, first = {0}, second = {0}, bad = {0};
+        aow_input_ctx_t input;
+        const aow_input_action_t action = {
+            .tick = 1, .mode = AOW_INPUT_MODE_STRATEGIC,
+            .source = AOW_INPUT_SOURCE_SCRIPT, .type = AOW_INPUT_ACTION_GUARD
+        };
+        CHECK(aow_sim_init_from_map(&initial, &map, &rules, 2024, false));
+        CHECK(aow_replay_record_action(&recorded, &action));
+        CHECK(aow_replay_record_checkpoint(&recorded, 0, aow_sim_hash_fnv64(&initial)));
+        aow_writer_init(&writer);
+        CHECK(aow_replay_serialize(&recorded, &writer));
+        aow_reader_init(&reader, writer.data, writer.size);
+        CHECK(aow_replay_deserialize(&decoded, &reader));
+        CHECK(aow_sim_init_from_map(&first, &map, &rules, 2024, false));
+        CHECK(aow_sim_init_from_map(&second, &map, &rules, 2024, false));
+        aow_input_init(&input);
+        CHECK(aow_sim_run_replay(&first, &input, &decoded));
+        aow_input_init(&input);
+        CHECK(aow_sim_run_replay(&second, &input, &decoded));
+        CHECK(first.units[0].guarding);
+        same_hash(&first, &second);
+        decoded.checkpoints[0].expected_hash ^= 1;
+        CHECK(aow_sim_init_from_map(&bad, &map, &rules, 2024, false));
+        aow_input_init(&input);
+        CHECK(!aow_sim_run_replay(&bad, &input, &decoded));
+        aow_sim_free(&bad);
+        aow_sim_free(&second);
+        aow_sim_free(&first);
+        aow_sim_free(&initial);
+        aow_replay_free(&decoded);
+        aow_replay_free(&recorded);
+        aow_free(writer.data);
+    }
+    CHECK(aow_sim_combat_begin(&a, 0, 1, NULL));
+    check_snapshot(&a, &rules);
+    aow_sim_free(&a);
+    aow_sim_free(&b);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
+static void test_campaign_and_ngplus_carryover(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    aow_campaign_t campaign = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 7, false));
+    campaign.transfer_points = 150;
+    CHECK(aow_campaign_session_init(&sim.campaign, &campaign));
+    CHECK(aow_campaign_transfer_select_hero(&sim.campaign, 0));
+    CHECK(!aow_campaign_transfer_select_hero(&sim.campaign, 0));
+    CHECK(aow_campaign_transfer_select_item(&sim.campaign, 3));
+    CHECK(!aow_campaign_transfer_select_item(&sim.campaign, 4));
+    sim.players[0].unlocked_spells.bits[0] |= 1;
+    sim.heroes[0].equipment[0] = 3;
+    for (uint32_t tier = 1; tier <= 4; ++tier) {
+        CHECK(aow_ngplus_start_next_realm(&sim, &map));
+        CHECK(sim.ngplus.realm_tier == tier);
+        CHECK(sim.ngplus.has_leader && sim.ngplus.veteran_count > 0);
+        CHECK(sim.ngplus.unlocked_spells.bits[0] & 1);
+        CHECK(sim.ngplus.artifact_count > 0);
+        CHECK(sim.ngplus.modifiers & AOW_NGPLUS_ETERNAL_NIGHT);
+        if (tier >= 2) CHECK(sim.ngplus.modifiers & AOW_NGPLUS_ELEMENTAL_SURGE);
+        if (tier >= 3) CHECK(sim.ngplus.modifiers & AOW_NGPLUS_CORRUPTED_DOMAINS);
+        if (tier >= 4) CHECK(sim.ngplus.modifiers & AOW_NGPLUS_HOSTILE_MAGIC_NODES);
+    }
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
+static void test_economy_magic_rebellion_autosave(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0}, loaded = {0};
+    aow_save_t save = {0};
+    const char *dir = "/srv/storage/tmp/aow-l3-sim-check/autosaves";
+    make_map(&map, 1);
+    map.structure_count = 4;
+    map.structures = aow_calloc(map.structure_count, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = map.structures[1].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].x = 2;
+    map.structures[1].x = 3;
+    map.structures[2].kind = AOW_STRUCTURE_PRODUCTION;
+    map.structures[2].x = 4;
+    map.structures[3].kind = AOW_STRUCTURE_EXPLORATION;
+    map.structures[3].x = 1;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    rules.spells[0].category = AOW_SPELL_GLOBAL;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1234, false));
+    aow_sim_cmd_t cmd = {.player = 0, .actor_id = 0, .kind = AOW_CMD_CITY_SET_PRODUCTION};
+    size_t units = sim.unit_count;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    for (unsigned i = 0; i < 20 && sim.unit_count == units; ++i) CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.unit_count > units);
+    int32_t size = sim.cities[0].city_size;
+    cmd.kind = AOW_CMD_CITY_UPGRADE;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.cities[0].city_size == size + 1);
+    cmd.argument = 1;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.cities[0].walls == AOW_WALL_WOOD);
+    cmd.kind = AOW_CMD_CITY_MIGRATE; cmd.argument = 0; cmd.value = 1;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    for (unsigned i = 0; i < 20 && sim.cities[0].race_id != 1; ++i) CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].race_id == 1);
+    cmd.actor_id = 1; cmd.kind = AOW_CMD_CITY_PILLAGE;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    cmd.kind = AOW_CMD_CITY_RAZE;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.cities[1].razed);
+    cmd.kind = AOW_CMD_SET_RESEARCH; cmd.value = rules.spells[0].id;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    sim.players[0].research_percent = 100;
+    for (unsigned i = 0; i < 100 && !(sim.players[0].unlocked_spells.bits[0] & 1); ++i) CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.players[0].unlocked_spells.bits[0] & 1);
+    cmd.kind = AOW_CMD_CAST_STRATEGIC_SPELL; cmd.target_id = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    cmd.argument = 2;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    sim.players[0].mana = 0;
+    sim.players[0].enchantments = (UINT64_C(1) << 62) | (UINT64_C(1) << 63);
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.players[0].enchantments != ((UINT64_C(1) << 62) | (UINT64_C(1) << 63)));
+    CHECK(sim.players[0].mana >= 0);
+    sim.ngplus.modifiers |= AOW_NGPLUS_CORRUPTED_DOMAINS;
+    aow_rng_t r1, r2;
+    aow_rng_seed(&r1, 1234); aow_rng_seed(&r2, 1234);
+    unsigned rebellions = 0;
+    for (unsigned i = 0; i < 10; ++i) {
+        bool rebellion = aow_city_rebellion(&r1, AOW_CIVIL_UNRULY);
+        CHECK(rebellion == aow_city_rebellion(&r2, AOW_CIVIL_UNRULY));
+        rebellions += rebellion;
+    }
+    CHECK(rebellions > 0 && rebellions < 10);
+    sim.cities[0].race_id = sim.players[0].race_id + 1;
+    sim.cities[0].city_size = 0;
+    sim.cities[0].walls = 0;
+    for (size_t i = 0; i < sim.unit_count; ++i)
+        if (sim.units[i].x == sim.cities[0].x && sim.units[i].y == sim.cities[0].y)
+            sim.units[i].x = 0;
+    int32_t relations[] = {0, 9};
+    aow_rule_int_list_t saved_relations = rules.races[0].diplomatic_relations;
+    rules.races[0].diplomatic_relations = (aow_rule_int_list_t){relations, 2};
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].morale == 5);
+    relations[1] = 2;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].morale == -5);
+    sim.cities[0].race_id = sim.players[0].race_id;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].morale == 5);
+    sim.cities[0].race_id = sim.players[0].race_id + 1;
+    relations[1] = -9;
+    for (unsigned i = 0; i < 100 && !sim.cities[0].anarchy; ++i) {
+        CHECK(aow_sim_end_round(&sim));
+        CHECK(sim.cities[0].civil_status == AOW_CIVIL_UNRULY);
+        CHECK(sim.cities[0].morale == -45);
+    }
+    CHECK(sim.cities[0].anarchy);
+    rules.races[0].diplomatic_relations = saved_relations;
+    if (aow_path_exists(dir)) CHECK(aow_rmdir_recursive(dir));
+    sim.autosave_dir = aow_strdup(dir);
+    CHECK(sim.autosave_dir);
+    for (unsigned i = 0; i < 6; ++i) CHECK(aow_sim_trigger_autosave(&sim));
+    for (unsigned i = 1; i <= 5; ++i) {
+        char path[128];
+        CHECK(snprintf(path, sizeof(path), "%s/autosave_%u.sav", dir, i) > 0);
+        CHECK(aow_path_exists(path));
+    }
+    CHECK(aow_save_load_sav("/srv/storage/tmp/aow-l3-sim-check/autosaves/autosave_1.sav", &save));
+    CHECK(aow_sim_import_save(&loaded, &save, &rules, false));
+    aow_sim_free(&loaded); aow_save_free(&save);
+    CHECK(aow_rmdir_recursive(dir));
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
+static void test_interactive_combat_and_spell_guard(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t a = {0}, b = {0};
+    make_map(&map, 1);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].x = map.structures[0].y = 8;
+    map.structures[0].owner_player = 1;
+    map.structures[0].walls = AOW_WALL_WOOD;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&a, &map, &rules, 81, false));
+    CHECK(aow_sim_init_from_map(&b, &map, &rules, 81, false));
+    aow_sim_t *sims[] = {&a, &b};
+    for (size_t i = 0; i < 2; ++i) {
+        aow_sim_t *s = sims[i];
+        CHECK(aow_sim_combat_begin(s, 0, 1, NULL));
+        uint32_t actor = s->battle.attacker.unit_ids[0], target = s->battle.defender.unit_ids[0];
+        aow_sim_cmd_t attack = {.player = 0, .actor_id = actor, .target_id = target,
+                                .kind = AOW_CMD_TACTICAL_ATTACK, .argument = 1};
+        int32_t wall_hp = s->battle.wall_hp;
+        CHECK(wall_hp > 0 && aow_sim_combat_step(s, &attack));
+        CHECK(s->battle.wall_hp < wall_hp);
+        s->units[actor].acted = false; s->battle.active_side = 0;
+        attack.argument = 0;
+        CHECK(aow_sim_combat_step(s, &attack));
+        s->units[actor].acted = false; s->battle.active_side = 0;
+        s->battle.attacker.positions[0] = (aow_sim_pos_t){1, 0, 0};
+        s->battle.defender.positions[0] = (aow_sim_pos_t){0, 0, 0};
+        CHECK(aow_sim_combat_step(s, &attack));
+        s->units[actor].acted = false; s->battle.active_side = 0;
+        aow_sim_pos_t pos = s->battle.attacker.positions[0];
+        aow_sim_cmd_t cmd = {.player = 0, .actor_id = actor, .target_id = target,
+                             .kind = AOW_CMD_TACTICAL_MOVE, .destination = {pos.x + 1, pos.y, 0}};
+        CHECK(aow_sim_combat_step(s, &cmd));
+        cmd.kind = AOW_CMD_TACTICAL_WAIT; CHECK(aow_sim_combat_step(s, &cmd));
+        cmd.actor_id = s->battle.attacker.unit_ids[1];
+        cmd.kind = AOW_CMD_TACTICAL_DEFEND; CHECK(aow_sim_combat_step(s, &cmd));
+        cmd.actor_id = actor; cmd.kind = AOW_CMD_TACTICAL_CAST;
+        cmd.value = rules.spells[0].id; cmd.combat_id = s->battle.combat_id + 99;
+        CHECK(!aow_sim_combat_step(s, &cmd));
+        cmd.combat_id = s->battle.combat_id;
+        CHECK(aow_sim_combat_step(s, &cmd));
+        cmd.kind = AOW_CMD_TACTICAL_RETREAT;
+        CHECK(aow_sim_combat_step(s, &cmd));
+    }
+    CHECK(aow_sim_combat_hash(&a.battle) == aow_sim_combat_hash(&b.battle));
+    same_hash(&a, &b);
+    aow_sim_free(&a); aow_sim_free(&b); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
+static void test_campaign_branching(void)
+{
+    aow_campaign_t campaign = {0};
+    aow_sim_t sim = {0};
+    campaign.node_count = 3;
+    campaign.starting_node_id = campaign.current_node_id = 1;
+    campaign.transfer_points = 200;
+    for (size_t i = 0; i < campaign.node_count; ++i) {
+        campaign.nodes[i].next_on_defeat = -1;
+        for (size_t j = 0; j < AOW_CAM_MAX_BRANCHES; ++j)
+            campaign.nodes[i].branch_targets[j] = -1;
+    }
+    campaign.nodes[0].node_id = 1; campaign.nodes[0].has_scenario = true;
+    campaign.nodes[0].branch_count = 2;
+    campaign.nodes[0].branch_targets[0] = 2; campaign.nodes[0].branch_targets[1] = 3;
+    campaign.nodes[1].node_id = 2; campaign.nodes[1].is_victory_ending = true;
+    campaign.nodes[2].node_id = 3; campaign.nodes[2].is_defeat_ending = true;
+    CHECK(aow_campaign_session_init(&sim.campaign, &campaign));
+    CHECK(aow_campaign_session_finish_scenario(&sim, true, 2));
+    CHECK(sim.campaign.campaign.current_node_id == 2 && sim.campaign.campaign.is_finished &&
+          sim.campaign.campaign.visited_count == 1);
+    aow_sim_free(&sim);
+}
+
+static void test_owner_corpus(void)
+{
+    const char *dir = getenv("AOW_DATA_DIR");
+    if (!dir || !*dir) return;
+    aow_vfs_t *vfs = aow_vfs_create();
+    aow_ruleset_t rules = {0};
+    CHECK(vfs && aow_vfs_mount_dir(vfs, 0, "owner", dir));
+    CHECK(aow_ruleset_load(&rules, vfs, false));
+    uint8_t *data = NULL;
+    size_t size = 0;
+    aow_map_t tc_map = {0};
+    CHECK(aow_vfs_read_file(vfs, "TCMaps/Blank000.HSM", 0, &data, &size, NULL));
+    CHECK(aow_map_load_hsm_memory(data, size, &tc_map));
+    aow_free(data); data = NULL;
+    const char *paths[] = {"Scenario/Campaign/Elf1.csm", "Scenario/Custom/Tutorial.hsm"};
+    const char *dirs[] = {"/srv/storage/tmp/aow-l3-sim-check/corpus-a",
+                          "/srv/storage/tmp/aow-l3-sim-check/corpus-b"};
+    for (size_t i = 0; i < sizeof(paths) / sizeof(paths[0]); ++i) {
+        aow_map_t scen = {0};
+        aow_sim_t r1 = {0}, r2 = {0};
+        aow_sim_t *runs[] = {&r1, &r2};
+        CHECK(aow_vfs_read_file(vfs, paths[i], 0, &data, &size, NULL));
+        CHECK(aow_map_load_hsm_memory(data, size, &scen));
+        aow_free(data); data = NULL;
+        for (size_t j = 0; j < 2; ++j) {
+            aow_input_ctx_t input;
+            aow_input_script_t script = {0};
+            if (aow_path_exists(dirs[j])) CHECK(aow_rmdir_recursive(dirs[j]));
+            CHECK(aow_sim_init_from_map(runs[j], &scen, &rules, UINT64_C(0x1360053), false));
+            runs[j]->autosave_dir = aow_strdup(dirs[j]);
+            CHECK(runs[j]->autosave_dir);
+            CHECK(aow_input_script_parse(&script, "order guard\norder city_build\norder cast\norder spellbook\norder cast\norder end_turn\norder end_turn\nkey f5\n", NULL, NULL, 0));
+            aow_input_init(&input);
+            CHECK(aow_sim_run_script(runs[j], &input, &script));
+            aow_input_script_free(&script);
+            bool fought = false;
+            for (size_t x = 0; x < runs[j]->stack_count && !fought; ++x) {
+                for (size_t y = x + 1; y < runs[j]->stack_count; ++y) {
+                    if (runs[j]->stacks[x].unit_count && runs[j]->stacks[y].unit_count &&
+                        runs[j]->stacks[x].owner != runs[j]->stacks[y].owner) {
+                        CHECK(aow_sim_combat_begin(runs[j], runs[j]->stacks[x].id, runs[j]->stacks[y].id, &tc_map));
+                        CHECK(aow_sim_combat_auto_resolve(runs[j]));
+                        fought = true; break;
+                    }
+                }
+            }
+        }
+        same_hash(&r1, &r2);
+        aow_sim_free(&r1); aow_sim_free(&r2); aow_map_free(&scen);
+        for (size_t j = 0; j < 2; ++j) if (aow_path_exists(dirs[j])) CHECK(aow_rmdir_recursive(dirs[j]));
+    }
+    aow_map_free(&tc_map);
+    CHECK(aow_vfs_read_file(vfs, "Keepers.CAM", 0, &data, &size, NULL) ||
+          aow_vfs_read_file(vfs, "Scenario/Campaign/Keepers.CAM", 0, &data, &size, NULL));
+    aow_campaign_t campaign = {0};
+    aow_sim_t sim = {0};
+    CHECK(aow_campaign_load_cam_memory(data, size, &campaign));
+    CHECK(aow_campaign_validate_graph(&campaign));
+    CHECK(aow_campaign_session_init(&sim.campaign, &campaign));
+    aow_sim_free(&sim);
+    aow_campaign_free(&campaign);
+    aow_free(data);
+    aow_ruleset_free(&rules);
+    aow_vfs_destroy(vfs);
+}
+
+int main(void)
+{
+    test_multilayer_pathfinding_and_gate_guard();
+    test_strategic_turn_economy_magic_diplomacy_heroes();
+    test_tactical_combat_and_fast_combat_determinism();
+    test_snapshot_and_replay_parity();
+    test_campaign_and_ngplus_carryover();
+    test_economy_magic_rebellion_autosave();
+    test_interactive_combat_and_spell_guard();
+    test_campaign_branching();
+    test_owner_corpus();
+    return EXIT_SUCCESS;
+}

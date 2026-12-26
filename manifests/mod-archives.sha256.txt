@@ -1,0 +1,9 @@
+# aow-port — Age of Wonders (1999) mod archive SHA-256 manifest
+# Add entries only after verifying AoW (1999) compatibility, provenance,
+# author distribution permission, and the SHA-256 of the exact archive bytes.
+# Record the authorized source, version, and permissions in docs/outreach/.
+# Use sha256sum format: 64 lowercase hex digits, two spaces, archive filename.
+# Fetch only at setup time from the authorized source. Verify the SHA-256
+# before extraction or mount. Keep archives and extracted files out of Git.
+# Where public fetching is unauthorized, use a user-supplied local archive.
+# See LEGAL.md and docs/MODS.md for intake and compatibility requirements.
