@@ -52,6 +52,26 @@ static Page page(Session *s, bool draw, const char *title)
     return p;
 }
 
+static Page title_page(Session *s, bool draw, const char *title)
+{
+    aow_ui_ctx_t *u = &s->ui;
+    u->drawing = draw;
+    u->interactive = !draw;
+    u->item_count = 0;
+    int w = (int)s->renderer.framebuffer.width, h = (int)s->renderer.framebuffer.height;
+    if (!w) w = s->config.width ? (int)s->config.width : 800;
+    if (!h) h = s->config.height ? (int)s->config.height : 600;
+    int width = aow_ui_scaled(u, 420);
+    if (width > w - 24) width = w - 24;
+    Page p = {s, u, (w-width)/2, 6, width, (h-12)/13};
+    aow_ui_draw_backdrop(u, &s->assets[AOW_UI_ASSET_WMBACKG], (aow_rect_t){0,0,w,h});
+    aow_ui_draw_panel(u, area(p,0,0,12,13), (aow_color_t){25,28,34,190});
+    aow_ui_draw_banner(u, area(p,0,0,12,1), aow_ui_tr(s,title));
+    if (draw && s->status_until_ms > aow_time_ms())
+        aow_ui_draw_label(u, area(p,0,12,9,1), s->status, (aow_color_t){255,220,140,255});
+    return p;
+}
+
 static void label(Page p, int x, int y, int w, const char *str)
 {
     aow_ui_draw_label(p.ui, area(p,x,y,w,1), str, (aow_color_t){246,235,201,255});
@@ -82,7 +102,7 @@ static void back(Page p)
 
 static void do_title(Session *s, bool draw)
 {
-    Page p = page(s,draw,"Age of Wonders");
+    Page p = title_page(s,draw,"Age of Wonders");
     static const char *const names[] = {"Campaign","Scenarios","Random Map","Endless Realm (NG+)",
         "Multiplayer","Load Game","Scenario & Rules Editor","Mod Manager","Settings","Quit"};
     static const aow_ui_screen_t screens[] = {AOW_SCREEN_CAMPAIGN,AOW_SCREEN_SCENARIO,

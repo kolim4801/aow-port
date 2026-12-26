@@ -198,7 +198,9 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         u->stats.mp += m->mp_bonus; u->stats.resistance += m->resistance_bonus;
         u->max_hp = u->stats.hp > 0 ? u->stats.hp : 1;
         u->max_mp = u->stats.mp > 0 ? u->stats.mp : 1;
-        u->hp = m->hp > 0 ? m->hp : u->max_hp; u->mp = m->mp > 0 ? m->mp : u->max_mp;
+        if (m->hp > u->max_hp) u->max_hp = m->hp;
+        u->hp = m->hp > 0 ? m->hp : u->max_hp;
+        u->mp = (m->mp > 0 && m->mp <= u->max_mp) ? m->mp : u->max_mp;
         for (j = 0; j < t.stack_count; ++j) if (t.stacks[j].owner == u->owner && t.stacks[j].x == u->x &&
             t.stacks[j].y == u->y && t.stacks[j].level == u->level && t.stacks[j].unit_count < AOW_SIM_STACK_MAX) break;
         if (j == t.stack_count) {

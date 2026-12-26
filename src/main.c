@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 typedef struct {
     const char *data_dir, *user_dir, *manifest, *replay, *script, *join, *pass_file;
@@ -113,8 +114,10 @@ static int parse_args(int argc, char **argv, cli_t *cli)
         else if (IS("--input-script")) cli->script = value;
         else if (IS("--scenario")) cli->scenario = value;
         else if (IS("--campaign")) {
-            if (!strcmp(value, "keepers")) cli->campaign = "Scenario/Campaign/Keepers.CAM";
-            else if (!strcmp(value, "storm")) cli->campaign = "Scenario/Campaign/Storm.CAM";
+            size_t vlen = strlen(value);
+            if (!strcasecmp(value, "keepers")) cli->campaign = "Scenario/Campaign/Keepers.CAM";
+            else if (!strcasecmp(value, "storm")) cli->campaign = "Scenario/Campaign/Storm.CAM";
+            else if (vlen >= 4 && !strcasecmp(value + vlen - 4, ".CAM")) cli->campaign = value;
             else goto invalid;
         } else if (IS("--rmg")) {
             if (!number(value, UINT64_MAX, &cli->seed)) goto invalid;

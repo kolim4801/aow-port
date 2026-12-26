@@ -1,12 +1,15 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ui/aow_ui.h"
 #include "platform/aow_platform.h"
+#include "vfs/aow_vfs.h"
 #include <inttypes.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 static aow_hex_terrain_t strategic_terrain(const aow_map_hex_t *src, const aow_ruleset_t *rules)
 {
+    if (src->terrain_class_id == 0x0002073Du) return AOW_TERRAIN_WATER;
     static const aow_hex_terrain_t id_map[16] = {
         AOW_TERRAIN_WATER, AOW_TERRAIN_GRASS, AOW_TERRAIN_DESERT, AOW_TERRAIN_SNOW,
         AOW_TERRAIN_PLAINS, AOW_TERRAIN_WASTELAND, AOW_TERRAIN_SNOW,
@@ -32,6 +35,27 @@ static aow_hex_terrain_t strategic_terrain(const aow_map_hex_t *src, const aow_r
     return src->terrain_class_id == 0x20170 ? AOW_TERRAIN_UNDERGROUND : AOW_TERRAIN_GRASS;
 }
 
+static aow_hex_feature_t strategic_overlay_feature(const aow_map_hex_t *src, const aow_ruleset_t *rules,
+                                                   aow_hex_terrain_t terrain)
+{
+    if (terrain == AOW_TERRAIN_WATER) return AOW_FEATURE_NONE;
+    if (!rules) return AOW_FEATURE_FOREST;
+    for (size_t i = 0; i < rules->terrain_count; ++i) {
+        const aow_terrain_def_t *t = &rules->terrains[i];
+        if (t->resource.id != src->overlay_id) continue;
+        if (t->category == 1 || (t->label &&
+            (strstr(t->label, "forest") || strstr(t->label, "Forest") ||
+             strstr(t->label, "tree") || strstr(t->label, "Tree") ||
+             strstr(t->label, "wood") || strstr(t->label, "Wood") ||
+             strstr(t->label, "pine") || strstr(t->label, "Pine") ||
+             strstr(t->label, "jungle") || strstr(t->label, "Jungle")))) return AOW_FEATURE_FOREST;
+        if (t->category == 2) return AOW_FEATURE_HILLS;
+        if (t->category == 3) return AOW_FEATURE_MOUNTAIN;
+        return AOW_FEATURE_NONE;
+    }
+    return AOW_FEATURE_NONE;
+}
+
 static aow_rect_t strategic_rect(int x, int y, int w, int h)
 {
     return (aow_rect_t){x, y, w, h};
@@ -55,6 +79,52 @@ static aow_sim_unit_t *strategic_lead(aow_ui_session_t *s, const aow_sim_stack_t
 {
     if (!st || !st->unit_count || st->unit_indices[0] >= s->sim.unit_count) return NULL;
     return &s->sim.units[st->unit_indices[0]];
+}
+
+static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
+{
+    const aow_unit_def_t *def = NULL;
+    const aow_gfx_def_t *gfx = NULL;
+    if (!s || !u || !s->has_rules || !s->vfs) return NULL;
+    if (u->def_index >= 0 && (size_t)u->def_index < s->rules.unit_count)
+        def = &s->rules.units[u->def_index];
+    else for (size_t i = 0; i < s->rules.unit_count; ++i)
+        if (s->rules.units[i].resource.id == u->resource_id) { def = &s->rules.units[i]; break; }
+    if (def) {
+        for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
+            if (s->rules.unit_gfx[i].resource.id == def->gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
+        if (gfx) {
+            for (size_t i = 0; i < gfx->images.count; ++i) {
+                const aow_image_sequence_t *seq = gfx->images.slots[i];
+                if (!seq || !seq->library || !*seq->library) continue;
+                uint32_t slot = seq->frames.count ? (uint32_t)seq->frames.values[0] :
+                                (seq->frame_or_count > 0 ? (uint32_t)seq->frame_or_count : 0);
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, slot);
+                if (key) return key;
+            }
+            if (gfx->library && *gfx->library && gfx->sprite_index >= 0) {
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library,
+                    (uint32_t)gfx->sprite_index);
+                if (key) return key;
+            }
+            for (size_t i = 0; i < gfx->images.count; ++i) {
+                const aow_image_sequence_t *seq = gfx->images.slots[i];
+                if (!seq || !seq->library || !*seq->library) continue;
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, UINT32_MAX);
+                if (key) return key;
+            }
+            if (gfx->library && *gfx->library) {
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library, UINT32_MAX);
+                if (key) return key;
+            }
+        }
+        if (def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
+            const char *library = s->rules.races[def->race_id].library;
+            if (library && *library)
+                return aow_hex_renderer_ensure_sprite(&s->hex_renderer, library, UINT32_MAX);
+        }
+    }
+    return NULL;
 }
 
 void aow_ui_strategic_free(aow_ui_session_t *s)
@@ -124,8 +194,9 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 dst->fog = AOW_FOG_EXPLORED;
                 dst->owner = src->owner_id < 0 ? UINT32_MAX : (uint32_t)src->owner_id;
                 dst->elevation = (uint8_t)(src->elevation < 0 ? 0 : src->elevation);
-                if (src->road_id >= 0 || src->road_mask) dst->flags |= AOW_CELL_FLAG_ROAD;
-                if (src->river_mask) dst->flags |= AOW_CELL_FLAG_RIVER;
+                if (src->road_id > 0 || (src->road_mask & 1u)) dst->flags |= AOW_CELL_FLAG_ROAD;
+                if (src->road_mask & 6u) dst->flags |= AOW_CELL_FLAG_BRIDGE;
+                if (src->river_mask && dst->terrain != AOW_TERRAIN_WATER) dst->flags |= AOW_CELL_FLAG_RIVER;
                 for (size_t c = 0; c < sim->city_count; ++c) {
                     aow_sim_city_t *site = &sim->cities[c];
                     if (site->x != (int32_t)x || site->y != (int32_t)y || site->level != (int32_t)l || site->razed) continue;
@@ -137,9 +208,18 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                     } else if (site->kind == AOW_STRUCTURE_EXPLORATION || site->kind == AOW_STRUCTURE_DUNGEON)
                         dst->feature = AOW_FEATURE_RUINS;
                 }
-                if (src->overlay_id >= 0 && dst->feature == AOW_FEATURE_NONE) {
-                    dst->feature = (src->overlay_class_id % 3u == 0) ? AOW_FEATURE_FOREST :
-                                   (src->overlay_class_id % 3u == 1) ? AOW_FEATURE_HILLS : AOW_FEATURE_MOUNTAIN;
+                if (src->overlay_class_id != 0) {
+                    switch (src->overlay_class_id) {
+                    case 0x00020168u: if (dst->feature == AOW_FEATURE_NONE) dst->feature = AOW_FEATURE_HILLS; break;
+                    case 0x0002016Au: if (dst->feature == AOW_FEATURE_NONE) dst->feature = AOW_FEATURE_MOUNTAIN; break;
+                    case 0x00020166u: if (dst->feature == AOW_FEATURE_NONE) dst->feature = strategic_overlay_feature(src, sim->rules, dst->terrain); break;
+                    case 0x00020164u: dst->flags |= AOW_CELL_FLAG_ROAD; break;
+                    case 0x00020174u: case 0x0002087Au: dst->flags |= AOW_CELL_FLAG_BRIDGE; break;
+                    case 0x0002037Eu: if (dst->feature == AOW_FEATURE_NONE) dst->feature = AOW_FEATURE_GATEWAY; break;
+                    case 0x0002032Au: case 0x000203C1u: case 0x000203F3u: if (dst->feature == AOW_FEATURE_NONE) dst->feature = AOW_FEATURE_RUINS; break;
+                    case 0x00020108u: if (dst->feature == AOW_FEATURE_NONE) dst->feature = AOW_FEATURE_CITY; break;
+                    default: break;
+                    }
                 }
                 if (player) {
                     size_t fi = 0;
@@ -169,7 +249,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         ui->render_units[units++] = (aow_hex_render_unit_t){.col=st->x,.row=st->y,.layer=(aow_hex_layer_t)st->level,
             .owner=st->owner < 0 ? UINT32_MAX : (uint32_t)st->owner,.selected=st->id==ui->stack_id,
             .hp_pips=(uint8_t)(hp>8?8:hp),.hp_max=8,.mp_pips=(uint8_t)(mp>8?8:mp),.mp_max=8,
-            .stack_count=st->unit_count};
+            .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key(s, lead)};
     }
     ui->map.units = ui->render_units;
     ui->map.unit_count = units;
@@ -235,7 +315,34 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             if (!s->ai_hook.run_strategic_turn(&s->sim,now->id,s->config.smart_ai,s->ai_hook.user)) break;
         }
         if (s->sim.game_over) aow_ui_session_set_screen(s,AOW_SCREEN_VICTORY);
-        else if (s->sim.battle.active) aow_ui_session_set_screen(s,AOW_SCREEN_TACTICAL);
+        else if (s->sim.battle.active) {
+            if (s->vfs && !s->sim.battle.has_map) {
+                const aow_sim_stack_t *battle_stack = strategic_stack(s, s->sim.battle.defender.stack_id);
+                if (!battle_stack) battle_stack = strategic_stack(s, s->sim.battle.attacker.stack_id);
+                int32_t battle_layer = battle_stack ? battle_stack->level : (int32_t)s->sim.map.viewed_layer;
+                const char *path = s->sim.battle.wall_type == AOW_WALL_STONE ? "TCMaps/CiyW2.HSM" :
+                                   s->sim.battle.wall_type == AOW_WALL_WOOD ? "TCMaps/CiyW1.HSM" :
+                                   battle_layer > 0 ? "TCMaps/CaveE000.hsm" : "TCMaps/Blank000.HSM";
+                uint8_t *data = NULL;
+                size_t size = 0;
+                aow_map_t arena = {0};
+                if (aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL) &&
+                    aow_map_load_hsm_memory(data, size, &arena)) {
+                    if (arena.level_count && arena.levels[0].hexes) {
+                        const aow_map_level_t *level = &arena.levels[0];
+                        uint32_t height = level->height < AOW_SIM_TACTICAL_HEIGHT ? level->height : AOW_SIM_TACTICAL_HEIGHT;
+                        uint32_t width = level->width < AOW_SIM_TACTICAL_WIDTH ? level->width : AOW_SIM_TACTICAL_WIDTH;
+                        memset(s->sim.battle.terrain, 0, sizeof s->sim.battle.terrain);
+                        for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
+                            s->sim.battle.terrain[y][x] = (uint8_t)level->hexes[(size_t)y * level->width + x].terrain_id;
+                        s->sim.battle.has_map = true;
+                    }
+                }
+                aow_free(data);
+                aow_map_free(&arena);
+            }
+            aow_ui_session_set_screen(s,AOW_SCREEN_TACTICAL);
+        }
         else if (s->mp_config.hotseat_handover && old!=s->sim.active_player) {
             s->handover=(aow_hotseat_handover_t){.turn_number=s->sim.turn,
                 .outgoing_player=(uint8_t)old,.incoming_player=(uint8_t)s->sim.active_player,

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static aow_sfx_t *ui_sfx_cache[8];
 static char *ui_sfx_paths[8];
@@ -457,17 +458,38 @@ bool aow_ui_session_start_rmg(aow_ui_session_t *s)
     return ok;
 }
 
-bool aow_ui_session_start_scenario_vfs(aow_ui_session_t *s, const char *path)
+static bool start_scenario_vfs_exact(aow_ui_session_t *s, const char *path, bool *found)
 {
     uint8_t *data = NULL;
     size_t size = 0;
     aow_map_t map = {0};
     bool ok;
-    if (!s || !path || !aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL)) return false;
+    if (found) *found = false;
+    if (!aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL)) return false;
+    if (found) *found = true;
     ok = aow_map_load_hsm_memory(data, size, &map);
     aow_free(data);
     if (ok) ok = begin_map_session(s, &map);
     aow_map_free(&map);
+    return ok;
+}
+
+bool aow_ui_session_start_scenario_vfs(aow_ui_session_t *s, const char *path)
+{
+    static const char *prefixes[] = {"Scenario/Custom/", "Scenario/Campaign/"};
+    bool found = false;
+    bool ok;
+    if (!s || !path) return false;
+    ok = start_scenario_vfs_exact(s, path, &found);
+    if (ok || found) return ok;
+    if (!found && !strchr(path, '/') && !strchr(path, '\\')) {
+        for (size_t i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+            char *candidate = aow_path_join(prefixes[i], path);
+            ok = candidate && start_scenario_vfs_exact(s, candidate, &found);
+            aow_free(candidate);
+            if (ok || found) break;
+        }
+    }
     return ok;
 }
 
@@ -485,7 +507,10 @@ bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
     size_t size = 0;
     aow_campaign_t campaign = {0};
     bool ok;
-    if (!s || !path || !aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL)) return false;
+    if (!s || !path) return false;
+    if (!strcasecmp(path, "keepers")) path = "Scenario/Campaign/Keepers.CAM";
+    else if (!strcasecmp(path, "storm")) path = "Scenario/Campaign/Storm.CAM";
+    if (!aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL)) return false;
     ok = aow_campaign_load_cam_memory(data, size, &campaign);
     aow_free(data);
     if (ok) {
@@ -500,18 +525,67 @@ bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
             const aow_campaign_node_t *node = aow_campaign_find_node(&s->campaign.campaign,
                 s->campaign.campaign.starting_node_id);
             static const char *prefixes[] = {"", "Scenario/Campaign/", "Campaign/", "Scenario/"};
-            size_t i;
-            if (node && node->scenario_filename) {
-                for (i = 0; i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
-                    char *candidate = aow_path_join(prefixes[i], node->scenario_filename);
-                    if (candidate && aow_ui_session_start_scenario_vfs(s, candidate)) {
-                        ok = true;
-                        aow_free(candidate);
-                        break;
-                    }
-                    aow_free(candidate);
+            size_t max_nodes = s->campaign.campaign.node_count;
+            int32_t *visited = max_nodes ? aow_calloc(max_nodes, sizeof *visited) : NULL;
+            const aow_campaign_node_t **queue = max_nodes ? aow_calloc(max_nodes, sizeof *queue) : NULL;
+            if (max_nodes && (!visited || !queue)) {
+                aow_free(queue);
+                aow_free(visited);
+                aow_campaign_free(&campaign);
+                return false;
+            }
+            size_t head = 0, tail = 0, visited_count = 0;
+            if (node && max_nodes) {
+                queue[tail++] = node;
+                visited[visited_count++] = node->node_id;
+            }
+            const char *slash = strrchr(path, '/'), *backslash = strrchr(path, '\\');
+            const char *separator = slash;
+            char *cam_dir = NULL;
+            if (!separator || (backslash && backslash > separator)) separator = backslash;
+            if (separator) {
+                size_t len = (size_t)(separator - path);
+                if (len == 0) len = 1;
+                cam_dir = aow_malloc(len + 1);
+                if (cam_dir) {
+                    memcpy(cam_dir, path, len);
+                    cam_dir[len] = '\0';
                 }
             }
+            while (head < tail) {
+                const aow_campaign_node_t *cur = queue[head++];
+                if (cur->scenario_filename && *cur->scenario_filename) {
+                    if (cam_dir) {
+                        char *candidate = aow_path_join(cam_dir, cur->scenario_filename);
+                        if (candidate) ok = start_scenario_vfs_exact(s, candidate, NULL);
+                        aow_free(candidate);
+                    }
+                    for (size_t i = 0; !ok && i < sizeof(prefixes) / sizeof(prefixes[0]); ++i) {
+                        char *candidate = aow_path_join(prefixes[i], cur->scenario_filename);
+                        if (candidate) ok = start_scenario_vfs_exact(s, candidate, NULL);
+                        aow_free(candidate);
+                    }
+                    if (ok) {
+                        s->campaign.campaign.current_node_id = cur->node_id;
+                        break;
+                    }
+                }
+                for (size_t n = 0; n <= cur->branch_count; ++n) {
+                    int32_t id = n == 0 ? cur->next_on_victory : cur->branch_targets[n - 1];
+                    bool revisited = false;
+                    if (id <= 0) continue;
+                    for (size_t j = 0; j < visited_count; ++j) if (visited[j] == id) { revisited = true; break; }
+                    if (revisited) continue;
+                    const aow_campaign_node_t *cand = aow_campaign_find_node(&s->campaign.campaign, id);
+                    if (cand && visited_count < max_nodes && tail < max_nodes) {
+                        visited[visited_count++] = cand->node_id;
+                        queue[tail++] = cand;
+                    }
+                }
+            }
+            aow_free(cam_dir);
+            aow_free(queue);
+            aow_free(visited);
         }
     }
     aow_campaign_free(&campaign);

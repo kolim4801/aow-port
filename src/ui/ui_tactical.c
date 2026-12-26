@@ -2,6 +2,7 @@
 #include "ui/aow_ui.h"
 #include "platform/aow_platform.h"
 #include <inttypes.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -24,6 +25,52 @@ typedef struct {
 } field_t;
 
 static const aow_color_t text_color={255,240,200,255}, panel={18,22,32,240};
+
+static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
+{
+    const aow_unit_def_t *def = NULL;
+    const aow_gfx_def_t *gfx = NULL;
+    if (!s || !u || !s->has_rules || !s->vfs) return NULL;
+    if (u->def_index >= 0 && (size_t)u->def_index < s->rules.unit_count)
+        def = &s->rules.units[u->def_index];
+    else for (size_t i = 0; i < s->rules.unit_count; ++i)
+        if (s->rules.units[i].resource.id == u->resource_id) { def = &s->rules.units[i]; break; }
+    if (def) {
+        for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
+            if (s->rules.unit_gfx[i].resource.id == def->gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
+        if (gfx) {
+            for (size_t i = 0; i < gfx->images.count; ++i) {
+                const aow_image_sequence_t *seq = gfx->images.slots[i];
+                if (!seq || !seq->library || !*seq->library) continue;
+                uint32_t slot = seq->frames.count ? (uint32_t)seq->frames.values[0] :
+                                (seq->frame_or_count > 0 ? (uint32_t)seq->frame_or_count : 0);
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, slot);
+                if (key) return key;
+            }
+            if (gfx->library && *gfx->library && gfx->sprite_index >= 0) {
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library,
+                    (uint32_t)gfx->sprite_index);
+                if (key) return key;
+            }
+            for (size_t i = 0; i < gfx->images.count; ++i) {
+                const aow_image_sequence_t *seq = gfx->images.slots[i];
+                if (!seq || !seq->library || !*seq->library) continue;
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, UINT32_MAX);
+                if (key) return key;
+            }
+            if (gfx->library && *gfx->library) {
+                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library, UINT32_MAX);
+                if (key) return key;
+            }
+        }
+        if (def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
+            const char *library = s->rules.races[def->race_id].library;
+            if (library && *library)
+                return aow_hex_renderer_ensure_sprite(&s->hex_renderer, library, UINT32_MAX);
+        }
+    }
+    return NULL;
+}
 
 static aow_rect_t begin_page(aow_ui_session_t *s, bool draw)
 {
@@ -146,7 +193,7 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
         t->render_units[map->unit_count++]=(aow_hex_render_unit_t){
             .col=f->pos.x,.row=f->pos.y,.owner=(uint32_t)u->owner,.selected=f==a,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
-            .hp_max=8,.mp_max=8,.stack_count=1};
+            .hp_max=8,.mp_max=8,.stack_count=1,.sprite_key=resolve_unit_sprite_key(s, u)};
         if (a && f->side!=a->side) {
             uint64_t d=distance_to(a,f->pos.x,f->pos.y);
             if (d && d<nearest) { nearest=d; field->enemy=f; }
@@ -188,10 +235,21 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         aow_camera_hex_to_screen(cam,x,y,&sx,&sy);
         int px=(int)sx, py=(int)sy;
         if (wall) {
-            aow_color_t color=b->wall_type==AOW_WALL_STONE?(aow_color_t){190,190,195,255}:
-                                                           (aow_color_t){172,107,52,255};
-            int width=(int)(cam->hex_w*cam->zoom);
-            aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-width/2,py-4,width-1,8},color);
+            const char *wall_path=b->wall_type==AOW_WALL_STONE?"Images/TCombat/City/c_Swall1.ILB":"Images/TCombat/City/c_Wwall1.ILB";
+            const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,wall_path,0);
+            if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,wall_path,UINT32_MAX);
+            aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+            if (sprite) {
+                int width=(int)(cam->hex_w*cam->zoom), height=(int)(cam->hex_h*cam->zoom);
+                aow_renderer_draw_sprite(&s->renderer,sprite,
+                    (aow_rect_t){px-width/2,py-height/2,width,height},(aow_color_t){255,255,255,255});
+            }
+            else {
+                aow_color_t color=b->wall_type==AOW_WALL_STONE?(aow_color_t){190,190,195,255}:
+                                                               (aow_color_t){172,107,52,255};
+                int width=(int)(cam->hex_w*cam->zoom);
+                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-width/2,py-4,width-1,8},color);
+            }
         }
         if (!valid) continue;
         if (field->occupied[k])
