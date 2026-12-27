@@ -466,6 +466,8 @@ void aow_sim_update_vision(aow_sim_t *s)
         const aow_sim_city_t *c = &s->cities[i];
         if (c->kind == AOW_STRUCTURE_CITY && !c->razed)
             reveal(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness), owner_idx);
+        else if (!c->razed && c->kind == AOW_STRUCTURE_OTHER && c->name && strstr(c->name, "Watchtower"))
+            reveal(s, c->owner, c->x, c->y, c->level, 5, owner_idx);
     }
 }
 

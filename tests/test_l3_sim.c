@@ -1704,10 +1704,114 @@ static void test_embark_disembark_and_split_merge(void)
     aow_map_free(&map);
 }
 
+static void test_city_actions_parley_and_sites(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.levels[0].hexes[0 * 10 + 4].terrain_id = 0; /* Water adjacent to Shipyard (3,0) */
+    map.structure_count = 4;
+    map.structures = aow_calloc(4, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY; map.structures[0].name = aow_strdup("Capital");
+    map.structures[0].x = 0; map.structures[0].y = 0; map.structures[0].owner_player = 0;
+    map.structures[1].kind = AOW_STRUCTURE_CITY; map.structures[1].name = aow_strdup("Freehold");
+    map.structures[1].x = 1; map.structures[1].y = 0; map.structures[1].owner_player = 2;
+    map.structures[2].kind = AOW_STRUCTURE_OTHER; map.structures[2].name = aow_strdup("Wayfarer Inn");
+    map.structures[2].x = 2; map.structures[2].y = 0; map.structures[2].owner_player = 0;
+    map.structures[3].kind = AOW_STRUCTURE_OTHER; map.structures[3].name = aow_strdup("Builders Shipyard Guild");
+    map.structures[3].x = 3; map.structures[3].y = 0; map.structures[3].owner_player = 0;
+    map.unit_count = 2;
+    aow_free(map.units);
+    map.units = aow_calloc(2, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 10, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 2, .x = 1, .y = 0, .hp = 10, .mp = 20};
+    CHECK(aow_sim_init_from_map(&sim, &map, NULL, 31, false));
+    sim.players[0].gold = 1000;
+    /* Mark player 2 independent (or add independent player) */
+    if (sim.player_count > 2) sim.players[2].is_independent = true;
+    else { sim.cities[1].owner = 0; sim.stacks[1].owner = 0; sim.units[1].owner = 0;
+           sim.players[0].id = 1; sim.cities[0].owner = 1; sim.stacks[0].owner = 1; sim.units[0].owner = 1;
+           sim.active_player = 1; }
+    int32_t p0_id = sim.players[0].id;
+    /* Trade increases income; Research adds research_pool on end_round */
+    int32_t g0 = 0, pw0 = 0, m0 = 0, g1 = 0, pw1 = 0, m1 = 0;
+    aow_sim_calc_player_income(&sim, &sim.players[0], &g0, &pw0, &m0);
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_ACTION,
+        .player = p0_id, .actor_id = 0, .value = AOW_CITY_TRADE}));
+    aow_sim_calc_player_income(&sim, &sim.players[0], &g1, &pw1, &m1);
+    CHECK(g1 > g0);
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_ACTION,
+        .player = p0_id, .actor_id = 0, .value = AOW_CITY_RESEARCH}));
+    int32_t rp_before = sim.players[0].research_pool;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.players[0].research_pool >= rp_before + 5);
+    /* Loot city */
+    int32_t gold_before = sim.players[0].gold;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_ACTION,
+        .player = p0_id, .actor_id = 0, .value = AOW_CITY_LOOT}));
+    CHECK(sim.players[0].gold >= gold_before + 20);
+    /* Parley independent city (1,0) from stack 0 at (0,0) */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_PARLEY_CITY,
+        .player = p0_id, .actor_id = 0, .target_id = 1}));
+    CHECK(sim.cities[1].owner == p0_id && sim.units[1].owner == p0_id);
+    /* Inn hire at (2,0) */
+    sim.stacks[0].x = 2; sim.stacks[0].y = 0; sim.units[0].x = 2; sim.units[0].y = 0;
+    size_t units_before = sim.unit_count;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_SITE_ACTION,
+        .player = p0_id, .actor_id = 0, .value = 0}));
+    CHECK(sim.unit_count == units_before + 1);
+    /* Shipyard build ship + road at (3,0) */
+    sim.stacks[0].x = 3; sim.stacks[0].y = 0; sim.units[0].x = 3; sim.units[0].y = 0; sim.units[0].mp = 20;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_SITE_ACTION,
+        .player = p0_id, .actor_id = 0, .value = 1}));
+    CHECK(sim.unit_count == units_before + 2 && sim.units[units_before + 1].transport_capacity == 8);
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_SITE_ACTION,
+        .player = p0_id, .actor_id = 0, .value = 2}));
+    CHECK(sim.map.levels[0].hexes[0 * 10 + 3].road_mask == 0x3fu);
+    /* Build watchtower at (6,6) using a unit with Builder ability and verify radius-5 reveal */
+    aow_ruleset_t b_rules = {0};
+    CHECK(aow_ruleset_init_synthetic(&b_rules, false));
+    const char *orig_ab = b_rules.abilities[0].description;
+    b_rules.abilities[0].description = "Builder";
+    sim.rules = &b_rules;
+    uint8_t b_bits = 1u;
+    aow_sim_bitset_t orig_unit_ab = sim.units[0].abilities;
+    sim.units[0].abilities = (aow_sim_bitset_t){&b_bits, 1};
+    sim.stacks[0].x = 6; sim.stacks[0].y = 6; sim.units[0].x = 6; sim.units[0].y = 6;
+    size_t cities_before = sim.city_count;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_SITE_ACTION,
+        .player = p0_id, .actor_id = 0, .value = 3}));
+    CHECK(sim.city_count == cities_before + 1 &&
+          sim.cities[cities_before].kind == AOW_STRUCTURE_OTHER &&
+          sim.players[0].fog[6 * 10 + 9] > 0);
+    sim.units[0].abilities = orig_unit_ab;
+    b_rules.abilities[0].description = orig_ab;
+    sim.rules = NULL;
+    aow_ruleset_free(&b_rules);
+    /* Verify watchtower keeps (6,9) revealed even after unit leaves */
+    sim.stacks[0].x = 0; sim.stacks[0].y = 0; sim.units[0].x = 0; sim.units[0].y = 0;
+    aow_sim_update_vision(&sim);
+    CHECK(sim.players[0].fog[6 * 10 + 9] > 0);
+    /* Raze & Rebuild city 0 */
+    sim.stacks[0].x = 0; sim.stacks[0].y = 0; sim.units[0].x = 0; sim.units[0].y = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CITY_RAZE,
+        .player = p0_id, .actor_id = 0}));
+    CHECK(sim.cities[0].razed);
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_ACTION,
+        .player = p0_id, .actor_id = 0, .value = AOW_CITY_REBUILD}));
+    for (int t = 0; t < 3; ++t) CHECK(aow_sim_end_round(&sim));
+    CHECK(!sim.cities[0].razed && sim.cities[0].population >= 100 && sim.city_count == cities_before + 1);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_city_actions_parley_and_sites();
     test_embark_disembark_and_split_merge();
     test_strategic_spells_tunneling_and_concealment();
     test_tactical_siege_mindctrl_teleport_earthquake();

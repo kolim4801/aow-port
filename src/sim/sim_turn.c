@@ -297,6 +297,7 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
         if (c->kind == AOW_STRUCTURE_CITY) {
             aow_city_rules_state_t cs = city_state(s,c);
             *gold += aow_city_gold_income(&cs) + c->gold_bonus;
+            if (c->action == AOW_CITY_TRADE) *gold += 10 + c->city_size * 5;
         } else if (c->kind == AOW_STRUCTURE_PRODUCTION)
             *gold += aow_structure_gold_income(AOW_MAP_MINE, true);
         if (c->kind == AOW_STRUCTURE_CITY || c->kind == AOW_STRUCTURE_PRODUCTION)
@@ -596,6 +597,188 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         p->alignment=aow_alignment_shift(p->alignment,-1); return true;
     }
     case AOW_CMD_CITY_RAZE: case AOW_CMD_CITY_PILLAGE: if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed) return false; if(cmd->kind==AOW_CMD_CITY_RAZE) { c->razed=true; c->action=AOW_CITY_RAZE; c->enchantments=0; c->named_enchantments=0; if (c->active_spells.bits) memset(c->active_spells.bits, 0, (c->active_spells.bit_count + 7u) / 8u); c->production_unit_id=-1; c->production_cost_remaining=0; c->production_turns=0; c->migration_turns=0; c->anarchy=false; c->walls=AOW_WALL_NONE; c->wall_hp=0; aow_free(c->wall_cells); c->wall_cells=NULL; c->wall_cell_count=0; c->wall_cell_cap=0; c->population=0; owner(s,c,0); p->gold+=25+c->city_size*15; p->alignment=aow_alignment_shift(p->alignment,-2); aow_sim_update_vision(s); } else { c->action=AOW_CITY_PILLAGE; p->gold+=15+c->city_size*10; c->population=c->population>20?c->population-20:0; c->morale-=10; p->alignment=aow_alignment_shift(p->alignment,-1); c->civil_status=aow_city_civil_status(c->morale,city_relation_tier(s,c)); } return true;
+    case AOW_CMD_CITY_SET_ACTION: {
+        if(!c || c->kind!=AOW_STRUCTURE_CITY) return false;
+        if(cmd->value==AOW_CITY_REBUILD) {
+            if(!c->razed || p->gold<100) return false;
+            bool has_stack=false;
+            for(size_t i=0;i<s->stack_count;i++) {
+                const aow_sim_stack_t *hs=&s->stacks[i];
+                if(hs->unit_count && hs->owner==p->id && at(hs->x,hs->y,hs->level,(aow_sim_pos_t){c->x,c->y,c->level})) { has_stack=true; break; }
+            }
+            if(!has_stack) return false;
+            p->gold-=100; owner(s,c,p->id);
+            c->action=AOW_CITY_REBUILD; c->production_turns=3; c->production_cost_remaining=0;
+            c->migration_target_race=p->race_id;
+            return true;
+        }
+        if(c->razed || c->owner!=p->id) return false;
+        if(cmd->value==AOW_CITY_TRADE || cmd->value==AOW_CITY_RESEARCH) {
+            c->action=(aow_city_action_t)cmd->value;
+            c->production_cost_remaining=0; c->production_turns=0; c->migration_turns=0;
+            return true;
+        }
+        if(cmd->value==AOW_CITY_LOOT) {
+            c->action=AOW_CITY_LOOT;
+            p->gold=add_income(p->gold,20+c->city_size*15);
+            c->population=c->population>30?c->population-30:0;
+            c->morale-=15;
+            p->alignment=aow_alignment_shift(p->alignment,-1);
+            c->civil_status=aow_city_civil_status(c->morale,city_relation_tier(s,c));
+            return true;
+        }
+        return false;
+    }
+    case AOW_CMD_PARLEY_CITY: {
+        aow_sim_city_t *tc=city(s,cmd->target_id);
+        if(!tc) tc=c;
+        if(!tc || tc->kind!=AOW_STRUCTURE_CITY || tc->razed || tc->owner==p->id) return false;
+        aow_sim_player_t *tp=player(s,tc->owner);
+        bool is_indep=(tp && tp->is_independent) || (!tp && tc->owner==0);
+        if(!is_indep || !st || st->owner!=p->id || st->level!=tc->level) return false;
+        if(aow_hex_distance((aow_hex_t){st->x,st->y},(aow_hex_t){tc->x,tc->y})>1u) return false;
+        int32_t parley_cost=100+tc->city_size*75;
+        if(p->race_id==tc->race_id) parley_cost=parley_cost*3/4;
+        else if(p->alignment<=AOW_ALIGN_GOOD) parley_cost=parley_cost*7/8;
+        else if(p->alignment>=AOW_ALIGN_EVIL) parley_cost=parley_cost*5/4;
+        if(p->gold<parley_cost) return false;
+        int32_t old_owner=tc->owner;
+        p->gold-=parley_cost;
+        owner(s,tc,p->id);
+        aow_sim_pos_t cpos={tc->x,tc->y,tc->level};
+        for(size_t i=0;i<s->stack_count;i++) {
+            aow_sim_stack_t *gs=&s->stacks[i];
+            if(!gs->unit_count || gs->owner!=old_owner || !at(gs->x,gs->y,gs->level,cpos)) continue;
+            gs->owner=p->id;
+            for(size_t k=0;k<gs->unit_count;k++) {
+                uint32_t un=gs->unit_indices[k];
+                if(un<s->unit_count) s->units[un].owner=p->id;
+            }
+        }
+        aow_sim_update_city_morale(s,tc);
+        char msg[64]; snprintf(msg,sizeof msg,"Joined %s",tc->name && *tc->name ? tc->name : "city");
+        aow_sim_push_event(s,p->id,AOW_SIM_EV_CITY_CAPTURED,cpos,parley_cost,msg);
+        aow_sim_update_vision(s);
+        return true;
+    }
+    case AOW_CMD_SITE_ACTION: {
+        if(!st || st->owner!=p->id || !st->unit_count) return false;
+        aow_sim_pos_t here=pos(st);
+        bool on_inn=false, on_shipyard=false, on_guild=false, has_struct=false;
+        for(size_t i=0;i<s->city_count;i++) {
+            const aow_sim_city_t *sc=&s->cities[i];
+            if(sc->razed || !at(sc->x,sc->y,sc->level,here)) continue;
+            has_struct=true;
+            if(sc->name) {
+                if(contains_ci(sc->name,"inn")) on_inn=true;
+                if(contains_ci(sc->name,"shipyard")) on_shipyard=true;
+                if(contains_ci(sc->name,"builder") || contains_ci(sc->name,"guild")) on_guild=true;
+            }
+        }
+        bool has_builder=on_guild;
+        if(!has_builder && s->rules && s->rules->abilities) {
+            for(size_t k=0;k<st->unit_count && !has_builder;k++) {
+                uint32_t un=st->unit_indices[k];
+                if(un>=s->unit_count || s->units[un].hp<=0) continue;
+                const aow_sim_unit_t *bu=&s->units[un];
+                for(size_t ai=0;ai<s->rules->ability_count && ai<bu->abilities.bit_count;ai++) {
+                    if(bit_get(&bu->abilities,ai) && s->rules->abilities[ai].description &&
+                       contains_ci(s->rules->abilities[ai].description,"build")) { has_builder=true; break; }
+                }
+            }
+        }
+        if(cmd->value==0) { /* Inn Hire */
+            if(!on_inn || p->gold<100) return false;
+            int32_t hire_id=0;
+            if(s->rules && s->rules->unit_count) {
+                for(size_t i=0;i<s->rules->unit_count;i++) {
+                    if(s->rules->units[i].race_id==p->race_id) { hire_id=s->rules->units[i].resource.id; break; }
+                }
+            }
+            aow_sim_pos_t where=here;
+            if(!summon_adjacent(s,p->id,hire_id,&where) || !spawn(s,p->id,hire_id,where)) return false;
+            p->gold-=100;
+            aow_sim_update_vision(s);
+            return true;
+        }
+        if(cmd->value==1) { /* Shipyard Build Ship */
+            if(!on_shipyard || p->gold<100) return false;
+            if(here.level<0 || here.level>=s->map.level_count || here.level>=AOW_MAP_MAX_LEVELS) return false;
+            const aow_map_level_t *wl=&s->map.levels[here.level];
+            if(!wl->hexes) return false;
+            aow_sim_pos_t water={-1,-1,-1};
+            for(int dir=0;dir<6;dir++) {
+                aow_hex_t nb=aow_hex_neighbor((aow_hex_t){here.x,here.y},(aow_hex_direction_t)dir);
+                if(nb.x<0 || nb.y<0 || nb.x>=wl->width || nb.y>=wl->height) continue;
+                uint8_t wt=(uint8_t)(wl->hexes[(size_t)nb.y*wl->width+(size_t)nb.x].terrain_id&15);
+                if(wt!=0 && wt!=10 && wt!=14) continue;
+                bool occ=false;
+                for(size_t i=0;i<s->stack_count;i++) {
+                    const aow_sim_stack_t *o=&s->stacks[i];
+                    if(o->unit_count && at(o->x,o->y,o->level,(aow_sim_pos_t){nb.x,nb.y,here.level}) &&
+                       (o->owner!=p->id || o->unit_count>=AOW_SIM_STACK_MAX)) { occ=true; break; }
+                }
+                if(!occ) { water=(aow_sim_pos_t){nb.x,nb.y,here.level}; break; }
+            }
+            if(water.level<0) return false;
+            int32_t ship_id=0;
+            if(s->rules && s->rules->unit_count) {
+                for(size_t i=0;i<s->rules->unit_count;i++) {
+                    const aow_unit_def_t *ud=&s->rules->units[i];
+                    if((ud->name && (contains_ci(ud->name,"ship") || contains_ci(ud->name,"boat") ||
+                                     contains_ci(ud->name,"galley") || contains_ci(ud->name,"transport"))) ||
+                       (ud->movement_flags & AOW_MOVE_SWIM)) { ship_id=ud->resource.id; break; }
+                }
+            }
+            size_t before_u=s->unit_count;
+            if(!spawn(s,p->id,ship_id,water)) return false;
+            if(s->unit_count>before_u) {
+                aow_sim_unit_t *su=&s->units[before_u];
+                su->movement|=AOW_MOVE_SWIM;
+                su->transport_capacity=8;
+                if(su->max_hp<20) su->max_hp=su->hp=20;
+                if(su->max_mp<32) su->max_mp=su->mp=32;
+            }
+            p->gold-=100;
+            aow_sim_update_vision(s);
+            return true;
+        }
+        if(cmd->value==2) { /* Build Road */
+            if(!has_builder || mp(s,st)<2 || p->gold<15) return false;
+            if(here.level<0 || here.level>=s->map.level_count || here.level>=AOW_MAP_MAX_LEVELS) return false;
+            aow_map_level_t *rl=&s->map.levels[here.level];
+            if(!rl->hexes || here.x<0 || here.y<0 || here.x>=rl->width || here.y>=rl->height) return false;
+            aow_map_hex_t *rh=&rl->hexes[(size_t)here.y*rl->width+(size_t)here.x];
+            if(rh->road_mask==0x3fu) return false;
+            rh->road_mask=0x3fu; rh->road_id=0;
+            p->gold-=15;
+            for(size_t k=0;k<st->unit_count;k++) {
+                uint32_t un=st->unit_indices[k];
+                if(un<s->unit_count && s->units[un].hp>0)
+                    s->units[un].mp=s->units[un].mp>2?s->units[un].mp-2:0;
+            }
+            return true;
+        }
+        if(cmd->value==3) { /* Build Watchtower */
+            if(!has_builder || has_struct || p->gold<60 || s->city_count>=SIZE_MAX) return false;
+            void *q=aow_realloc(s->cities,(s->city_count+1)*sizeof(*s->cities));
+            if(!q) return false;
+            s->cities=q;
+            aow_sim_city_t *wt=&s->cities[s->city_count];
+            memset(wt,0,sizeof *wt);
+            wt->name=aow_strdup("Watchtower");
+            if(!wt->name) return false;
+            wt->kind=AOW_STRUCTURE_OTHER;
+            wt->structure_index=s->map.structure_count;
+            wt->x=here.x; wt->y=here.y; wt->level=here.level;
+            wt->owner=p->id; wt->explored=true; wt->production_unit_id=-1;
+            s->city_count++;
+            p->gold-=60;
+            aow_sim_update_vision(s);
+            return true;
+        }
+        return false;
+    }
     case AOW_CMD_SET_RESEARCH: { const aow_spell_def_t *d=spell(s,cmd->value,NULL); p->researching_spell_id=cmd->value; p->research_remaining=d && d->research_cost>0?d->research_cost:50; if(p->research_pool>=p->research_remaining) { p->research_pool-=p->research_remaining; p->research_remaining=0; } else { p->research_remaining-=p->research_pool; p->research_pool=0; } return true; }
     case AOW_CMD_CAST_STRATEGIC_SPELL: { size_t ix=0; const aow_spell_def_t *d=spell(s,cmd->value,&ix); if(!d || !bit_get(&p->unlocked_spells,ix)) return false; int32_t cost=aow_spell_cast_cost(d); if(cmd->argument==2) cost=aow_spell_dispel_cost(cost,50); if(cost<0 || p->mana<cost || p->casting_points<cost) return false; uint64_t bit=UINT64_C(1)<<((uint32_t)d->id%64);
         uint64_t city_bit=aow_sim_city_spell_bit(d->description); aow_sim_city_t *target=city(s,cmd->target_id); aow_sim_unit_t *tu=unit(s,cmd->target_id); aow_sim_player_t *tp=player(s,(int32_t)cmd->target_id);
@@ -974,7 +1157,21 @@ bool aow_sim_end_round(aow_sim_t *s)
         }
     }
     for(size_t i=0;i<s->city_count;i++) {
-        aow_sim_city_t *c=&s->cities[i]; if(c->kind!=AOW_STRUCTURE_CITY || c->razed || !player(s,c->owner)) continue;
+        aow_sim_city_t *c=&s->cities[i];
+        if(c->kind!=AOW_STRUCTURE_CITY) continue;
+        aow_sim_player_t *cp=player(s,c->owner);
+        if(!cp) continue;
+        if(c->razed) {
+            if(c->action==AOW_CITY_REBUILD && --c->production_turns<=0) {
+                c->razed=false; c->action=AOW_CITY_NONE; c->city_size=0;
+                c->population=100; c->crops=2; c->race_id=c->migration_target_race;
+                c->production_turns=0; c->production_cost_remaining=0;
+                aow_sim_update_city_morale(s,c);
+                aow_sim_push_event(s,c->owner,AOW_SIM_EV_PROD_DONE,(aow_sim_pos_t){c->x,c->y,c->level},0,"City rebuilt");
+                aow_sim_update_vision(s);
+            }
+            continue;
+        }
         const aow_race_def_t *race=NULL;
         if(s->rules) for(size_t j=0;j<s->rules->race_count;j++) if(s->rules->races[j].resource.id==c->race_id) { race=&s->rules->races[j]; break; }
         aow_city_rules_state_t cs=city_state(s,c); c->population+=aow_city_growth(&cs,race);
@@ -982,6 +1179,9 @@ bool aow_sim_end_round(aow_sim_t *s)
             int32_t production=10+c->city_size*10; c->production_cost_remaining-=production;
             if(c->production_cost_remaining<=0) { (void)spawn(s,c->owner,c->production_unit_id,(aow_sim_pos_t){c->x,c->y,c->level}); aow_sim_push_event(s,c->owner,AOW_SIM_EV_PROD_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->production_unit_id,"Production complete"); c->action=AOW_CITY_NONE; c->production_turns=0; c->production_cost_remaining=0; }
             else c->production_turns=aow_city_production_turns(c->production_cost_remaining,production);
+        } else if(!c->anarchy && c->action==AOW_CITY_RESEARCH) {
+            int32_t res_bonus=5+c->city_size*3;
+            cp->research_pool=add_income(cp->research_pool,res_bonus);
         } else if(!c->anarchy && c->action==AOW_CITY_MIGRATE && --c->migration_turns<=0) { c->race_id=c->migration_target_race; aow_sim_push_event(s,c->owner,AOW_SIM_EV_MIGRATE_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->race_id,"Migration complete"); c->action=AOW_CITY_NONE; c->migration_turns=0; }
         aow_sim_update_city_morale(s,c);
         if(c->anarchy) {

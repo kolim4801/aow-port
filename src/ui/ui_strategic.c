@@ -1443,7 +1443,38 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         strategic_income(s,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},p?p->gold:0,p?p->gold_income:0);
         strategic_income(s,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},p?p->mana:0,p?p->mana_income:0);
     }
-    int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 204 : 176), row_y=ev_rect.y+125, row_h=28;
+    bool has_site_ctx = false;
+    uint32_t parley_city_id = AOW_SIM_NO_ID, rebuild_city_id = AOW_SIM_NO_ID;
+    bool ctx_inn = false, ctx_ship = false, ctx_builder = false;
+    if (p && stack && lead && stack->owner == s->sim.active_player && !st->pause_menu_open) {
+        for (size_t i = 0; i < s->sim.city_count; ++i) {
+            const aow_sim_city_t *sc = &s->sim.cities[i];
+            if (sc->kind == AOW_STRUCTURE_CITY && !sc->razed && sc->owner != p->id &&
+                sc->level == stack->level && parley_city_id == AOW_SIM_NO_ID &&
+                aow_hex_distance((aow_hex_t){stack->x, stack->y}, (aow_hex_t){sc->x, sc->y}) <= 1u) {
+                const aow_sim_player_t *tp = NULL;
+                for (size_t j = 0; j < s->sim.player_count; ++j)
+                    if (s->sim.players[j].id == sc->owner) { tp = &s->sim.players[j]; break; }
+                if ((tp && tp->is_independent) || (!tp && sc->owner == 0))
+                    parley_city_id = (uint32_t)i;
+            }
+            if (sc->x == stack->x && sc->y == stack->y && sc->level == stack->level) {
+                if (sc->kind == AOW_STRUCTURE_CITY && sc->razed && rebuild_city_id == AOW_SIM_NO_ID)
+                    rebuild_city_id = (uint32_t)i;
+                if (!sc->razed && sc->name) {
+                    const char *nm = sc->name;
+                    for (const char *q = nm; *q; ++q) {
+                        if ((q[0]=='I'||q[0]=='i')&&(q[1]=='N'||q[1]=='n')&&(q[2]=='N'||q[2]=='n')) ctx_inn = true;
+                    }
+                    if (strstr(nm, "Shipyard") || strstr(nm, "shipyard")) ctx_ship = true;
+                    if (strstr(nm, "Builder") || strstr(nm, "builder") || strstr(nm, "Guild") || strstr(nm, "guild")) ctx_builder = true;
+                }
+            }
+        }
+        has_site_ctx = (parley_city_id != AOW_SIM_NO_ID) || (rebuild_city_id != AOW_SIM_NO_ID) ||
+                       ctx_inn || ctx_ship || ctx_builder;
+    }
+    int max_y=ev_rect.y+ev_rect.h-((passage?26:0)+(has_site_ctx?26:0)+176), row_y=ev_rect.y+125, row_h=28;
     if (draw) {
         strategic_centered(s,(aow_rect_t){ev_rect.x+8,ev_rect.y+104,side_w-16,20},"Event History",(aow_color_t){220,200,130,255});
         aow_rect_t history={ev_rect.x+8,ev_rect.y+124,side_w-16,max_y-(ev_rect.y+124)};
@@ -1612,8 +1643,59 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 }
             }
         }
+        if (has_site_ctx && !st->pause_menu_open) {
+            int sx = ev_rect.x + 8, sy = ev_rect.y + ev_rect.h - 196;
+            if (parley_city_id != AOW_SIM_NO_ID && strategic_tab(u, (aow_rect_t){sx, sy, 56, 22}, "Parley")) {
+                aow_sim_cmd_t pcmd = {.kind = AOW_CMD_PARLEY_CITY, .player = s->sim.active_player,
+                    .actor_id = stack->id, .target_id = parley_city_id, .tick = s->sim.sim_tick};
+                if (!aow_sim_exec_cmd(&s->sim, &pcmd)) {
+                    snprintf(s->status, sizeof s->status, "Not enough gold to parley");
+                    s->status_until_ms = aow_time_ms() + 3000;
+                }
+            }
+            if (parley_city_id != AOW_SIM_NO_ID) sx += 60;
+            if (rebuild_city_id != AOW_SIM_NO_ID && strategic_tab(u, (aow_rect_t){sx, sy, 62, 22}, "Rebuild")) {
+                aow_sim_cmd_t rcmd = {.kind = AOW_CMD_CITY_SET_ACTION, .player = s->sim.active_player,
+                    .actor_id = rebuild_city_id, .value = AOW_CITY_REBUILD, .tick = s->sim.sim_tick};
+                if (!aow_sim_exec_cmd(&s->sim, &rcmd)) {
+                    snprintf(s->status, sizeof s->status, "Need 100 gold to rebuild");
+                    s->status_until_ms = aow_time_ms() + 3000;
+                }
+            }
+            if (rebuild_city_id != AOW_SIM_NO_ID) sx += 66;
+            if (ctx_inn && strategic_tab(u, (aow_rect_t){sx, sy, 46, 22}, "Hire")) {
+                aow_sim_cmd_t hcmd = {.kind = AOW_CMD_SITE_ACTION, .player = s->sim.active_player,
+                    .actor_id = stack->id, .value = 0, .tick = s->sim.sim_tick};
+                if (!aow_sim_exec_cmd(&s->sim, &hcmd)) {
+                    snprintf(s->status, sizeof s->status, "Need 100 gold to hire");
+                    s->status_until_ms = aow_time_ms() + 3000;
+                }
+            }
+            if (ctx_inn) sx += 50;
+            if (ctx_ship && strategic_tab(u, (aow_rect_t){sx, sy, 46, 22}, "Ship")) {
+                aow_sim_cmd_t scmd = {.kind = AOW_CMD_SITE_ACTION, .player = s->sim.active_player,
+                    .actor_id = stack->id, .value = 1, .tick = s->sim.sim_tick};
+                if (!aow_sim_exec_cmd(&s->sim, &scmd)) {
+                    snprintf(s->status, sizeof s->status, "Need 100 gold and water");
+                    s->status_until_ms = aow_time_ms() + 3000;
+                }
+            }
+            if (ctx_ship) sx += 50;
+            if (ctx_builder && strategic_tab(u, (aow_rect_t){sx, sy, 46, 22}, "Road")) {
+                aow_sim_cmd_t bcmd = {.kind = AOW_CMD_SITE_ACTION, .player = s->sim.active_player,
+                    .actor_id = stack->id, .value = 2, .tick = s->sim.sim_tick};
+                (void)aow_sim_exec_cmd(&s->sim, &bcmd);
+            }
+            if (ctx_builder) sx += 50;
+            if (ctx_builder && strategic_tab(u, (aow_rect_t){sx, sy, 50, 22}, "Tower")) {
+                aow_sim_cmd_t tcmd = {.kind = AOW_CMD_SITE_ACTION, .player = s->sim.active_player,
+                    .actor_id = stack->id, .value = 3, .tick = s->sim.sim_tick};
+                (void)aow_sim_exec_cmd(&s->sim, &tcmd);
+            }
+        }
         if (passage && !st->pause_menu_open) {
-            aow_rect_t r={ev_rect.x+8,ev_rect.y+ev_rect.h-198,side_w-16,24};
+            int py_pass = ev_rect.y + ev_rect.h - (has_site_ctx ? 224 : 198);
+            aow_rect_t r={ev_rect.x+8,py_pass,side_w-16,24};
             if (aow_ui_button(u,r,"Passage")) {
                 int old_level=stack->level;
                 strategic_command(s,AOW_CMD_ENTER_CAVE,stack->id,(aow_sim_pos_t){0});
@@ -2466,16 +2548,25 @@ static void do_city(aow_ui_session_t *s, bool draw)
         if (aow_ui_list_item(page.ui,i,buf,c->action==AOW_CITY_PRODUCE && c->production_unit_id==unit->resource.id))
             detail_command(s,AOW_CMD_CITY_SET_PRODUCTION,actor,0,unit->resource.id,0);
     }
-    int bw=(w-2*margin)/6;
+    int bw=(w-2*margin)/9;
     if (strategic_tab(u,(aow_rect_t){margin,action_y,bw-4,action_h},"Upgrade")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,0);
     if (strategic_tab(u,(aow_rect_t){margin+bw,action_y,bw-4,action_h},"Fortify")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,1);
-    if (strategic_tab(u,(aow_rect_t){margin+2*bw,action_y,bw-4,action_h},"Migrate")) detail_command(s,AOW_CMD_CITY_MIGRATE,actor,0,p->race_id,0);
-    if (strategic_tab(u,(aow_rect_t){margin+3*bw,action_y,bw-4,action_h},"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
-    if (strategic_tab_colored(u,(aow_rect_t){margin+4*bw,action_y,bw-4,action_h},"Raze",
+    if (strategic_tab_colored(u,(aow_rect_t){margin+2*bw,action_y,bw-4,action_h},"Trade",
+                              c->action==AOW_CITY_TRADE?(aow_color_t){196,178,112,255}:(aow_color_t){142,130,82,255},
+                              (aow_color_t){196,178,112,255}))
+        detail_command(s,AOW_CMD_CITY_SET_ACTION,actor,0,AOW_CITY_TRADE,0);
+    if (strategic_tab_colored(u,(aow_rect_t){margin+3*bw,action_y,bw-4,action_h},"Research",
+                              c->action==AOW_CITY_RESEARCH?(aow_color_t){196,178,112,255}:(aow_color_t){142,130,82,255},
+                              (aow_color_t){196,178,112,255}))
+        detail_command(s,AOW_CMD_CITY_SET_ACTION,actor,0,AOW_CITY_RESEARCH,0);
+    if (strategic_tab(u,(aow_rect_t){margin+4*bw,action_y,bw-4,action_h},"Migrate")) detail_command(s,AOW_CMD_CITY_MIGRATE,actor,0,p->race_id,0);
+    if (strategic_tab(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
+    if (strategic_tab(u,(aow_rect_t){margin+6*bw,action_y,bw-4,action_h},"Loot")) detail_command(s,AOW_CMD_CITY_SET_ACTION,actor,0,AOW_CITY_LOOT,0);
+    if (strategic_tab_colored(u,(aow_rect_t){margin+7*bw,action_y,bw-4,action_h},"Raze",
                               (aow_color_t){185,118,86,255},(aow_color_t){196,140,105,255}) &&
         detail_command(s,AOW_CMD_CITY_RAZE,actor,0,0,0))
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
-    if (strategic_tab(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel)) {
+    if (strategic_tab(u,(aow_rect_t){margin+8*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel)) {
         u->cancel=false;
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
     }
