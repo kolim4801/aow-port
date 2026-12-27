@@ -1651,7 +1651,7 @@ static bool detail_button(detail_page_t page, int row, int col, int columns, con
 
 static void detail_back(aow_ui_session_t *s, detail_page_t page)
 {
-    if (detail_button(page,11,0,1,"Back") || (page.ui->interactive && page.ui->cancel)) {
+    if (strategic_tab(page.ui,detail_area(page,11,1,0,1),"Back") || (page.ui->interactive && page.ui->cancel)) {
         page.ui->cancel=false;
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
     }
@@ -1791,13 +1791,15 @@ static void do_city(aow_ui_session_t *s, bool draw)
             detail_command(s,AOW_CMD_CITY_SET_PRODUCTION,actor,0,unit->resource.id,0);
     }
     int bw=(w-2*margin)/6;
-    if (aow_ui_button(u,(aow_rect_t){margin,action_y,bw-4,action_h},"Upgrade")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,0);
-    if (aow_ui_button(u,(aow_rect_t){margin+bw,action_y,bw-4,action_h},"Fortify")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,1);
-    if (aow_ui_button(u,(aow_rect_t){margin+2*bw,action_y,bw-4,action_h},"Migrate")) detail_command(s,AOW_CMD_CITY_MIGRATE,actor,0,p->race_id,0);
-    if (aow_ui_button(u,(aow_rect_t){margin+3*bw,action_y,bw-4,action_h},"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
-    if (aow_ui_button(u,(aow_rect_t){margin+4*bw,action_y,bw-4,action_h},"Raze") && detail_command(s,AOW_CMD_CITY_RAZE,actor,0,0,0))
+    if (strategic_tab(u,(aow_rect_t){margin,action_y,bw-4,action_h},"Upgrade")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,0);
+    if (strategic_tab(u,(aow_rect_t){margin+bw,action_y,bw-4,action_h},"Fortify")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,1);
+    if (strategic_tab(u,(aow_rect_t){margin+2*bw,action_y,bw-4,action_h},"Migrate")) detail_command(s,AOW_CMD_CITY_MIGRATE,actor,0,p->race_id,0);
+    if (strategic_tab(u,(aow_rect_t){margin+3*bw,action_y,bw-4,action_h},"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
+    if (strategic_tab_colored(u,(aow_rect_t){margin+4*bw,action_y,bw-4,action_h},"Raze",
+                              (aow_color_t){185,118,86,255},(aow_color_t){196,140,105,255}) &&
+        detail_command(s,AOW_CMD_CITY_RAZE,actor,0,0,0))
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
-    if (aow_ui_button(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel)) {
+    if (strategic_tab(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel)) {
         u->cancel=false;
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
     }
@@ -1836,8 +1838,9 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     aow_ui_detail_state_t *book=&s->spellbook;
     if (book->tab<0 || book->tab>=7) book->tab=0;
     for (int i=0;i<7;i++) {
-        snprintf(buf,sizeof buf,"%s%s",i==book->tab?"* ":"",spheres[i]);
-        if (aow_ui_button(u,(aow_rect_t){i*w/7,30,(i+1)*w/7-i*w/7-2,26},buf)) {
+        aow_color_t color=i==book->tab?(aow_color_t){196,178,112,255}:(aow_color_t){142,130,82,255};
+        if (strategic_tab_colored(u,(aow_rect_t){i*w/7,30,(i+1)*w/7-i*w/7-2,26},
+                                  spheres[i],color,color)) {
             book->tab=i; book->scroll=0;
         }
     }
