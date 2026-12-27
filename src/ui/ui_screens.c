@@ -270,42 +270,122 @@ static void scan_campaigns(Session *s)
     c->scanned = true;
 }
 
-static void briefing(Page p, const char *str, int *scroll)
+static void load_campaign_briefing(Session *s, aow_ui_campaign_state_t *c,
+                                   const aow_campaign_node_t *node)
 {
-    if (!str) return;
-    aow_rect_t r = area(p,8,3,4,7);
-    aow_ui_draw_panel(p.ui, r, (aow_color_t){35,29,25,220});
-    aow_ui_draw_stone_frame(p.ui, &p.s->assets[AOW_UI_ASSET_GENERICF], r, false);
-    r.x += 8; r.y += 8; r.w -= 16; r.h -= 16;
-    int chars = (r.w-10)/aow_ui_scaled(p.ui,8);
-    if (chars < 1) return;
-    int lines = r.h/aow_ui_scaled(p.ui,20);
-    if (p.ui->interactive && p.ui->mouse_valid && p.ui->mouse_x >= r.x &&
-        p.ui->mouse_x < r.x+r.w && p.ui->mouse_y >= r.y && p.ui->mouse_y < r.y+r.h) {
-        if (p.ui->wheel > 0 && *scroll) --*scroll;
-        if (p.ui->wheel < 0) ++*scroll;
-        p.ui->wheel = 0;
+    int node_id = node ? node->node_id : -1;
+    if (c->briefing_campaign == c->selected + 1 && c->briefing_node_id == node_id) return;
+    if (c->has_briefing_map) {
+        aow_map_free(&c->briefing_map);
+        c->briefing_map = (aow_map_t){0};
+        c->has_briefing_map = false;
     }
-    int line = 0;
+    c->briefing_campaign = c->selected + 1;
+    c->briefing_node_id = node_id;
+    if (!node || !node->scenario_filename || !node->scenario_filename[0] || !s->vfs) return;
+    static const char *const dirs[] = {"", "Scenario/Campaign/", "Campaign/", "Scenario/"};
+    for (int i = 0; i < 4; ++i) {
+        char path[1024];
+        uint8_t *data = NULL;
+        size_t size = 0;
+        if (snprintf(path, sizeof path, "%s%s", dirs[i], node->scenario_filename) >= (int)sizeof path)
+            continue;
+        if (!read_asset(s, path, &data, &size)) continue;
+        c->has_briefing_map = aow_map_load_hsm_memory(data, size, &c->briefing_map);
+        aow_free(data);
+        if (c->has_briefing_map) break;
+    }
+}
+
+static void briefing_lines(aow_ui_ctx_t *ui, aow_rect_t r, const char *str, int *line,
+                           int scroll, int max_lines, int step, aow_color_t color)
+{
+    if (!str || !*str) return;
+    int chars = (r.w - 10) / aow_ui_scaled(ui, 8);
+    if (chars < 1) return;
     while (*str) {
-        size_t n = strcspn(str,"\r\n");
+        size_t n = strcspn(str, "\r\n");
         if (n > (size_t)chars) {
             n = (size_t)chars;
             while (n && str[n] != ' ') --n;
             if (!n) n = (size_t)chars;
         }
-        if (line >= *scroll && line < *scroll + lines) {
+        if (*line >= scroll && *line < scroll + max_lines) {
             char buf[512];
-            snprintf(buf,sizeof buf,"%.*s",(int)n,str);
-            aow_ui_draw_label(p.ui,(aow_rect_t){r.x,r.y+(line-*scroll)*aow_ui_scaled(p.ui,20),
-                              r.w,aow_ui_scaled(p.ui,20)},buf,(aow_color_t){240,227,198,255});
+            snprintf(buf, sizeof buf, "%.*s", (int)n, str);
+            aow_ui_draw_label(ui, (aow_rect_t){r.x, r.y + (*line - scroll) * step, r.w, step},
+                              buf, color);
         }
         str += n;
-        str += strspn(str," \r\n");
-        ++line;
+        str += strspn(str, " \r\n");
+        ++(*line);
     }
-    if (p.ui->interactive && *scroll > (line > lines ? line-lines : 0))
-        *scroll = line > lines ? line-lines : 0;
+}
+
+static void briefing(Page p, const aow_campaign_t *cam, const aow_campaign_node_t *node,
+                     const aow_map_t *scen, bool has_scen, int faction_index, int *scroll)
+{
+    aow_rect_t r = area(p, 8, 3, 4, 7);
+    aow_ui_draw_panel(p.ui, r, (aow_color_t){35, 29, 25, 220});
+    aow_ui_draw_stone_frame(p.ui, &p.s->assets[AOW_UI_ASSET_GENERICF], r, false);
+    r.x += 8; r.y += 8; r.w -= 16; r.h -= 16;
+    int step = aow_ui_scaled(p.ui, 18);
+    if (step < 12) step = 12;
+    int max_lines = r.h / step;
+    if (max_lines < 1) return;
+    if (p.ui->interactive && p.ui->mouse_valid && p.ui->mouse_x >= r.x &&
+        p.ui->mouse_x < r.x + r.w && p.ui->mouse_y >= r.y && p.ui->mouse_y < r.y + r.h) {
+        if (p.ui->wheel > 0 && *scroll) --*scroll;
+        if (p.ui->wheel < 0) ++*scroll;
+        p.ui->wheel = 0;
+    }
+    int line = 0;
+    char tmp[256];
+    aow_color_t head_ink = {248, 224, 152, 255};
+    aow_color_t body_ink = {240, 227, 198, 255};
+    static const char *const diff_names[] = {"Easy", "Normal", "Hard"};
+    const char *diff = (unsigned)cam->difficulty < 3u ? diff_names[cam->difficulty] : "Normal";
+    const char *faction = faction_index ? "Cult of Storms" : "Keepers";
+    if (node) {
+        const char *tag = node->is_victory_ending ? " [Victory]" :
+                          node->is_defeat_ending ? " [Defeat]" : "";
+        const char *ntitle = node->title && node->title[0] ? node->title :
+                             node->scenario_filename && node->scenario_filename[0] ? node->scenario_filename : "Ending";
+        if (node->act_stage)
+            snprintf(tmp, sizeof tmp, "Act %u: %s%s", (unsigned)node->act_stage, ntitle, tag);
+        else
+            snprintf(tmp, sizeof tmp, "%s%s", ntitle, tag);
+        briefing_lines(p.ui, r, tmp, &line, *scroll, max_lines, step, head_ink);
+    }
+    snprintf(tmp, sizeof tmp, "%s - %s", faction, diff);
+    briefing_lines(p.ui, r, tmp, &line, *scroll, max_lines, step, body_ink);
+    if (node && node->rival_status && node->rival_status[0]) {
+        snprintf(tmp, sizeof tmp, "Rival: %s", node->rival_status);
+        briefing_lines(p.ui, r, tmp, &line, *scroll, max_lines, step, body_ink);
+    }
+    if (has_scen && scen) {
+        if (scen->title && scen->title[0]) {
+            snprintf(tmp, sizeof tmp, "Map: %s", scen->title);
+            briefing_lines(p.ui, r, tmp, &line, *scroll, max_lines, step, head_ink);
+        }
+        snprintf(tmp, sizeof tmp, "%ux%u, %uL, %zu players",
+                 (unsigned)scen->map_width, (unsigned)scen->map_height,
+                 (unsigned)scen->level_count, scen->player_count);
+        briefing_lines(p.ui, r, tmp, &line, *scroll, max_lines, step, body_ink);
+        int32_t pts = scen->transfer_points > 0 ? scen->transfer_points : cam->transfer_points;
+        if (pts > 0 || scen->max_hero_level > 0) {
+            snprintf(tmp, sizeof tmp, "Carryover: %d pts, Hero Lv%d",
+                     pts > 0 ? pts : 0, scen->max_hero_level > 0 ? scen->max_hero_level : 0);
+            briefing_lines(p.ui, r, tmp, &line, *scroll, max_lines, step, body_ink);
+        }
+        briefing_lines(p.ui, r,
+                       scen->description && scen->description[0] ? scen->description : cam->description,
+                       &line, *scroll, max_lines, step, body_ink);
+    } else {
+        briefing_lines(p.ui, r, cam->description, &line, *scroll, max_lines, step, body_ink);
+    }
+    if (p.ui->interactive && *scroll > (line > max_lines ? line - max_lines : 0))
+        *scroll = line > max_lines ? line - max_lines : 0;
 }
 
 static void campaign_map(Page p, aow_rect_t map, aow_campaign_t *cam)
@@ -399,15 +479,19 @@ static void do_campaign(Session *s, bool draw)
     if (e->loaded) {
         campaign_map(p,map,cam);
         label(p,8,2,4,cam->title ? cam->title : e->path);
-        briefing(p,cam->description,&c->briefing_scroll);
+        const aow_campaign_node_t *selected_node = aow_campaign_find_node(cam,cam->current_node_id);
+        if (!draw) load_campaign_briefing(s,c,selected_node);
+        briefing(p,cam,selected_node,&c->briefing_map,c->has_briefing_map,c->selected,&c->briefing_scroll);
         aow_ui_list_begin(p.ui,area(p,0,2,4,8),(int)cam->node_count,&c->node_scroll);
         for (size_t i = 0; i < cam->node_count; ++i) {
             aow_campaign_node_t *node = &cam->nodes[i];
             const char *name = node->title ? node->title : node->scenario_filename;
-            if (aow_ui_list_item(p.ui,(int)i,name ? name : "Ending",cam->current_node_id == node->node_id))
+            if (aow_ui_list_item(p.ui,(int)i,name ? name : "Ending",cam->current_node_id == node->node_id)) {
+                if (cam->current_node_id != node->node_id) c->briefing_scroll = 0;
                 cam->current_node_id = node->node_id;
+            }
         }
-        const aow_campaign_node_t *selected_node = aow_campaign_find_node(cam,cam->current_node_id);
+        selected_node = aow_campaign_find_node(cam,cam->current_node_id);
         const char *file = selected_node ? selected_node->scenario_filename : NULL;
         if (button(p,0,10,6,"Launch Scenario")) {
             bool ok = false;
@@ -433,6 +517,18 @@ static void do_campaign(Session *s, bool draw)
                     char path[1024];
                     if (snprintf(path,sizeof path,"%s%s",dirs[i],file) < (int)sizeof path &&
                         aow_vfs_exists(s->vfs,path)) ok = aow_ui_session_start_scenario_vfs(s,path);
+                }
+                if (ok && s->has_sim) {
+                    if (s->campaign.active && s->campaign.filename && e->path &&
+                        SDL_strcasecmp(s->campaign.filename,e->path) == 0) {
+                        (void)aow_ui_session_sync_campaign_to_sim(s);
+                        if (s->sim.campaign.active)
+                            s->sim.campaign.campaign.current_node_id = cam->current_node_id;
+                    } else if (aow_campaign_session_init(&s->campaign, cam)) {
+                        s->campaign.filename = e->path ? aow_strdup(e->path) : NULL;
+                        s->campaign.campaign.current_node_id = cam->current_node_id;
+                        (void)aow_ui_session_sync_campaign_to_sim(s);
+                    }
                 }
             }
             if (!ok) notice(s,"Scenario unavailable");
@@ -962,6 +1058,10 @@ void aow_ui_screens_free(aow_ui_session_t *session)
 {
     if (!session) return;
     for (size_t i = 0; i < 2; ++i) aow_campaign_free(&session->campaign_ui.entries[i].data);
+    if (session->campaign_ui.has_briefing_map) {
+        aow_map_free(&session->campaign_ui.briefing_map);
+        session->campaign_ui.has_briefing_map = false;
+    }
     aow_vfs_list_free(&session->scenario.files);
     if (session->scenario.has_preview) aow_map_free(&session->scenario.preview);
     aow_dir_list_free(&session->mods.entries);

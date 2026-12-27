@@ -934,14 +934,17 @@ static void do_victory(aow_ui_session_t *s, bool draw)
     if (!s || !s->has_sim) return;
     aow_rect_t page=begin_page(s,draw);
     aow_ui_ctx_t *u=&s->ui;
-    bool victory=s->sim.winner_player>=0;
+    const aow_sim_player_t *winner=find_player(&s->sim,s->sim.winner_player);
+    bool has_human=false;
+    for (size_t i=0;i<s->sim.player_count;i++)
+        if (!s->sim.players[i].is_ai && !s->sim.players[i].is_independent) { has_human=true; break; }
+    bool victory=has_human ? (winner && !winner->is_ai) : (s->sim.winner_player>=0);
     if (draw && (victory || !aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_ENDSCENE],30,page)) &&
         !aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_VICTORY],0,page))
         aow_ui_draw_backdrop(u,&s->assets[AOW_UI_ASSET_VICTORY],page);
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],page,false);
     bool campaign=s->sim.campaign.active || s->campaign.active;
     aow_campaign_session_t *transfer=s->sim.campaign.active?&s->sim.campaign:&s->campaign;
-    const aow_sim_player_t *winner=find_player(&s->sim,s->sim.winner_player);
     const char *title_text=victory?"Victory":"Defeat";
     const aow_ilb_t *gold=s->assets[AOW_UI_ASSET_FONT_GOLD].loaded ?
         &s->assets[AOW_UI_ASSET_FONT_GOLD].library : NULL;
@@ -958,11 +961,28 @@ static void do_victory(aow_ui_session_t *s, bool draw)
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],26+race%13,
                                     (aow_rect_t){page.w*13/16,60,page.w/8,page.w/8});
     }
+    static const char *const align_names[]={"Pure Good","Good","Pure Neutral","Neutral","Evil","Pure Evil","None"};
+    const char *race_name="Unknown";
+    if (winner && s->sim.rules) {
+        const aow_race_def_t *rdef=aow_ruleset_find_race(s->sim.rules,winner->race_id);
+        if (rdef && rdef->name && rdef->name[0]) race_name=rdef->name;
+    }
+    const char *align_name=winner && (unsigned)winner->alignment<7u?align_names[winner->alignment]:"Unknown";
+    size_t cities=0, armies=0;
+    if (winner) {
+        for (size_t i=0;i<s->sim.city_count;i++)
+            if (s->sim.cities[i].owner==winner->id && s->sim.cities[i].kind==AOW_STRUCTURE_CITY &&
+                !s->sim.cities[i].razed) cities++;
+        for (size_t i=0;i<s->sim.unit_count;i++)
+            if (s->sim.units[i].owner==winner->id && s->sim.units[i].hp>0) armies++;
+    }
     char line[192];
-    snprintf(line,sizeof line,"Winner: %s",winner && winner->name?winner->name:"Unknown");
-    aow_ui_draw_label(u,(aow_rect_t){page.w/4,60,page.w/2,28},line,text_color);
-    snprintf(line,sizeof line,"Turns elapsed: %" PRIu32,s->sim.turn);
-    aow_ui_draw_label(u,(aow_rect_t){page.w/4,88,page.w/2,28},line,text_color);
+    snprintf(line,sizeof line,"Leader: %s (%s, %s)",
+             winner && winner->name?winner->name:"Unknown",race_name,align_name);
+    aow_ui_draw_label(u,(aow_rect_t){page.w/4,56,page.w/2,24},line,text_color);
+    snprintf(line,sizeof line,"Turns: %" PRIu32 "  Cities: %zu  Units: %zu",
+             s->sim.turn,cities,armies);
+    aow_ui_draw_label(u,(aow_rect_t){page.w/4,80,page.w/2,24},line,text_color);
 
     int button_y=page.h-48;
     int button_w=(page.w-24)/3;
@@ -970,9 +990,20 @@ static void do_victory(aow_ui_session_t *s, bool draw)
     bool title=aow_ui_button(u,(aow_rect_t){16+button_w,button_y,button_w,40},"Return to Title");
     bool cont=false;
     if (campaign) {
+        const aow_campaign_node_t *cur=aow_campaign_find_node(&transfer->campaign,
+                                                              transfer->campaign.current_node_id);
+        const char *epilogue=transfer->campaign.is_finished ?
+            "Campaign complete. Return to review your chronicle." :
+            victory ? "Victory achieved! Next campaign chapter awaits." :
+            "Defeat suffered. Return to the campaign map to continue.";
+        if (cur && cur->title && cur->title[0])
+            snprintf(line,sizeof line,"%s - %s",cur->title,epilogue);
+        else
+            snprintf(line,sizeof line,"%s",epilogue);
+        aow_ui_draw_label(u,(aow_rect_t){page.w/4,104,page.w/2,24},line,text_color);
         snprintf(line,sizeof line,"Campaign Transfer Points: %d / %d",
                  transfer->transfer_points_spent,transfer->transfer_points);
-        aow_ui_draw_label(u,(aow_rect_t){page.w/4,120,page.w/2,28},line,text_color);
+        aow_ui_draw_label(u,(aow_rect_t){page.w/4,128,page.w/2,24},line,text_color);
         size_t rows=s->sim.hero_count;
         size_t items=0;
         for (size_t i=0;i<rows;i++) {
@@ -982,7 +1013,7 @@ static void do_victory(aow_ui_session_t *s, bool draw)
         }
         size_t total=rows+items;
         int scroll=s->victory.scroll;
-        aow_rect_t list={page.w/4,152,page.w/2,button_y-160};
+        aow_rect_t list={page.w/4,156,page.w/2,button_y-164};
         aow_ui_list_begin(u,list,total>INT32_MAX?INT32_MAX:(int)total,&scroll);
         s->victory.scroll=scroll;
         int index=0;
@@ -1028,7 +1059,15 @@ static void do_victory(aow_ui_session_t *s, bool draw)
     if (draw) return;
     if (ngplus) aow_ui_session_set_screen(s,AOW_SCREEN_NGPLUS_SETUP);
     else if (title) aow_ui_session_set_screen(s,AOW_SCREEN_TITLE);
-    else if (cont) aow_ui_session_set_screen(s,AOW_SCREEN_CAMPAIGN);
+    else if (cont) {
+        if (s->sim.campaign.active && !s->victory.finalized) {
+            if (aow_campaign_session_finish_scenario(&s->sim,victory,-1)) {
+                s->victory.finalized=true;
+                (void)aow_ui_session_sync_campaign_from_sim(s);
+            }
+        }
+        aow_ui_session_set_screen(s,AOW_SCREEN_CAMPAIGN);
+    }
 }
 
 void aow_ui_victory_update(aow_ui_session_t *s) { do_victory(s,false); }

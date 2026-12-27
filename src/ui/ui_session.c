@@ -297,6 +297,8 @@ void aow_ui_session_set_screen(aow_ui_session_t *s, aow_ui_screen_t screen)
 {
     if (!s) return;
     if (s->frame_count > 0 && s->screen != screen) s->screen_fade = 0.65f;
+    if (s->screen != AOW_SCREEN_VICTORY && screen == AOW_SCREEN_VICTORY)
+        s->victory.finalized = false;
     s->prev_screen = s->screen;
     s->screen = screen;
     aow_input_set_mode(&s->input, screen_input_mode(screen));
@@ -710,6 +712,75 @@ bool aow_ui_session_start_scenario_file(aow_ui_session_t *s, const char *path)
     return ok;
 }
 
+static bool copy_campaign_session(aow_campaign_session_t *dst, const aow_campaign_session_t *src)
+{
+    if (!dst || !src || !src->active) return false;
+    if (!aow_campaign_session_init(dst, &src->campaign)) return false;
+    if (src->filename) {
+        dst->filename = aow_strdup(src->filename);
+        if (!dst->filename) return false;
+    }
+    dst->transfer_points = src->transfer_points;
+    dst->transfer_points_spent = src->transfer_points_spent;
+    if (src->selected_hero_count && src->selected_heroes) {
+        dst->selected_heroes = aow_malloc(src->selected_hero_count * sizeof(*dst->selected_heroes));
+        if (!dst->selected_heroes) return false;
+        memcpy(dst->selected_heroes, src->selected_heroes,
+               src->selected_hero_count * sizeof(*dst->selected_heroes));
+        dst->selected_hero_count = src->selected_hero_count;
+    }
+    if (src->selected_item_count && src->selected_items) {
+        dst->selected_items = aow_malloc(src->selected_item_count * sizeof(*dst->selected_items));
+        if (!dst->selected_items) return false;
+        memcpy(dst->selected_items, src->selected_items,
+               src->selected_item_count * sizeof(*dst->selected_items));
+        dst->selected_item_count = src->selected_item_count;
+    }
+    return true;
+}
+
+bool aow_ui_session_sync_campaign_to_sim(aow_ui_session_t *s)
+{
+    if (!s || !s->has_sim || !s->campaign.active) return false;
+    return copy_campaign_session(&s->sim.campaign, &s->campaign);
+}
+
+bool aow_ui_session_sync_campaign_from_sim(aow_ui_session_t *s)
+{
+    if (!s || !s->has_sim || !s->sim.campaign.active) return false;
+    if (!copy_campaign_session(&s->campaign, &s->sim.campaign)) return false;
+    const aow_campaign_t *sc = &s->sim.campaign.campaign;
+    for (int i = 0; i < 2; ++i) {
+        aow_ui_campaign_entry_t *e = &s->campaign_ui.entries[i];
+        if (!e->loaded || !e->path || !s->sim.campaign.filename) continue;
+        if (strcasecmp(e->path, s->sim.campaign.filename) != 0) continue;
+        int32_t *visited = NULL;
+        uint8_t *outcomes = NULL;
+        if (sc->visited_count && sc->visited_node_ids) {
+            visited = aow_malloc(sc->visited_count * sizeof(*visited));
+            if (visited) memcpy(visited, sc->visited_node_ids, sc->visited_count * sizeof(*visited));
+        }
+        if (sc->outcome_count && sc->scenario_outcomes) {
+            outcomes = aow_malloc(sc->outcome_count);
+            if (outcomes) memcpy(outcomes, sc->scenario_outcomes, sc->outcome_count);
+        }
+        if ((!sc->visited_count || visited) && (!sc->outcome_count || outcomes)) {
+            aow_free(e->data.visited_node_ids);
+            aow_free(e->data.scenario_outcomes);
+            e->data.visited_node_ids = visited;
+            e->data.visited_count = sc->visited_count;
+            e->data.scenario_outcomes = outcomes;
+            e->data.outcome_count = sc->outcome_count;
+            e->data.current_node_id = sc->current_node_id;
+            e->data.is_finished = sc->is_finished;
+        } else {
+            aow_free(visited);
+            aow_free(outcomes);
+        }
+    }
+    return true;
+}
+
 bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
 {
     uint8_t *data = NULL;
@@ -798,6 +869,7 @@ bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
             aow_free(visited);
         }
     }
+    if (ok && s->has_sim) (void)aow_ui_session_sync_campaign_to_sim(s);
     aow_campaign_free(&campaign);
     return ok;
 }

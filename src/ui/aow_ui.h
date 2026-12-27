@@ -144,6 +144,9 @@ typedef struct {
     aow_ui_campaign_entry_t entries[2];
     int selected, node_scroll, briefing_scroll;
     bool scanned;
+    aow_map_t briefing_map;
+    int briefing_node_id, briefing_campaign;
+    bool has_briefing_map;
 } aow_ui_campaign_state_t;
 
 typedef struct {
@@ -354,7 +357,7 @@ struct aow_ui_session {
     aow_ui_detail_state_t city, spellbook, diplomacy, hero;
     aow_ui_tactical_state_t tactical;
     aow_ui_editor_state_t editor_ui;
-    struct { int32_t winner; uint32_t turns; int scroll; } victory;
+    struct { int32_t winner; uint32_t turns; int scroll; bool finalized; } victory;
 };
 
 void aow_ui_config_defaults(aow_ui_config_t *config);
@@ -369,6 +372,8 @@ bool aow_ui_session_start_rmg(aow_ui_session_t *session);
 bool aow_ui_session_start_scenario_vfs(aow_ui_session_t *session, const char *path);
 bool aow_ui_session_start_scenario_file(aow_ui_session_t *session, const char *path);
 bool aow_ui_session_start_campaign(aow_ui_session_t *session, const char *path);
+bool aow_ui_session_sync_campaign_to_sim(aow_ui_session_t *session);
+bool aow_ui_session_sync_campaign_from_sim(aow_ui_session_t *session);
 bool aow_ui_session_start_lan(aow_ui_session_t *session, uint16_t port, const char *endpoint);
 bool aow_ui_session_quicksave(aow_ui_session_t *session);
 bool aow_ui_session_quickload(aow_ui_session_t *session);
