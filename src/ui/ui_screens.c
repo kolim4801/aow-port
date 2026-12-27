@@ -140,7 +140,7 @@ static void do_title(Session *s, bool draw)
             if (s->status_until_ms > aow_time_ms())
                 aow_ui_draw_text(u, 8, h-22, s->status, (aow_color_t){255,220,140,255});
         }
-        static const char *const orb_names[] = {"Scenarios","Campaign","Random Map","Load Game","Quit"};
+        static const char *const orb_names[] = {"Scenario","Campaign","Random Map","Load Game","Quit"};
         static const aow_ui_screen_t orb_screens[] = {AOW_SCREEN_SCENARIO,AOW_SCREEN_CAMPAIGN,
             AOW_SCREEN_RMG_SETUP,AOW_SCREEN_TITLE,AOW_SCREEN_TITLE};
         int orb_h = h * 125 / 480, orb_w = orb_h * 82 / 125;
@@ -165,7 +165,15 @@ static void do_title(Session *s, bool draw)
                         u->font = &s->assets[AOW_UI_ASSET_FONT_GOLD].library;
                     else if (s->assets[AOW_UI_ASSET_FONT_BOLD].loaded)
                         u->font = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
-                    aow_ui_draw_label(u, (aow_rect_t){orb.x,orb.y-24,orb.w,22},
+                    int label_w = orb.w + 80, label_h = h < 22 ? h : 22;
+                    if (label_w > w - 8) label_w = w > 8 ? w - 8 : 0;
+                    int label_x = orb.x + (orb.w - label_w) / 2;
+                    if (label_x < 4) label_x = 4;
+                    if (label_x + label_w > w - 4) label_x = w - 4 - label_w;
+                    int label_y = orb.y + orb.h - h * 6 / 480;
+                    if (label_y > h - label_h) label_y = h - label_h;
+                    if (label_y < 0) label_y = 0;
+                    aow_ui_draw_label(u, (aow_rect_t){label_x,label_y,label_w,label_h},
                         aow_ui_tr(s,orb_names[i]), (aow_color_t){255,255,255,255});
                     u->font = saved;
                 }
@@ -372,7 +380,7 @@ static void scan_maps(Session *s)
             b->files.items = items;
             for (size_t i = 0; i < list.count; ++i) {
                 const char *ext = strrchr(list.items[i].path,'.');
-                if (!ext || (SDL_strcasecmp(ext,".hsm") && SDL_strcasecmp(ext,".csm"))) continue;
+                if (!ext || SDL_strcasecmp(ext,".hsm")) continue;
                 items[b->files.count++] = list.items[i];
                 list.items[i].path = NULL;
             }
@@ -400,7 +408,7 @@ static void do_scenario(Session *s, bool draw)
         char info[128];
         aow_rect_t line = {card.x+8,card.y+p.step,card.w-16,p.step-3};
         aow_color_t color = {246,235,201,255};
-        aow_ui_draw_label(p.ui,line,m->title ? m->title : "",color);
+        if (m->title && m->title[0]) aow_ui_draw_label(p.ui,line,m->title,color);
         snprintf(info,sizeof info,"%d x %d, %d layers, %zu players",
                  m->map_width,m->map_height,m->level_count,m->player_count);
         line.y += p.step; aow_ui_draw_label(p.ui,line,info,color);
