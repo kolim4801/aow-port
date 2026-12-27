@@ -648,12 +648,21 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         }
         aow_sprite_t *shield_sp = hex->has_shields ? slot(hex->renderer, &hex->shields, "hex-shields", (uint32_t)(u->race_id % 13)) : NULL;
         if (shield_sp) {
-            sprite_center(hex->renderer, shield_sp, x - w * 0.34, y - h * 0.58, 16 * camera->zoom, 19 * camera->zoom, (aow_color_t){255,255,255,255});
+            double shield_x = x - w * 0.36, shield_y = y - h * 0.62;
+            sprite_center(hex->renderer, shield_sp, shield_x, shield_y, 16.0 * camera->zoom, 19.0 * camera->zoom, (aow_color_t){255,255,255,255});
             if (u->stack_count > 1 || u->is_leader) {
                 snprintf(count, sizeof(count), "%u", (unsigned int)u->stack_count);
-                int32_t tx = clamp_i32(x - w * 0.34 - strlen(count) * 3 * camera->zoom);
-                int32_t ty = clamp_i32(y - h * 0.58 - 4 * camera->zoom);
-                aow_soft_draw_text_builtin(s, count, tx + 1, ty + 1, 100, (aow_color_t){0,0,0,255});
+                /* Built-in digits occupy five pixels in an eight-pixel cell. */
+                double count_width = (double)strlen(count) * 8.0 - 3.0;
+                int32_t tx = clamp_i32(round(shield_x - count_width / 2.0 - 1.0));
+                int32_t ty = clamp_i32(round(shield_y - 3.5));
+                aow_color_t outline = {0, 0, 0, 255};
+                if (camera->zoom >= 1.0)
+                    aow_soft_draw_text_builtin(s, count, tx + 1, ty + 1, 100, (aow_color_t){0, 0, 0, 128});
+                aow_soft_draw_text_builtin(s, count, tx - 1, ty, 100, outline);
+                aow_soft_draw_text_builtin(s, count, tx + 1, ty, 100, outline);
+                aow_soft_draw_text_builtin(s, count, tx, ty - 1, 100, outline);
+                aow_soft_draw_text_builtin(s, count, tx, ty + 1, 100, outline);
                 aow_soft_draw_text_builtin(s, count, tx, ty, 100, (aow_color_t){255,255,255,255});
             }
         }
