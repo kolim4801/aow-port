@@ -189,6 +189,16 @@ typedef struct {
     aow_hex_path_step_t *render_path;
     size_t render_path_cap;
     size_t cell_cap;
+    aow_hex_feature_t *static_features[AOW_LAYER_COUNT];
+    uint32_t *static_flags[AOW_LAYER_COUNT];
+    uint32_t *stamped_cells;
+    uint8_t *stamped_layers;
+    size_t stamped_count, stamped_cap;
+    uint64_t baked_map_hash;
+    uint64_t baked_city_hash;
+    uint32_t baked_w, baked_h, baked_layers;
+    const aow_ruleset_t *baked_rules;
+    bool terrain_baked;
     uint32_t stack_id;
     aow_sim_pos_t hover, selection;
     aow_rect_t minimap_rect;

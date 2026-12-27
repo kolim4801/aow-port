@@ -442,6 +442,7 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
     if (s->has_sim) { aow_sim_free(&s->sim); s->has_sim = false; }
     if (!aow_sim_init_from_map(&s->sim, map, &s->rules, s->rmg_config.seed,
                                s->options.gameplay.vanilla_rules)) return false;
+    s->strategic.terrain_baked = false;
     s->sim.turn = 1;
     s->has_sim = true;
     udir = aow_user_data_dir(s->config.user_dir);
@@ -650,6 +651,7 @@ bool aow_ui_session_quickload(aow_ui_session_t *s)
         ok = aow_sim_import_save(&s->sim, &save, &s->rules, s->options.gameplay.vanilla_rules);
         s->has_sim = ok;
         if (ok) {
+            s->strategic.terrain_baked = false;
             (void)aow_ui_strategic_sync_map(s);
             aow_ui_session_set_screen(s, AOW_SCREEN_STRATEGIC);
         }
