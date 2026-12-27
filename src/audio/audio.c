@@ -17,12 +17,18 @@ typedef struct {
     float gain, target, step; const aow_music_track_info_t *track;
     bool loop;
 } deck_t;
+typedef struct pcm_chunk {
+    struct pcm_chunk *next; size_t frames; uint32_t rate; uint8_t channels;
+    bool silent; size_t last_audible_frame;
+    int16_t samples[];
+} pcm_chunk_t;
 struct aow_audio {
     uint32_t sample_rate; const aow_vfs_t *vfs; SDL_AudioDeviceID device;
     bool owns_sdl, muted; float master, music, sfx_volume;
     aow_music_source_t source; voice_t voices[AOW_AUDIO_SFX_CHANNELS];
     uint64_t age; deck_t active, outgoing;
     char *current_path; bool current_loop;
+    pcm_chunk_t *pcm_head, *pcm_tail; double pcm_pos;
 };
 
 static float clampf_safe(float x, float lo, float hi)
@@ -158,6 +164,46 @@ static void mix_internal(aow_audio_t *a, int16_t *out, size_t frames)
             }
             if (!v->loop && v->pos >= s->frames) v->sfx = NULL;
         }
+        for (i = 0; i < n && a->pcm_head; ++i) {
+            double rem = 1.0;
+            double sum_l = 0.0, sum_r = 0.0;
+            while (rem > 1e-12 && a->pcm_head) {
+                pcm_chunk_t *p = a->pcm_head;
+                double step = (double)p->rate / (double)a->sample_rate;
+                double span = rem * step;
+                double avail = (double)p->frames - a->pcm_pos;
+                double take = span < avail ? span : avail;
+                if (take > 0.0) {
+                    if (!p->silent) {
+                        double cur = a->pcm_pos;
+                        double end = cur + take;
+                        size_t idx = (size_t)cur;
+                        while (idx < p->frames && cur < end) {
+                            double next_edge = (double)(idx + 1);
+                            if (next_edge > end) next_edge = end;
+                            double seg = next_edge - cur;
+                            if (seg > 0.0) {
+                                double w = seg / step;
+                                sum_l += (double)p->samples[idx * p->channels] * w;
+                                sum_r += (double)p->samples[idx * p->channels + (p->channels == 2)] * w;
+                            }
+                            cur = next_edge;
+                            ++idx;
+                        }
+                    }
+                    a->pcm_pos += take;
+                    rem -= take / step;
+                }
+                if (a->pcm_pos >= (double)p->frames - 1e-12) {
+                    a->pcm_pos = 0.0;
+                    a->pcm_head = p->next;
+                    if (!a->pcm_head) a->pcm_tail = NULL;
+                    free(p);
+                }
+            }
+            accum[2 * i] += (float)(sum_l * (a->sfx_volume / 32768.0));
+            accum[2 * i + 1] += (float)(sum_r * (a->sfx_volume / 32768.0));
+        }
         for (i = 0; i < n*2; ++i) { float x = a->muted ? 0.0f : accum[i]*a->master; x = clampf_safe(x,-1.0f,1.0f); out[base*2+i] = (int16_t)(x < 0 ? x*32768.0f : x*32767.0f); }
         base += n;
     }
@@ -185,8 +231,120 @@ aow_audio_t *aow_audio_create(const aow_audio_config_t *config)
     return a;
 }
 void aow_audio_destroy(aow_audio_t *a)
-{ if (!a) return; if (a->device) SDL_CloseAudioDevice(a->device); deck_clear(&a->active); deck_clear(&a->outgoing); free(a->current_path); if (a->owns_sdl) SDL_QuitSubSystem(SDL_INIT_AUDIO); free(a); }
+{ if (!a) return; if (a->device) { SDL_CloseAudioDevice(a->device); a->device = 0; } aow_audio_clear_pcm(a); deck_clear(&a->active); deck_clear(&a->outgoing); free(a->current_path); if (a->owns_sdl) SDL_QuitSubSystem(SDL_INIT_AUDIO); free(a); }
+bool aow_audio_queue_pcm(aow_audio_t *a, const int16_t *samples, size_t frames,
+                         uint32_t rate, uint8_t channels)
+{
+    size_t count, bytes; pcm_chunk_t *p;
+    if (!a || !samples || !frames || !rate || rate > 192000u || (channels != 1 && channels != 2) ||
+        aow_mul_size_overflow(frames, channels, &count) ||
+        aow_mul_size_overflow(count, sizeof(*samples), &bytes) || bytes > SIZE_MAX - sizeof(*p)) return false;
+    size_t last_audible = 0;
+    for (size_t i = count; i > 0; --i) {
+        if (samples[i - 1] != 0) {
+            last_audible = (i - 1) / (size_t)channels + 1;
+            break;
+        }
+    }
+    bool silent = last_audible == 0;
+    p = malloc(sizeof(*p) + (silent ? 0 : bytes)); if (!p) return false;
+    p->next = NULL; p->frames = frames; p->rate = rate;
+    p->channels = silent ? 1 : channels; p->silent = silent; p->last_audible_frame = last_audible;
+    if (!silent) memcpy(p->samples, samples, bytes);
+    lock_audio(a);
+    if (a->pcm_tail) a->pcm_tail->next = p; else a->pcm_head = p;
+    a->pcm_tail = p; unlock_audio(a); return true;
+}
+bool aow_audio_queue_silence(aow_audio_t *a, size_t frames, uint32_t rate)
+{
+    pcm_chunk_t *p;
+    if (!a || !frames || !rate || rate > 192000u || (uint64_t)frames > (uint64_t)rate * 600u) return false;
+    p = malloc(sizeof(*p));
+    if (!p) return false;
+    p->next = NULL; p->frames = frames; p->rate = rate; p->channels = 1; p->silent = true; p->last_audible_frame = 0;
+    lock_audio(a);
+    if (a->pcm_tail) a->pcm_tail->next = p; else a->pcm_head = p;
+    a->pcm_tail = p; unlock_audio(a);
+    return true;
+}
+void aow_audio_clear_pcm(aow_audio_t *a)
+{
+    pcm_chunk_t *p;
+    if (!a) return;
+    lock_audio(a);
+    while ((p = a->pcm_head) != NULL) { a->pcm_head = p->next; free(p); }
+    a->pcm_tail = NULL; a->pcm_pos = 0; unlock_audio(a);
+}
+void aow_audio_trim_pcm_to(aow_audio_t *a, double max_seconds)
+{
+    double total = 0.0, drop;
+    pcm_chunk_t *p;
+    if (!a || !isfinite(max_seconds)) return;
+    if (max_seconds <= 0.0) { aow_audio_clear_pcm(a); return; }
+    lock_audio(a);
+    for (p = a->pcm_head; p; p = p->next) {
+        double rem_frames = p == a->pcm_head ? (double)p->frames - a->pcm_pos : (double)p->frames;
+        if (rem_frames > 0.0 && p->rate > 0) total += rem_frames / (double)p->rate;
+    }
+    if (total > max_seconds) {
+        drop = total - max_seconds;
+        while (a->pcm_head && drop > 1e-12) {
+            double rem_frames;
+            double chunk_sec;
+            p = a->pcm_head;
+            rem_frames = (double)p->frames - a->pcm_pos;
+            if (rem_frames <= 0.0 || p->rate == 0) {
+                a->pcm_head = p->next;
+                if (!a->pcm_head) a->pcm_tail = NULL;
+                a->pcm_pos = 0.0;
+                free(p);
+                continue;
+            }
+            chunk_sec = rem_frames / (double)p->rate;
+            if (drop >= chunk_sec - 1e-12) {
+                drop -= chunk_sec;
+                a->pcm_head = p->next;
+                if (!a->pcm_head) a->pcm_tail = NULL;
+                a->pcm_pos = 0.0;
+                free(p);
+            } else {
+                a->pcm_pos += drop * (double)p->rate;
+                if (a->pcm_pos >= (double)p->frames) {
+                    a->pcm_head = p->next;
+                    if (!a->pcm_head) a->pcm_tail = NULL;
+                    a->pcm_pos = 0.0;
+                    free(p);
+                }
+                break;
+            }
+        }
+    }
+    unlock_audio(a);
+}
+bool aow_audio_pcm_pending(const aow_audio_t *a)
+{
+    bool pending;
+    if (!a) return false;
+    lock_audio(a);
+    pending = a->pcm_head != NULL;
+    unlock_audio(a);
+    return pending;
+}
+bool aow_audio_pcm_has_audible(const aow_audio_t *a)
+{
+    bool found = false;
+    if (!a) return false;
+    lock_audio(a);
+    for (const pcm_chunk_t *p = a->pcm_head; p; p = p->next) {
+        if (p->silent) continue;
+        size_t start_frame = (p == a->pcm_head && a->pcm_pos > 0.0) ? (size_t)a->pcm_pos : 0;
+        if (start_frame < p->last_audible_frame) { found = true; break; }
+    }
+    unlock_audio(a);
+    return found;
+}
 bool aow_audio_device_open(const aow_audio_t *a) { return a && a->device != 0; }
+void aow_audio_set_paused(aow_audio_t *a, bool paused) { if (a && a->device) SDL_PauseAudioDevice(a->device, paused ? 1 : 0); }
 uint32_t aow_audio_sample_rate(const aow_audio_t *a) { return a ? a->sample_rate : 0; }
 void aow_audio_apply_options(aow_audio_t *a, const aow_options_t *o)
 { aow_music_source_t source; if (!a || !o) return; lock_audio(a); a->master = clampf_safe(o->audio.master_volume / 100.0f,0,1); a->music = clampf_safe(o->audio.music_volume / 100.0f,0,1); a->sfx_volume = clampf_safe(o->audio.sfx_volume / 100.0f,0,1); a->muted = o->audio.muted; if (aow_music_parse_source(o->audio.music_source,&source)) a->source = source; unlock_audio(a); }

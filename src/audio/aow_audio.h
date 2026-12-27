@@ -125,6 +125,7 @@ typedef struct {
 aow_audio_t *aow_audio_create(const aow_audio_config_t *config);
 void aow_audio_destroy(aow_audio_t *audio);
 bool aow_audio_device_open(const aow_audio_t *audio);
+void aow_audio_set_paused(aow_audio_t *audio, bool paused);
 uint32_t aow_audio_sample_rate(const aow_audio_t *audio);
 void aow_audio_apply_options(aow_audio_t *audio, const aow_options_t *options);
 void aow_audio_set_master_volume(aow_audio_t *audio, float volume);
@@ -143,6 +144,13 @@ void aow_audio_sfx_set_params(aow_audio_t *audio, aow_sfx_handle_t handle,
 void aow_audio_stop_sfx(aow_audio_t *audio, aow_sfx_handle_t handle);
 void aow_audio_stop_sfx_buffer(aow_audio_t *audio, const aow_sfx_t *sfx);
 void aow_audio_stop_all_sfx(aow_audio_t *audio);
+bool aow_audio_queue_pcm(aow_audio_t *audio, const int16_t *samples, size_t frames,
+                         uint32_t rate, uint8_t channels);
+bool aow_audio_queue_silence(aow_audio_t *audio, size_t frames, uint32_t rate);
+void aow_audio_clear_pcm(aow_audio_t *audio);
+void aow_audio_trim_pcm_to(aow_audio_t *audio, double max_seconds);
+bool aow_audio_pcm_pending(const aow_audio_t *audio);
+bool aow_audio_pcm_has_audible(const aow_audio_t *audio);
 size_t aow_audio_active_sfx_count(const aow_audio_t *audio);
 bool aow_audio_play_music_track(aow_audio_t *audio, const char *stem_or_path,
                                 float crossfade_sec, bool loop);
