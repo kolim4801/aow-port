@@ -1,7 +1,7 @@
 # Age of Wonders (1999) Port — 60-Round Tracker
 
 - Track 1 (`M01`–`M20` Missing Parity Features): **Complete (20/20)**
-- Track 2 (`P01`–`P20` Performance Optimizations): **Pending (0/20)**
+- Track 2 (`P01`–`P20` Performance Optimizations): **In progress (1/20)**
 - Track 3 (`S01`–`S20` Polish & Smoothness): **Pending (0/20)**
 
 ## Track 1 — Missing Parity Features
@@ -37,7 +37,7 @@ Two minor polish notes are deferred to Track 3: shroud edge smoothing around coa
 
 ## Track 2 — Performance Optimizations
 
-- [ ] P01
+- [x] P01 — Added pure-C11 headless benchmark `tools/aow_bench.c` to `CMakeLists.txt`.
 - [ ] P02
 - [ ] P03
 - [ ] P04
@@ -57,6 +57,26 @@ Two minor polish notes are deferred to Track 3: shroud edge smoothing around coa
 - [ ] P18
 - [ ] P19
 - [ ] P20
+
+## Track 2 Baseline (P01)
+
+Measured with `./build-rel/aow-bench --data-dir /srv/storage/games/aow-port`:
+
+```text
+soft_blit_1to1_mpix_s=125.530
+soft_blit_scaled_mpix_s=77.731
+soft_blit_bilinear_mpix_s=23.465
+soft_fill_opaque_mpix_s=10787.776
+soft_fill_alpha_mpix_s=125.029
+soft_text_ilb_us=18.451
+strategic_sync_us=43080.002
+strategic_frame_us=51478.131
+pathfind_us=79.117
+vision_us=3841.124
+rss_mb=60.281
+```
+
+Strategic sync accounts for 84% of frame time; the headless frame rate is ~19.4 FPS.
 
 ## Track 3 — Polish & Smoothness
 

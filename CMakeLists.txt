@@ -211,6 +211,10 @@ endforeach()
 add_executable(aow_inspect tools/aow_inspect.c)
 target_link_libraries(aow_inspect PRIVATE aow_fmt aow_warnings)
 
+add_executable(aow-bench tools/aow_bench.c)
+target_link_libraries(aow-bench PRIVATE
+    aow_ui aow_ai aow_sim aow_render aow_fmt aow_rules aow_vfs aow_platform aow_core aow_warnings)
+
 install(TARGETS aow-port aow-install aow-setup-gui aow-launcher
     RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(FILES manifests/aow_v1.36.sha256.txt manifests/mod-archives.sha256.txt
