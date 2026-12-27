@@ -370,7 +370,11 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                 uint32_t index = base_index + ((d + 1u) % 6u);
                 if (index < hex->hextrans.slot_count) {
                     sp = slot(r, &hex->hextrans, "hex-trans", index);
-                    if (sp) sprite_center(r, sp, x + 3.0 * cam->zoom, y + 4.0 * cam->zoom, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint);
+                    if (sp) {
+                        double sw = sp->surface.width * cam->zoom, sh = sp->surface.height * cam->zoom;
+                        double tpad = cam->zoom != 1.0 ? 0.5 : 0.0;
+                        sprite_center(r, sp, x + 3.0 * cam->zoom, y + 4.0 * cam->zoom, sw + tpad, sh + tpad, tint);
+                    }
                 }
             }
         }
@@ -421,16 +425,25 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     }
     return;
 draw_roads:
-    ; bool road_drawn = false;
+    ; bool road_drawn = false, bridge_drawn = false;
     for (unsigned d = 0; d < 6; ++d) {
         sp = c->road_arm_keys[d] ? aow_sprite_cache_get(&r->cache, c->road_arm_keys[d]) : NULL;
-        if (sp) { sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint); road_drawn = true; }
+        if (sp) { sprite_center(r, sp, round(x), round(y), sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint); road_drawn = true; }
     }
     sp = !road_drawn && c->road_sprite_key ? aow_sprite_cache_get(&r->cache, c->road_sprite_key) : NULL;
-    if (sp) { sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint); road_drawn = true; }
+    if (sp) { sprite_center(r, sp, round(x), round(y), sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint); road_drawn = true; if (c->flags & AOW_CELL_FLAG_BRIDGE) bridge_drawn = true; }
     if (c->flags & AOW_CELL_FLAG_RIVER) { aow_color_t river = shade((aow_color_t){48, 130, 195, 255}, dim ? 0.55 : 1); river.a = 180; line(s, x - w * 0.35, y - h * 0.15, x + w * 0.35, y + h * 0.15, river); }
     if (!road_drawn && (c->flags & AOW_CELL_FLAG_ROAD)) { aow_color_t road = shade((aow_color_t){195, 165, 115, 255}, dim ? 0.55 : 1); road.a = 180; line(s, x - w * 0.35, y + h * 0.15, x + w * 0.35, y - h * 0.15, road); }
-    if (c->flags & AOW_CELL_FLAG_BRIDGE) { aow_color_t bridge = shade((aow_color_t){120, 75, 43, 255}, dim ? 0.55 : 1); bridge.a = 180; line(s, x - w * 0.12, y + h * 0.09, x + w * 0.12, y - h * 0.09, bridge); }
+    if ((c->flags & AOW_CELL_FLAG_BRIDGE) && !bridge_drawn) {
+        aow_color_t stone = shade((aow_color_t){175, 170, 155, 255}, dim ? 0.55 : 1.0);
+        aow_color_t shadow = shade((aow_color_t){85, 82, 75, 255}, dim ? 0.55 : 1.0);
+        line(s, x - w * 0.20, y + h * 0.14, x - w * 0.10, y - h * 0.01, stone);
+        line(s, x - w * 0.10, y - h * 0.01, x + w * 0.10, y - h * 0.10, stone);
+        line(s, x + w * 0.10, y - h * 0.10, x + w * 0.20, y - h * 0.06, stone);
+        line(s, x - w * 0.14, y + h * 0.14, x - w * 0.06, y + h * 0.04, shadow);
+        line(s, x - w * 0.06, y + h * 0.04, x + w * 0.09, y - h * 0.03, shadow);
+        line(s, x + w * 0.09, y - h * 0.03, x + w * 0.14, y, shadow);
+    }
     if (map->show_grid) aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){20, 25, 20, 180}, (aow_color_t){0, 0, 0, 0});
     return;
 draw_objects:;
