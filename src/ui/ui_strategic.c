@@ -324,15 +324,27 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 if (src->river_mask && dst->terrain != AOW_TERRAIN_WATER) dst->flags |= AOW_CELL_FLAG_RIVER;
                 for (size_t c = 0; c < sim->city_count; ++c) {
                     aow_sim_city_t *site = &sim->cities[c];
-                    if (site->x != (int32_t)x || site->y != (int32_t)y || site->level != (int32_t)l || site->razed) continue;
+                    if (site->x != (int32_t)x || site->y != (int32_t)y || site->level != (int32_t)l) continue;
                     int32_t res_id = site->structure_index < sim->map.structure_count ?
                         sim->map.structures[site->structure_index].resource_id : -1;
                     const aow_terrain_def_t *structure = structure_by_id(sim->rules, res_id);
-                    if (!structure) structure = terrain_by_id(sim->rules, res_id);
-                    dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure",
-                        site->kind == AOW_STRUCTURE_CITY && site->race_id >= 0 ? (uint32_t)site->race_id : 0);
-                    if (site->kind == AOW_STRUCTURE_CITY) dst->feature = AOW_FEATURE_CITY;
-                    else if (site->kind == AOW_STRUCTURE_CAVE || site->kind == AOW_STRUCTURE_TELEPORT) {
+                    if (site->kind == AOW_STRUCTURE_CITY) {
+                        uint32_t base = site->level > 0 ? 40u : 0u;
+                        uint32_t slot = site->razed ? base + 6u : site->walls == AOW_WALL_STONE ? base + 3u :
+                            site->walls == AOW_WALL_WOOD ? base + 2u : base;
+                        if (structure) dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", slot);
+                        else {
+                            static const char *const cities[] = {"Images/City1.ILB", "Images/City2.ILB", "Images/City3.ILB", "Images/City4.ILB"};
+                            int32_t tier = site->city_size < 0 ? 0 : site->city_size > 3 ? 3 : site->city_size;
+                            dst->structure_sprite_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, cities[tier], slot);
+                        }
+                        dst->feature = site->razed ? AOW_FEATURE_RUINS : AOW_FEATURE_CITY;
+                    }
+                    else {
+                        if (!structure) structure = terrain_by_id(sim->rules, res_id);
+                        dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", UINT32_MAX);
+                    }
+                    if (site->kind == AOW_STRUCTURE_CAVE || site->kind == AOW_STRUCTURE_TELEPORT) {
                         dst->feature = AOW_FEATURE_GATEWAY;
                         if (site->level > 0) dst->flags |= AOW_CELL_FLAG_GATEWAY_UP;
                         if (site->level + 1 < sim->map.level_count) dst->flags |= AOW_CELL_FLAG_GATEWAY_DOWN;

@@ -202,6 +202,41 @@ static bool corpus(Session *s)
 {
     CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
     CHECK(aow_ui_tr(s, "OK") != NULL);
+    CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Custom/Reign of Chaos.hsm"));
+    CHECK(aow_ui_strategic_sync_map(s));
+    size_t sprites = 0, cities = 0;
+    for (size_t l = 0; l < s->sim.map.level_count && l < AOW_LAYER_COUNT; ++l)
+        for (size_t i = 0; i < (size_t)s->strategic.map.width * s->strategic.map.height; ++i)
+            if (s->strategic.map.layers[l][i].structure_sprite_key) ++sprites;
+    CHECK(sprites >= 5);
+    for (size_t i = 0; i < s->sim.city_count; ++i) {
+        const aow_sim_city_t *site = &s->sim.cities[i];
+        if (site->kind != AOW_STRUCTURE_CITY || site->razed || site->level < 0 ||
+            site->level >= AOW_LAYER_COUNT || site->x < 0 || site->y < 0 ||
+            (uint32_t)site->x >= s->strategic.map.width || (uint32_t)site->y >= s->strategic.map.height) continue;
+        const char *key = s->strategic.map.layers[site->level][(size_t)site->y * s->strategic.map.width + (size_t)site->x].structure_sprite_key;
+        CHECK(key);
+        size_t len = strlen(key);
+        CHECK(!(len >= 2 && !strcmp(key + len - 2, ":6")) &&
+              !(len >= 3 && !strcmp(key + len - 3, ":46")));
+        ++cities;
+    }
+    CHECK(cities > 0);
+    CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Campaign/Halfling1.csm"));
+    CHECK(aow_ui_strategic_sync_map(s));
+    size_t other_sites = 0;
+    cities = 0;
+    for (size_t i = 0; i < s->sim.city_count; ++i) {
+        const aow_sim_city_t *site = &s->sim.cities[i];
+        if (site->level < 0 || site->level >= AOW_LAYER_COUNT || site->x < 0 || site->y < 0 ||
+            (uint32_t)site->x >= s->strategic.map.width || (uint32_t)site->y >= s->strategic.map.height) continue;
+        const char *key = s->strategic.map.layers[site->level][(size_t)site->y * s->strategic.map.width + (size_t)site->x].structure_sprite_key;
+        if (key) {
+            if (site->kind == AOW_STRUCTURE_CITY) ++cities;
+            else ++other_sites;
+        }
+    }
+    CHECK(cities > 0 && other_sites > 0);
     CHECK(screen(s, AOW_SCREEN_TITLE));
     CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Campaign/Elf1.csm"));
     CHECK(screen(s, AOW_SCREEN_STRATEGIC));
