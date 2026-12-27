@@ -63,11 +63,17 @@ Each level has `u8` width, height, and level index in properties 3, 4, and 5 res
 | `TTerrainMO` | `0x00020166` | |
 | `THillMO` / `TMountainMO` | `0x00020168` | |
 | `TRaisedMountain` | `0x0002016A` | |
+
 | `TOverlayObject` | `0x0002009C` | |
 | `TPad` | `0x00020106` | |
 | `TCrop` | `0x0002036A` | |
 | `TFire` | `0x0002077E` | |
 | Tactical tiles | `0x00220500`, `0x00220502`, `0x00220136`, `0x00220166`, `0x00220504`, `0x00220506`, `0x00220512`, `0x00220528` | |
+
+Visual inspection of `Images/Mountain/MOUNTAIN.ILB` identifies 30 slots in six
+groups of five: desert (0–4), grass (5–9), snow (10–14), plains (15–19),
+wasteland (20–24), and underground rock (25–29). Within each group, the
+first three images depict hills and the last two depict mountain peaks.
 
 `TMultiHexMO` inherits `TMapObject` and adds `u8` anchor X and Y in properties 3 and 4. `TStructure` (`0x0002034A`) inherits `TMultiHexMO`; its property 0 is `u8` state, property 98 (`0x62`) is an `i32` structure ID or variant, and property 99 (`0x63`) is `rwByteEx(default=0xFF)`. `TPlayerStructure` (`0x0002034C`) adds property 5, a `u8` owning player index from 0 to 11, with 0 independent; property 6, a per-player visited/seen `TBitList`; and property 7, a `u8` sub-status.
 

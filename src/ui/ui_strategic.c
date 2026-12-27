@@ -2,6 +2,7 @@
 #include "ui/aow_ui.h"
 #include "fmt/aow_fmt.h"
 #include "platform/aow_platform.h"
+#include "render/mountain_slots.h"
 #include "vfs/aow_vfs.h"
 #include <inttypes.h>
 #include <limits.h>
@@ -9,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static void strategic_font_label(aow_ui_session_t *s, aow_ui_asset_id_t id,
                                  aow_rect_t rect, const char *text, aow_color_t color)
@@ -76,6 +78,21 @@ static const char *ensure_map_obj_sprite(aow_hex_renderer_t *hex, const aow_terr
         key = aow_hex_renderer_ensure_sprite(hex, seq->library, frame);
         if (!key) key = aow_hex_renderer_ensure_sprite(hex, seq->library, UINT32_MAX);
         if (key) return key;
+    }
+    return NULL;
+}
+
+static const aow_image_sequence_t *first_mountain_sequence(const aow_terrain_def_t *def)
+{
+    if (!def) return NULL;
+    const aow_image_list_t *lists[] = {&def->secondary_images, &def->images};
+    for (size_t n = 0; n < 2; ++n) for (size_t i = 0; i < lists[n]->count; ++i) {
+        const aow_image_sequence_t *seq = lists[n]->slots[i];
+        if (!seq || !seq->library || !*seq->library) continue;
+        const char *name = seq->library;
+        for (const char *p = name; *p; ++p) if (*p == '/' || *p == '\\') name = p + 1;
+        if (strcasecmp(name, "MOUNTAIN.ILB") == 0 || strcasecmp(name, "MOUNTAIN") == 0) return seq;
+        return NULL;
     }
     return NULL;
 }
@@ -382,9 +399,8 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                             dst->road_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, rdef, "road", d < 6 ? d % 3 + 1 : 1);
                         }
                     }
-                    if (src->overlay_class_id)
-                        dst->overlay_sprite_key = ensure_map_obj_sprite(&s->hex_renderer,
-                            terrain_by_kind(sim->rules, src->overlay_id, AOW_MAP_TERRAIN, AOW_MAP_OVERLAY), "overlay", UINT32_MAX);
+                    const aow_terrain_def_t *overlay = src->overlay_class_id ?
+                        terrain_by_kind(sim->rules, src->overlay_id, AOW_MAP_TERRAIN, AOW_MAP_OVERLAY) : NULL;
                     dst->feature = AOW_FEATURE_NONE;
                     dst->fog = AOW_FOG_EXPLORED;
                     dst->owner = src->owner_id < 0 ? UINT32_MAX : (uint32_t)src->owner_id;
@@ -404,6 +420,16 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                         case 0x00020108u: if (dst->feature == AOW_FEATURE_NONE) dst->feature = AOW_FEATURE_CITY; break;
                         default: break;
                         }
+                    }
+                    const aow_image_sequence_t *mountain_seq = first_mountain_sequence(overlay);
+                    if (mountain_seq && (dst->feature == AOW_FEATURE_HILLS || dst->feature == AOW_FEATURE_MOUNTAIN)) {
+                        uint32_t slot = aow_mountain_slot(dst->terrain, dst->feature, x, y);
+                        if (slot < 30u)
+                            dst->overlay_sprite_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer,
+                                mountain_seq->library, slot);
+                    }
+                    if (!dst->overlay_sprite_key) {
+                        dst->overlay_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, overlay, "overlay", UINT32_MAX);
                     }
                     ui->static_features[l][idx] = dst->feature;
                     ui->static_flags[l][idx] = dst->flags;

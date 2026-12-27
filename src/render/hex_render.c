@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "render/aow_render.h"
+#include "render/mountain_slots.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -473,7 +474,13 @@ draw_objects:;
         if ((unsigned)c->feature < 7 && hex->has_features[c->feature]) {
             char fpfx[24];
             snprintf(fpfx, sizeof fpfx, "hex-feature-%u", (unsigned)c->feature);
-            sp = slot(r, &hex->features[c->feature], fpfx, c->variant);
+            if (c->feature == AOW_FEATURE_HILLS || c->feature == AOW_FEATURE_MOUNTAIN) {
+                uint32_t index = aow_mountain_slot(c->terrain, c->feature, (uint32_t)col, (uint32_t)row);
+                sp = index < 30u ? aow_sprite_cache_load_ilb_slot(&r->cache,
+                    &hex->features[c->feature], fpfx, index) : NULL;
+            } else {
+                sp = slot(r, &hex->features[c->feature], fpfx, c->variant);
+            }
             if (sp) {
                 if (c->feature == AOW_FEATURE_FOREST)
                     sprite_center(r, sp, x, y - h * 0.22, w * 1.15, h * 1.45, shade(white, dim ? 0.55 : 1));
