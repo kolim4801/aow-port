@@ -102,6 +102,74 @@ static void back(Page p)
 
 static void do_title(Session *s, bool draw)
 {
+    if (s->assets[AOW_UI_ASSET_TITLE].loaded) {
+        aow_ui_ctx_t *u = &s->ui;
+        int w = (int)s->renderer.framebuffer.width, h = (int)s->renderer.framebuffer.height;
+        if (!w) w = s->config.width ? (int)s->config.width : 800;
+        if (!h) h = s->config.height ? (int)s->config.height : 600;
+        u->drawing = draw;
+        u->interactive = !draw;
+        u->item_count = 0;
+        int logo_h = h * 175 / 480, logo_w = logo_h * 331 / 175;
+        if (draw) {
+            aow_renderer_fill_rect(&s->renderer, (aow_rect_t){0,0,w,h}, (aow_color_t){0,0,0,255});
+            int pano_h = (int)((int64_t)h * 432 / 480);
+            int crop_w = (int)((int64_t)432 * w / (pano_h > 0 ? pano_h : 1));
+            if (crop_w > 1514) crop_w = 1514;
+            int max_x = 1514 - crop_w;
+            int pan_x = max_x > 0 ? (int)((s->frame_count * 1) % (uint64_t)(max_x * 2 + 1)) : 0;
+            if (pan_x > max_x) pan_x = max_x * 2 - pan_x;
+            if (s->frame_count <= 10) pan_x = max_x / 3;
+            aow_ui_draw_asset_slot_crop(u, &s->assets[AOW_UI_ASSET_TITLE], 0,
+                (aow_rect_t){pan_x,0,crop_w,432}, (aow_rect_t){0,0,w,pano_h});
+            aow_ui_draw_asset_slot(u, &s->assets[AOW_UI_ASSET_TITLE], 1,
+                (aow_rect_t){(w-logo_w)/2,h*10/480,logo_w,logo_h});
+            aow_ui_draw_text(u, w-165, h-22, "Version: 1.36.0053", (aow_color_t){200,195,165,255});
+            if (s->status_until_ms > aow_time_ms())
+                aow_ui_draw_text(u, 8, h-22, s->status, (aow_color_t){255,220,140,255});
+        }
+        static const char *const orb_names[] = {"Scenarios","Campaign","Random Map","Load Game","Quit"};
+        static const aow_ui_screen_t orb_screens[] = {AOW_SCREEN_SCENARIO,AOW_SCREEN_CAMPAIGN,
+            AOW_SCREEN_RMG_SETUP,AOW_SCREEN_TITLE,AOW_SCREEN_TITLE};
+        int orb_h = h * 125 / 480, orb_w = orb_h * 82 / 125;
+        int orb_y = h - orb_h - h * 18 / 480;
+        int span = w * 86 / 100, start_x = (w-span)/2, step = (span-orb_w)/4;
+        for (int i = 0; i < 5; ++i) {
+            aow_rect_t orb = {start_x+i*step,orb_y,orb_w,orb_h};
+            bool hovered = u->mouse_valid && u->mouse_x >= orb.x && u->mouse_x < orb.x+orb.w &&
+                u->mouse_y >= orb.y && u->mouse_y < orb.y+orb.h;
+            u->drawing = false;
+            bool hit = aow_ui_button(u, orb, "");
+            u->drawing = draw;
+            if (draw) {
+                uint32_t slot = (uint32_t)(10+i*3+(hovered ? (u->down ? 2 : 1) : 0));
+                if (!aow_ui_draw_asset_slot(u, &s->assets[AOW_UI_ASSET_TITLE], slot, orb)) {
+                    aow_ui_draw_panel(u, orb, (aow_color_t){68,76,56,255});
+                    aow_ui_draw_label(u, orb, aow_ui_tr(s,orb_names[i]), (aow_color_t){246,235,201,255});
+                }
+                if (hovered) aow_ui_draw_label(u, (aow_rect_t){orb.x,orb.y-24,orb.w,22},
+                    aow_ui_tr(s,orb_names[i]), (aow_color_t){246,235,201,255});
+            }
+            if (hit) {
+                if (i == 3) {
+                    if (!aow_ui_session_quickload(s)) notice(s,"Cannot load saved game");
+                } else if (i == 4) s->quit_requested = true;
+                else aow_ui_session_set_screen(s,orb_screens[i]);
+                return;
+            }
+        }
+        static const char *const extra_names[] = {"Multiplayer","Editor","Mods","Settings","NG+"};
+        static const aow_ui_screen_t extra_screens[] = {AOW_SCREEN_MP_LOBBY,AOW_SCREEN_EDITOR,
+            AOW_SCREEN_MOD_MANAGER,AOW_SCREEN_SETTINGS,AOW_SCREEN_NGPLUS_SETUP};
+        for (int i = 0; i < 5; ++i) {
+            if (aow_ui_button(u, (aow_rect_t){w-112,6+i*25,104,24},
+                              aow_ui_tr(s,extra_names[i]))) {
+                aow_ui_session_set_screen(s,extra_screens[i]);
+                return;
+            }
+        }
+        return;
+    }
     Page p = title_page(s,draw,"Age of Wonders");
     static const char *const names[] = {"Campaign","Scenarios","Random Map","Endless Realm (NG+)",
         "Multiplayer","Load Game","Scenario & Rules Editor","Mod Manager","Settings","Quit"};

@@ -193,6 +193,70 @@ void aow_ui_draw_backdrop(aow_ui_ctx_t *c, aow_ui_asset_t *a, aow_rect_t r)
     else aow_renderer_fill_rect(renderer, r, dark);
 }
 
+bool aow_ui_draw_asset_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot, aow_rect_t dst)
+{
+    if (!paint(ctx) || !asset || !asset->loaded || dst.w <= 0 || dst.h <= 0) return false;
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", asset->sprite_key);
+    aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &asset->library, prefix, slot);
+    if (!sp) return false;
+    aow_renderer_draw_sprite(ctx->renderer, sp, dst, (aow_color_t){255,255,255,255});
+    return true;
+}
+
+bool aow_ui_draw_asset_slot_crop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot,
+                                 aow_rect_t src_crop, aow_rect_t dst)
+{
+    if (!paint(ctx) || !asset || !asset->loaded || dst.w <= 0 || dst.h <= 0) return false;
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", asset->sprite_key);
+    aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &asset->library, prefix, slot);
+    if (!sp || !sp->surface.rgba || !sp->surface.width || !sp->surface.height) return false;
+    int64_t x0 = src_crop.x, y0 = src_crop.y;
+    int64_t x1 = x0 + src_crop.w, y1 = y0 + src_crop.h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > sp->surface.width) x1 = sp->surface.width;
+    if (y1 > sp->surface.height) y1 = sp->surface.height;
+    if (x1 <= x0 || y1 <= y0) return false;
+    aow_surface_t sub = sp->surface;
+    sub.rgba += (size_t)y0 * sub.stride + (size_t)x0 * 4;
+    sub.width = (uint32_t)(x1 - x0);
+    sub.height = (uint32_t)(y1 - y0);
+    sub.owned = false;
+    aow_sprite_t tmp = *sp;
+    tmp.surface = sub;
+    tmp.gl_tex = 0;
+    aow_gles2_t *gles2 = ctx->renderer->gles2;
+    ctx->renderer->gles2 = NULL;
+    ctx->renderer->sw_dirty = true;
+    aow_renderer_draw_sprite(ctx->renderer, &tmp, dst, (aow_color_t){255,255,255,255});
+    ctx->renderer->gles2 = gles2;
+    return true;
+}
+
+void aow_ui_draw_stone_frame(aow_ui_ctx_t *ctx, aow_ui_asset_t *genericf, aow_rect_t rect, bool greek_key)
+{
+    if (!paint(ctx) || rect.w < 8 || rect.h < 8) return;
+    if (!genericf || !genericf->loaded) {
+        aow_soft_stroke_rect(&ctx->renderer->framebuffer, rect, (aow_color_t){190,175,115,255});
+        ctx->renderer->sw_dirty = true;
+        return;
+    }
+    uint32_t base = greek_key ? 8 : 0;
+    int t = greek_key ? 8 : 6;
+    if (t > rect.w / 2) t = rect.w / 2;
+    if (t > rect.h / 2) t = rect.h / 2;
+    aow_ui_draw_asset_slot(ctx, genericf, base + 1, (aow_rect_t){rect.x + t, rect.y, rect.w - 2*t, t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 6, (aow_rect_t){rect.x + t, rect.y + rect.h - t, rect.w - 2*t, t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 3, (aow_rect_t){rect.x, rect.y + t, t, rect.h - 2*t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 4, (aow_rect_t){rect.x + rect.w - t, rect.y + t, t, rect.h - 2*t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 0, (aow_rect_t){rect.x, rect.y, t, t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 2, (aow_rect_t){rect.x + rect.w - t, rect.y, t, t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 5, (aow_rect_t){rect.x, rect.y + rect.h - t, t, t});
+    aow_ui_draw_asset_slot(ctx, genericf, base + 7, (aow_rect_t){rect.x + rect.w - t, rect.y + rect.h - t, t, t});
+}
+
 /* Defer navigation until the caller has selected the pass flags. */
 static int reserve_items(aow_ui_ctx_t *c, int count)
 {
@@ -467,7 +531,15 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_BOOKWIN] = "Int/Scenes/BookWin.ILB",
         [AOW_UI_ASSET_RELFR] = "Int/Scenes/RelFr.ILB",
         [AOW_UI_ASSET_VICTORY] = "Int/Scenes/Victory.ILB",
-        [AOW_UI_ASSET_AGE10TB] = "Int/Fonts/Age10tb.ILB"
+        [AOW_UI_ASSET_AGE10TB] = "Int/Fonts/Age10tb.ILB",
+        [AOW_UI_ASSET_TITLE] = "Int/Scenes/title.ilb",
+        [AOW_UI_ASSET_TBWIN] = "Int/TBWin.ILB",
+        [AOW_UI_ASSET_TBTURNBT] = "Int/TBTurnBt.ILB",
+        [AOW_UI_ASSET_SCANWIN] = "Int/ScanWin.ilb",
+        [AOW_UI_ASSET_GENERICF] = "Int/GenericF.ILB",
+        [AOW_UI_ASSET_SHIELDSM] = "Int/ShieldsM.ILB",
+        [AOW_UI_ASSET_EVENTICN] = "Int/EventIcn.ILB",
+        [AOW_UI_ASSET_DRAGMENU] = "Int/DragMenu.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);

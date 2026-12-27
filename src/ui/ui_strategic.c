@@ -1,11 +1,82 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ui/aow_ui.h"
+#include "fmt/aow_fmt.h"
 #include "platform/aow_platform.h"
 #include "vfs/aow_vfs.h"
 #include <inttypes.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+static const aow_terrain_def_t *terrain_by_id(const aow_ruleset_t *rules, int32_t id)
+{
+    if (rules) for (size_t i = 0; i < rules->terrain_count; ++i) {
+        const aow_resource_def_t *r = &rules->terrains[i].resource;
+        if (id != 0 && r->unique_id == id) return &rules->terrains[i];
+    }
+    if (rules) for (size_t i = 0; i < rules->terrain_count; ++i)
+        if (rules->terrains[i].resource.id == id) return &rules->terrains[i];
+    return NULL;
+}
+
+static const aow_terrain_def_t *structure_by_id(const aow_ruleset_t *rules, int32_t id)
+{
+    if (rules) for (size_t i = 0; i < rules->structure_count; ++i) {
+        const aow_resource_def_t *r = &rules->structures[i].map.resource;
+        if (id != 0 && r->unique_id == id) return &rules->structures[i].map;
+    }
+    if (rules) for (size_t i = 0; i < rules->structure_count; ++i)
+        if (rules->structures[i].map.resource.id == id) return &rules->structures[i].map;
+    return NULL;
+}
+
+static const aow_terrain_def_t *terrain_by_kind(const aow_ruleset_t *rules, int32_t id,
+                                                 aow_map_resource_kind_t first, aow_map_resource_kind_t second)
+{
+    if (rules && id != 0) for (size_t i = 0; i < rules->terrain_count; ++i) {
+        const aow_terrain_def_t *t = &rules->terrains[i];
+        if (t->resource.unique_id == id && (t->kind == first || t->kind == second)) return t;
+    }
+    if (rules) for (size_t i = 0; i < rules->terrain_count; ++i) {
+        const aow_terrain_def_t *t = &rules->terrains[i];
+        if (t->resource.id == id && (t->kind == first || t->kind == second)) return t;
+    }
+    return NULL;
+}
+
+static const char *ensure_map_obj_sprite(aow_hex_renderer_t *hex, const aow_terrain_def_t *def,
+                                         const char *kind, uint32_t slot_hint)
+{
+    aow_pfs_reader_t reader;
+    aow_fmt_bytes_t view;
+    const char *key = NULL;
+    if (!def) return NULL;
+    if (def->resource.source.data && aow_pfs_reader_init(&reader, def->resource.source.data, def->resource.source.size)) {
+        if (aow_pfs_reader_property(&reader, 8, &view) && view.size >= 16 && !memcmp(view.data, "\004ILB\0", 5)) {
+            char id[96];
+            (void)snprintf(id, sizeof id, "inl:%s:%u:%d", kind, def->resource.class_id, def->resource.id);
+            key = aow_hex_renderer_ensure_inline_sprite(hex, id, view.data, view.size, slot_hint);
+            if (!key && slot_hint != UINT32_MAX)
+                key = aow_hex_renderer_ensure_inline_sprite(hex, id, view.data, view.size, UINT32_MAX);
+            if (key) {
+                aow_pfs_reader_destroy(&reader);
+                return key;
+            }
+        }
+        aow_pfs_reader_destroy(&reader);
+    }
+    const aow_image_list_t *lists[] = {&def->secondary_images, &def->images};
+    for (size_t n = 0; n < 2; ++n) for (size_t i = 0; i < lists[n]->count; ++i) {
+        const aow_image_sequence_t *seq = lists[n]->slots[i];
+        if (!seq || !seq->library || !*seq->library) continue;
+        uint32_t frame = slot_hint != UINT32_MAX ? slot_hint :
+            (seq->frames.count ? (uint32_t)seq->frames.values[0] : 0);
+        key = aow_hex_renderer_ensure_sprite(hex, seq->library, frame);
+        if (!key) key = aow_hex_renderer_ensure_sprite(hex, seq->library, UINT32_MAX);
+        if (key) return key;
+    }
+    return NULL;
+}
 
 static aow_hex_terrain_t strategic_terrain(const aow_map_hex_t *src, const aow_ruleset_t *rules)
 {
@@ -17,10 +88,13 @@ static aow_hex_terrain_t strategic_terrain(const aow_map_hex_t *src, const aow_r
         AOW_TERRAIN_WATER, AOW_TERRAIN_UNDERGROUND, AOW_TERRAIN_PLAINS,
         AOW_TERRAIN_SNOW, AOW_TERRAIN_WATER, AOW_TERRAIN_PLAINS
     };
-    if (src->terrain_id >= 0 && src->terrain_id < 16) return id_map[src->terrain_id];
-    if (rules) for (size_t i = 0; i < rules->terrain_count; ++i) {
-        const aow_terrain_def_t *t = &rules->terrains[i];
-        if (t->resource.id != src->terrain_id && t->resource.class_id != src->terrain_class_id) continue;
+    if (src->terrain_class_id == 0x20170u) return AOW_TERRAIN_UNDERGROUND;
+    const aow_terrain_def_t *t = terrain_by_id(rules, src->terrain_id);
+    if (!t && rules) for (size_t i = 0; i < rules->terrain_count; ++i) {
+        const aow_terrain_def_t *r = &rules->terrains[i];
+        if (r->resource.class_id == src->terrain_class_id) { t = r; break; }
+    }
+    if (t) {
         if (t->label) {
             if (strstr(t->label,"water") || strstr(t->label,"Water")) return AOW_TERRAIN_WATER;
             if (strstr(t->label,"grass") || strstr(t->label,"Grass")) return AOW_TERRAIN_GRASS;
@@ -32,6 +106,7 @@ static aow_hex_terrain_t strategic_terrain(const aow_map_hex_t *src, const aow_r
             if (strstr(t->label,"steppe") || strstr(t->label,"earth") || strstr(t->label,"dirt")) return AOW_TERRAIN_PLAINS;
         }
     }
+    if (src->terrain_id >= 0 && src->terrain_id < 16) return id_map[src->terrain_id];
     return src->terrain_class_id == 0x20170 ? AOW_TERRAIN_UNDERGROUND : AOW_TERRAIN_GRASS;
 }
 
@@ -81,18 +156,47 @@ static aow_sim_unit_t *strategic_lead(aow_ui_session_t *s, const aow_sim_stack_t
     return &s->sim.units[st->unit_indices[0]];
 }
 
+static const aow_unit_def_t *strategic_unit_def(const aow_ruleset_t *rules, const aow_sim_unit_t *u)
+{
+    if (!rules || !u || u->is_leader || u->hero_index >= 0) return NULL;
+    if (u->def_index >= 0 && (size_t)u->def_index < rules->unit_count) return &rules->units[u->def_index];
+    if (u->resource_id != 0) for (size_t i = 0; i < rules->unit_count; ++i)
+        if (rules->units[i].resource.unique_id == u->resource_id) return &rules->units[i];
+    for (size_t i = 0; i < rules->unit_count; ++i)
+        if (rules->units[i].resource.id == u->resource_id) return &rules->units[i];
+    return NULL;
+}
+
+static int32_t strategic_owner_race(const aow_sim_t *sim, int32_t owner)
+{
+    for (size_t i = 0; i < sim->player_count; ++i)
+        if (sim->players[i].id == owner) return sim->players[i].race_id;
+    return -1;
+}
+
 static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
 {
     const aow_unit_def_t *def = NULL;
     const aow_gfx_def_t *gfx = NULL;
+    int32_t gfx_id = 0;
+    bool has_gfx_id = false;
     if (!s || !u || !s->has_rules || !s->vfs) return NULL;
-    if (u->def_index >= 0 && (size_t)u->def_index < s->rules.unit_count)
-        def = &s->rules.units[u->def_index];
-    else for (size_t i = 0; i < s->rules.unit_count; ++i)
-        if (s->rules.units[i].resource.id == u->resource_id) { def = &s->rules.units[i]; break; }
-    if (def) {
+    if (u->is_leader || u->hero_index >= 0) {
+        int32_t race = strategic_owner_race(&s->sim, u->owner);
+        if (race >= 0) for (size_t i = 0; i < s->rules.hero_resource_count; ++i)
+            if (s->rules.hero_resources[i].race_id == race) {
+                gfx_id = s->rules.hero_resources[i].gfx_id; has_gfx_id = true; break;
+            }
+    } else {
+        def = strategic_unit_def(&s->rules, u);
+        if (def) { gfx_id = def->gfx_id; has_gfx_id = true; }
+    }
+    if (has_gfx_id) {
+        if (gfx_id != 0) for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
+            if (s->rules.unit_gfx[i].resource.unique_id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
+        if (!gfx)
         for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
-            if (s->rules.unit_gfx[i].resource.id == def->gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
+            if (s->rules.unit_gfx[i].resource.id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
         if (gfx) {
             for (size_t i = 0; i < gfx->images.count; ++i) {
                 const aow_image_sequence_t *seq = gfx->images.slots[i];
@@ -118,7 +222,7 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
                 if (key) return key;
             }
         }
-        if (def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
+        if (def && def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
             const char *library = s->rules.races[def->race_id].library;
             if (library && *library)
                 return aow_hex_renderer_ensure_sprite(&s->hex_renderer, library, UINT32_MAX);
@@ -178,6 +282,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
     }
     ui->map.width = sim->map.map_width;
     ui->map.height = sim->map.map_height;
+    ui->map.parchment_shroud = true;
     aow_sim_player_t *player = strategic_player(s);
     size_t layer_count = sim->map.level_count < AOW_LAYER_COUNT ? sim->map.level_count : AOW_LAYER_COUNT;
     for (size_t l = 0; l < AOW_LAYER_COUNT; ++l) {
@@ -189,7 +294,27 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 size_t idx = (size_t)y * ui->map.width + x;
                 const aow_map_hex_t *src = &level->hexes[idx];
                 aow_hex_render_cell_t *dst = &ui->map.layers[l][idx];
+                const aow_terrain_def_t *terrain = terrain_by_kind(sim->rules, src->terrain_id, AOW_MAP_GROUND, AOW_MAP_GROUND);
                 dst->terrain = strategic_terrain(src, sim->rules);
+                dst->terrain_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, terrain, "terrain", UINT32_MAX);
+                if (src->road_id > 0) {
+                    static const int dx[] = {-1, 1, 0, 0}, dy[] = {0, 0, -1, 1};
+                    uint32_t direction = UINT32_MAX;
+                    unsigned neighbors = 0;
+                    for (size_t d = 0; d < 4; ++d) {
+                        int64_t nx = (int64_t)x + dx[d], ny = (int64_t)y + dy[d];
+                        if (nx >= 0 && ny >= 0 && nx < level->width && ny < level->height &&
+                            level->hexes[(size_t)ny * level->width + (size_t)nx].road_id > 0) {
+                            direction = (uint32_t)d;
+                            ++neighbors;
+                        }
+                    }
+                    dst->road_sprite_key = ensure_map_obj_sprite(&s->hex_renderer,
+                        terrain_by_kind(sim->rules, src->road_id, AOW_MAP_ROAD, AOW_MAP_BRIDGE), "road", neighbors == 1 ? direction + 1 : 1);
+                }
+                if (src->overlay_class_id)
+                    dst->overlay_sprite_key = ensure_map_obj_sprite(&s->hex_renderer,
+                        terrain_by_kind(sim->rules, src->overlay_id, AOW_MAP_TERRAIN, AOW_MAP_OVERLAY), "overlay", UINT32_MAX);
                 dst->feature = AOW_FEATURE_NONE;
                 dst->fog = AOW_FOG_EXPLORED;
                 dst->owner = src->owner_id < 0 ? UINT32_MAX : (uint32_t)src->owner_id;
@@ -200,6 +325,12 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 for (size_t c = 0; c < sim->city_count; ++c) {
                     aow_sim_city_t *site = &sim->cities[c];
                     if (site->x != (int32_t)x || site->y != (int32_t)y || site->level != (int32_t)l || site->razed) continue;
+                    int32_t res_id = site->structure_index < sim->map.structure_count ?
+                        sim->map.structures[site->structure_index].resource_id : -1;
+                    const aow_terrain_def_t *structure = structure_by_id(sim->rules, res_id);
+                    if (!structure) structure = terrain_by_id(sim->rules, res_id);
+                    dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure",
+                        site->kind == AOW_STRUCTURE_CITY && site->race_id >= 0 ? (uint32_t)site->race_id : 0);
                     if (site->kind == AOW_STRUCTURE_CITY) dst->feature = AOW_FEATURE_CITY;
                     else if (site->kind == AOW_STRUCTURE_CAVE || site->kind == AOW_STRUCTURE_TELEPORT) {
                         dst->feature = AOW_FEATURE_GATEWAY;
@@ -246,10 +377,16 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         aow_sim_unit_t *lead = strategic_lead(s, st);
         unsigned hp = lead && lead->max_hp > 0 ? (unsigned)(lead->hp * 8 / lead->max_hp) : 0;
         unsigned mp = lead && lead->max_mp > 0 ? (unsigned)(lead->mp * 8 / lead->max_mp) : 0;
+        int32_t race = -1;
+        const aow_unit_def_t *def = strategic_unit_def(sim->rules, lead);
+        if (def) race = def->race_id;
+        if (race < 0) race = strategic_owner_race(sim, lead ? lead->owner : st->owner);
         ui->render_units[units++] = (aow_hex_render_unit_t){.col=st->x,.row=st->y,.layer=(aow_hex_layer_t)st->level,
             .owner=st->owner < 0 ? UINT32_MAX : (uint32_t)st->owner,.selected=st->id==ui->stack_id,
             .hp_pips=(uint8_t)(hp>8?8:hp),.hp_max=8,.mp_pips=(uint8_t)(mp>8?8:mp),.mp_max=8,
-            .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key(s, lead)};
+            .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key(s, lead),
+            .race_id=(uint8_t)(race < 0 ? 0 : race > UINT8_MAX ? UINT8_MAX : race),
+            .is_leader=lead && lead->is_leader};
     }
     ui->map.units = ui->render_units;
     ui->map.unit_count = units;
@@ -289,23 +426,144 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     uint32_t w=s->renderer.framebuffer.width, h=s->renderer.framebuffer.height;
     if (!w) w=s->config.width ? s->config.width : 800;
     if (!h) h=s->config.height ? s->config.height : 600;
-    u->drawing = draw; u->interactive = !draw; u->item_count = 0;
-    if (draw) {
-        (void)aow_hex_renderer_draw(&s->hex_renderer,&st->map,&s->renderer.camera);
-        aow_ui_draw_panel(u,strategic_rect(4,4,(int)w-8,38),(aow_color_t){22,24,32,235});
+    int side_w=214, bar_h=48, wm_h=236;
+    int res_w=(int)w<700?88:108;
+    int gold_x=(int)w-((int)w<700?270:332);
+    int mana_x=(int)w-((int)w<700?180:216);
+    int avail_tabs_w=(int)w-332-52;
+    if ((int)w<700) avail_tabs_w=gold_x-52;
+    int tab_w=(avail_tabs_w-6)/5;
+    if (tab_w>92) tab_w=92;
+    if (tab_w<0) tab_w=0;
+    int map_pane_w=(int)w > side_w+64 ? (int)w-side_w : (int)w;
+    int map_pane_h=(int)h > bar_h+64 ? (int)h-bar_h : (int)h;
+    if (wm_h > map_pane_h-214) {
+        wm_h=map_pane_h-214;
+        if (wm_h<140) wm_h=140;
     }
+    aow_rect_t map_inner={6,6,map_pane_w-12,map_pane_h-12};
+    aow_rect_t wm_rect={map_pane_w,0,side_w,wm_h};
+    aow_rect_t ev_rect={map_pane_w,wm_h,side_w,map_pane_h-wm_h};
+    aow_rect_t bar_rect={0,map_pane_h,(int)w,bar_h};
+    aow_rect_t saved_vp=s->renderer.viewport;
+    s->renderer.camera.viewport_x=map_inner.x;
+    s->renderer.camera.viewport_y=map_inner.y;
+    s->renderer.camera.viewport_w=map_inner.w;
+    s->renderer.camera.viewport_h=map_inner.h;
+    u->drawing=draw; u->interactive=!draw; u->item_count=0;
+    st->minimap_rect=(aow_rect_t){wm_rect.x+22,wm_rect.y+38,side_w-44,wm_h-84};
+    st->map.parchment_shroud=true;
     aow_sim_player_t *p=strategic_player(s);
+    aow_sim_stack_t *stack=strategic_stack(s,st->stack_id);
+    aow_sim_unit_t *lead=strategic_lead(s,stack);
+    aow_ui_asset_t *tb=&s->assets[AOW_UI_ASSET_TBWIN];
     char info[192];
-    snprintf(info,sizeof info,"Gold %d  Mana %d  Turn %" PRIu32 "  %s",
-             p?p->gold:0,p?p->mana:0,s->sim.turn,p&&p->name?p->name:"Player");
-    aow_ui_draw_label(u,strategic_rect(8,8,300,30),info,(aow_color_t){255,240,200,255});
-    char layer[24]; snprintf(layer,sizeof layer,"Layer %u",s->sim.map.viewed_layer);
-    if (aow_ui_button(u,strategic_rect(310,8,76,30),layer)) s->sim.map.viewed_layer=(uint8_t)((s->sim.map.viewed_layer+1)%AOW_LAYER_COUNT);
-    if (aow_ui_button(u,strategic_rect(390,8,82,30),"Spellbook")) aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK);
-    if (aow_ui_button(u,strategic_rect(476,8,86,30),"Diplomacy")) aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY);
-    if (aow_ui_button(u,strategic_rect(566,8,60,30),"Hero")) aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
-    if (aow_ui_button(u,strategic_rect(630,8,60,30),"Menu")) aow_ui_session_set_screen(s,AOW_SCREEN_TITLE);
-    if (aow_ui_button(u,strategic_rect(694,8,90,30),"End Turn") && p) {
+    if (draw) {
+        s->renderer.viewport=map_inner;
+        (void)aow_hex_renderer_draw(&s->hex_renderer,&st->map,&s->renderer.camera);
+        s->renderer.viewport=saved_vp;
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],
+                                (aow_rect_t){0,0,map_pane_w,map_pane_h},true);
+        aow_ui_draw_panel(u,wm_rect,(aow_color_t){78,86,68,255});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],wm_rect,false);
+        aow_ui_draw_panel(u,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
+        aow_ui_draw_label(u,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},"World Map",(aow_color_t){40,31,20,255});
+        aow_rect_t parchment={st->minimap_rect.x-6,st->minimap_rect.y-6,st->minimap_rect.w+12,st->minimap_rect.h+12};
+        aow_ui_draw_panel(u,parchment,(aow_color_t){156,131,96,255});
+        if (st->show_minimap)
+            (void)aow_hex_renderer_draw_minimap(&s->hex_renderer,&st->map,&s->renderer.camera,st->minimap_rect);
+        aow_ui_asset_t *scan=&s->assets[AOW_UI_ASSET_SCANWIN];
+        int x=parchment.x, y=parchment.y, pw=parchment.w, ph=parchment.h, t=6;
+        (void)aow_ui_draw_asset_slot(u,scan,0,(aow_rect_t){x,y,t,t});
+        (void)aow_ui_draw_asset_slot(u,scan,1,(aow_rect_t){x+t,y,pw-2*t,t});
+        (void)aow_ui_draw_asset_slot(u,scan,2,(aow_rect_t){x+pw-t,y,t,t});
+        (void)aow_ui_draw_asset_slot(u,scan,3,(aow_rect_t){x,y+t,t,ph-2*t});
+        (void)aow_ui_draw_asset_slot(u,scan,4,(aow_rect_t){x+pw-t,y+t,t,ph-2*t});
+        (void)aow_ui_draw_asset_slot(u,scan,5,(aow_rect_t){x,y+ph-t,t,t});
+        (void)aow_ui_draw_asset_slot(u,scan,6,(aow_rect_t){x+t,y+ph-t,pw-2*t,t});
+        (void)aow_ui_draw_asset_slot(u,scan,7,(aow_rect_t){x+pw-t,y+ph-t,t,t});
+        for (int i=0;i<3;i++)
+            (void)aow_ui_draw_asset_slot(u,scan,(uint32_t)(8+i*2),(aow_rect_t){wm_rect.x+side_w-22,wm_rect.y+42+i*20,15,15});
+        aow_ui_draw_panel(u,ev_rect,(aow_color_t){30,42,28,255});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
+        aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
+        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
+        int cy=ev_rect.y+32;
+        aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,cy,54,64},(aow_color_t){56,65,48,255});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){ev_rect.x+10,cy,54,64},false);
+        const char *pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)(p&&p->race_id>=0?p->race_id%12:0));
+        if (!pk) pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+        aow_sprite_t *portrait=pk?aow_sprite_cache_get(&s->renderer.cache,pk):NULL;
+        if (portrait) aow_renderer_draw_sprite(&s->renderer,portrait,(aow_rect_t){ev_rect.x+12,cy+2,50,60},(aow_color_t){255,255,255,255});
+        const char *race="Unknown";
+        if (p) for (size_t i=0;i<s->rules.race_count;i++)
+            if (s->rules.races[i].resource.id==p->race_id && s->rules.races[i].name) { race=s->rules.races[i].name; break; }
+        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+58,cy,side_w-108,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
+        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+58,cy+21,side_w-108,20},race,(aow_color_t){246,235,201,255});
+        snprintf(info,sizeof info,"Day %" PRIu32,s->sim.turn);
+        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+58,cy+42,side_w-108,20},info,(aow_color_t){246,235,201,255});
+        aow_rect_t crest={ev_rect.x+side_w-58,cy+6,46,54};
+        aow_ui_draw_panel(u,crest,(aow_color_t){56,65,48,255});
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),crest);
+        if (ev_rect.h>=288) {
+            aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
+            aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+142,side_w-20,28},(aow_color_t){23,34,22,255});
+            (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_EVENTICN],0,(aow_rect_t){ev_rect.x+14,ev_rect.y+147,18,18});
+            snprintf(info,sizeof info,"Day %" PRIu32 " dawns",s->sim.turn);
+            aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+33,ev_rect.y+144,side_w-44,24},info,(aow_color_t){246,235,201,255});
+        }
+        aow_ui_draw_panel(u,bar_rect,(aow_color_t){68,76,56,255});
+        if (tb->loaded) {
+            (void)aow_ui_draw_asset_slot(u,tb,0,(aow_rect_t){0,map_pane_h,49,48});
+            for (int tile_x=49;tile_x<(int)w-155;tile_x+=49) {
+                int width=(int)w-155-tile_x; if (width>49) width=49;
+                (void)aow_ui_draw_asset_slot(u,tb,1,(aow_rect_t){tile_x,map_pane_h,width,48});
+            }
+            (void)aow_ui_draw_asset_slot(u,tb,2,(aow_rect_t){(int)w-155,map_pane_h,155,48});
+        }
+        (void)aow_ui_draw_asset_slot(u,tb,51,(aow_rect_t){gold_x,map_pane_h+12,res_w,26});
+        (void)aow_ui_draw_asset_slot(u,tb,52,(aow_rect_t){mana_x,map_pane_h+12,res_w,26});
+        snprintf(info,sizeof info,"%d +%d",p?p->gold:0,p?p->gold_income:0);
+        aow_ui_draw_label(u,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+        snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
+        aow_ui_draw_label(u,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+    }
+    if (aow_ui_button(u,(aow_rect_t){wm_rect.x+12,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Surface")) s->sim.map.viewed_layer=0;
+    if (aow_ui_button(u,(aow_rect_t){wm_rect.x+16+(side_w-28)/2,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Caverns") && s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)(1%s->sim.map.level_count);
+    if (stack && lead) {
+        snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
+        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
+        if (aow_ui_button(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
+        if (aow_ui_button(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
+        if (aow_ui_button(u,(aow_rect_t){ev_rect.x+144,ev_rect.y+ev_rect.h-88,62,26},"Hero") && lead->hero_index>=0) {
+            s->hero.index=(size_t)lead->hero_index; aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
+        }
+    }
+    if (aow_ui_button(u,(aow_rect_t){4,map_pane_h+5,39,38},tb->loaded?"":"Menu")) aow_ui_session_set_screen(s,AOW_SCREEN_TITLE);
+    if (tb->loaded) (void)aow_ui_draw_asset_slot(u,tb,u->down?12:9,(aow_rect_t){4,map_pane_h+5,39,38});
+    aow_rect_t grid_rect={52,map_pane_h+10,tab_w,26};
+    aow_rect_t layer_rect={52+4*tab_w,map_pane_h+10,tab_w,26};
+    if (aow_ui_button(u,grid_rect,"Grid")) st->show_grid=!st->show_grid;
+    aow_ui_tooltip(u,grid_rect,"Toggle hex grid");
+    if (aow_ui_button(u,(aow_rect_t){52+tab_w,map_pane_h+10,tab_w,26},"Realm")) aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
+    if (aow_ui_button(u,(aow_rect_t){52+2*tab_w,map_pane_h+10,tab_w,26},"Magic")) aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK);
+    if (aow_ui_button(u,(aow_rect_t){52+3*tab_w,map_pane_h+10,tab_w,26},"Relations")) aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY);
+    if (aow_ui_button(u,layer_rect,"Layer") && s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)((s->sim.map.viewed_layer+1)%s->sim.map.level_count);
+    aow_ui_tooltip(u,layer_rect,"Cycle Surface / Caverns layer");
+    aow_rect_t next_rect={(int)w-86,map_pane_h+5,26,38};
+    if (aow_ui_button(u,next_rect,tb->loaded?"":">")) {
+        size_t start=0;
+        for (size_t i=0;i<s->sim.stack_count;i++) if (s->sim.stacks[i].id==st->stack_id) { start=i+1; break; }
+        for (size_t i=0;i<s->sim.stack_count;i++) {
+            aow_sim_stack_t *next=&s->sim.stacks[(start+i)%s->sim.stack_count];
+            if (next->owner==s->sim.active_player) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; break; }
+        }
+    }
+    if (draw && tb->loaded && !aow_ui_draw_asset_slot(u,tb,u->down?4:3,next_rect))
+        aow_ui_draw_label(u,next_rect,">",(aow_color_t){246,235,201,255});
+    bool end_turn=aow_ui_button(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},s->assets[AOW_UI_ASSET_TBTURNBT].loaded?"":"End");
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_TBTURNBT],(uint32_t)(s->frame_count%16),(aow_rect_t){(int)w-50,map_pane_h+5,41,38});
+    if (end_turn && p) {
         int32_t old=s->sim.active_player;
         strategic_command(s,AOW_CMD_END_TURN,0,(aow_sim_pos_t){0});
         unsigned loops=0;
@@ -350,14 +608,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             aow_ui_session_set_screen(s,AOW_SCREEN_HOTSEAT_HANDOVER);
         }
     }
-    st->minimap_rect=strategic_rect((int)w-174,48,160,120);
     if (!draw && st->show_minimap && u->clicked && u->click_x>=st->minimap_rect.x && u->click_y>=st->minimap_rect.y &&
         u->click_x<st->minimap_rect.x+st->minimap_rect.w && u->click_y<st->minimap_rect.y+st->minimap_rect.h) {
         double x=(double)(u->click_x-st->minimap_rect.x)/st->minimap_rect.w*s->sim.map.map_width;
         double y=(double)(u->click_y-st->minimap_rect.y)/st->minimap_rect.h*s->sim.map.map_height;
         aow_camera_hex_to_world(&s->renderer.camera,(int32_t)x,(int32_t)y,&x,&y);
         aow_camera_pan_to(&s->renderer.camera,x,y,true);
-    } else if (!draw && u->clicked && u->click_y>42 && u->click_y<(int)h-90) {
+    } else if (!draw && u->clicked && u->click_x>=map_inner.x && u->click_x<map_inner.x+map_inner.w &&
+               u->click_y>=map_inner.y && u->click_y<map_inner.y+map_inner.h) {
         int32_t col,row;
         aow_camera_screen_to_hex(&s->renderer.camera,u->click_x,u->click_y,&col,&row);
         aow_sim_pos_t pos={col,row,s->sim.map.viewed_layer};
@@ -384,22 +642,6 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 strategic_command(s,gate?AOW_CMD_ENTER_CAVE:AOW_CMD_MOVE_STACK,moving->id,pos);
             }
         } else if (chosen && chosen->owner==s->sim.active_player) { st->stack_id=chosen->id; st->selection=pos; }
-    }
-    if (draw && st->show_minimap)
-        (void)aow_hex_renderer_draw_minimap(&s->hex_renderer,&st->map,&s->renderer.camera,st->minimap_rect);
-    if (draw) aow_ui_draw_panel(u,strategic_rect(4,(int)h-86,(int)w-8,82),(aow_color_t){22,24,32,235});
-    aow_sim_stack_t *stack=strategic_stack(s,st->stack_id);
-    aow_sim_unit_t *lead=strategic_lead(s,stack);
-    if (stack && lead) {
-        snprintf(info,sizeof info,"Stack %u  Units %u  HP %d/%d  MP %d/%d",stack->id,stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
-        aow_ui_draw_label(u,strategic_rect(12,(int)h-74,(int)w-24,24),info,(aow_color_t){255,240,200,255});
-        if (aow_ui_button(u,strategic_rect(12,(int)h-42,80,30),"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
-        if (aow_ui_button(u,strategic_rect(98,(int)h-42,80,30),"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
-        if (lead->hero_index>=0 && aow_ui_button(u,strategic_rect(184,(int)h-42,96,30),"Hero Sheet")) {
-            s->hero.index=(size_t)lead->hero_index;
-            aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
-        }
-        aow_ui_progress_bar(u,strategic_rect(280,(int)h-42,140,20),lead->max_hp>0?(double)lead->hp/lead->max_hp:0.0);
     }
     if (draw && s->input.radial.open) {
         aow_radial_item_t items[AOW_RADIAL_MAX_SLICES];
