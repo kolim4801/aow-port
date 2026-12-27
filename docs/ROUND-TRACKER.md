@@ -254,3 +254,54 @@ rss_mb=60.438
 ```
 
 Summary: ~161.0 FPS headless (8.3x faster than P01), `strategic_sync_us` 116.5x faster than P01, `vision_us` 135.0x faster, `pathfind_us` 24.2x faster, `soft_text_ilb_us` 10.0x faster, `rss_mb` 60.44 MB; Debug + Release 0 warnings; `check-clean: clean`; 14/14 CTests passing.
+
+## Track 6 — Remaining Parity Features & Systems (`F01`–`F20`)
+
+| Round | Commit | Title | Status |
+| --- | --- | --- | --- |
+| F01 | `27d7df6` | Fix stone-wall `CiyW1.HSM` arena, preserve `battle.wall_type`, and map all 58 playable retail `TCMaps/` | Done |
+| F02 | `4325ac1` | Add `aow_unit_anim_state_t` and `aow_hex_renderer_resolve_unit_anim()` ruleset animation resolver | Done |
+| F03 | `4325ac1` | Wire multi-frame idle/walk/attack/cast unit animations on strategic and tactical maps | Done |
+| F04 | `c1859d8` | Implement scenario event/sign runtime engine, snapshot v5 (accepts v1/v4/v5), AI non-consumption guard, and unit tests | Done |
+| F05 | `c1859d8` | Add story/tutorial/sign modal UI and event music/SFX draining on strategic map | Done |
+| F06 | `2c21f1d` | Add campaign mission briefings (`.HSM` metadata), victory/defeat epilogue, and branch continuation sync | Done |
+| F07 | `4ef27a6` | Add tactical siege engine & wall-crushing mechanics with ranged siege wall attacks | Done |
+| F08 | `4ef27a6` | Add tactical mind control (`Charm`, `Dominate`, `Possess`, `Seduce`, `Control Undead`) with stack migration | Done |
+| F09 | `4ef27a6` | Add tactical `Teleport`/`Phase`, `Switch Places`/`Swap`, and `Earthquake` spells + unit tests | Done |
+| F10 | `e987904` | Add strategic `Town Portal`, `Summon Ship`, `Earthquake`, and underground tunneling rock carving | Done |
+| F11 | `e987904` | Add stealth/concealment vision filtering (`aow_sim_unit_is_concealed`) wired to map sync and hex inspect | Done |
+| F12 | `f2781ac` | Compute directional unit facing (`0..5`) in sim and render mirrored sprites for West-facing units | Done |
+| F13 | `aaec49e` | Add Leader Customizer tab on RMG setup (name, race, alignment, 3 spheres, live portrait/shield) | Done |
+| F14 | `aaec49e` | Fix editor structure palette bug and add named palettes, owner slider, event tool, and `Load HSM` | Done |
+| F15 | `c712e99` | Add multi-slot Save/Load Manager modal with save/load/delete and legacy `.asg` support | Done |
+| F16 | `cf92ff8` | Add tactical morale/rout pips, AoE/range spell preview hexes, and spell picker category tags | Done |
+| F17 | `cf92ff8` | Add strategic city territory borders (`owners[]` edges) and event/sign parchment markers | Done |
+| F18 | `5f5c236` | Upgrade Smart AI with Dispel, Mind Control, Earthquake, and siege wall bombardment + AI unit tests | Done |
+| F19 | `5f5c236` | Add live audio volume slider feedback and themed retail spell/siege SFX with VFS fallbacks | Done |
+| F20 | `(this commit)` | Restore fast-path surface pathfinding (guard tunneling check), update Track 6 tracker, verify Debug/Release/ASan+UBSan, and push | Done |
+
+## Track 6 Final Benchmark & Verification (`F20`)
+
+Exact `./build-rel/aow-bench --data-dir /srv/storage/games/aow-port` snapshot (after hot-path tunneling guard):
+
+```text
+soft_blit_1to1_mpix_s=492.211
+soft_blit_scaled_mpix_s=199.467
+soft_blit_bilinear_mpix_s=31.080
+soft_fill_opaque_mpix_s=15812.766
+soft_fill_alpha_mpix_s=459.374
+workload=scenario
+soft_text_ilb_us=4.002
+strategic_sync_us=1018.474
+strategic_frame_us=10729.897
+pathfind_us=6.471
+vision_us=42.388
+rss_mb=84.695
+```
+
+Verification summary:
+- Debug (`build/`): 0 warnings (`-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Werror`), **14/14** retail-corpus CTests passed (9.73s).
+- Release (`build-rel/` + clean `-DAOW_BUILD_TESTS=ON` build): 0 warnings, **14/14** retail-corpus CTests passed (10.63s; `build-rel` rebuilt with 0 warnings after `sim_pathfind.c` hot-path guard).
+- ASan+UBSan (`-fsanitize=address,undefined`): 86/86 targets compiled with 0 warnings, `l3_sim` (1.45s), `l3_ui` (8.98s), and `l4_ai` (12.33s) passed with **0 sanitizer errors**.
+- Hot-path fix: guarding `aow_sim_unit_has_tunneling()` to subterranean impassable/rock hexes cut `pathfind_us` from `167.653 us` to `6.471 us` (25.9x faster) and `l4_ai` from `1.61s` to `0.27s`.
+- Parity honesty note: original 1999 retail binaries still cannot execute live under Wine 10.0 on this host (`AoWCompat.exe` SEH fault, `AoW.exe` 16-bit `krnl386.exe16`), and no Windows VM image is present; all verification ran against the real retail GOG data corpus at `/srv/storage/games/aow-port`.

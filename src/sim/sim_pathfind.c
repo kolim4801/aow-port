@@ -96,23 +96,22 @@ uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *sta
         return tc;
     }
     uint8_t cost = 0;
-    bool any = false, all_tunnel = tunnel_ok;
+    bool any = false, all_tunnel = tunnel_ok && to_terr == 11;
     for (size_t i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
         uint32_t n = stack->unit_indices[i];
         if (n >= sim->unit_count || sim->units[n].hp <= 0) continue;
-        bool ut = aow_sim_unit_has_tunneling(sim, &sim->units[n]);
-        if (!ut) all_tunnel = false;
         uint8_t c = aow_movement_cost(sim->units[n].movement, a, b, stack->movement_modifiers);
         if (c == AOW_MOVE_IMPASSABLE) {
-            if (tunnel_ok && ut) c = 4;
+            if (tunnel_ok && aow_sim_unit_has_tunneling(sim, &sim->units[n])) c = 4;
             else return c;
-        } else if (tunnel_ok && ut && to_terr == 11) {
-            c = 4;
+        } else if (tunnel_ok && to_terr == 11) {
+            if (aow_sim_unit_has_tunneling(sim, &sim->units[n])) c = 4;
+            else all_tunnel = false;
         }
         if (c > cost) cost = c;
         any = true;
     }
-    if (all_tunnel && to_terr == 11 && any) return 4;
+    if (all_tunnel && any) return 4;
     return any ? cost : AOW_MOVE_IMPASSABLE;
 }
 
