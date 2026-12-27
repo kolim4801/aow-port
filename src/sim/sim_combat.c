@@ -206,8 +206,8 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         if(!spell || !p) return false;
         int cost=aow_spell_cast_cost(spell); if(cost<0 || p->mana<cost || p->casting_points<cost) return false;
         p->mana-=cost; p->casting_points-=cost;
-        if(cmd->argument==1) { value=spell->damage>0?spell->damage:0; if(value>d->max_hp-d->hp) value=d->max_hp-d->hp; d->hp+=value; }
-        else { aow_combatant_t dc=build_combatant(s,d,d->guarding,false); if(!aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) { int power=spell->damage+((s->ngplus.modifiers&AOW_NGPLUS_ELEMENTAL_SURGE)?2:0); value=aow_combat_roll_damage(&s->rng,power,spell->power,dc.stats.defense,AOW_DAMAGE_MAGIC,dc.immunities,dc.protections,dc.weaknesses); value=aow_combat_apply_damage(&d->hp,value); } }
+        if(cmd->argument==1) { value=spell->damage>0?spell->damage:6; if(value>d->max_hp-d->hp) value=d->max_hp-d->hp; d->hp+=value; }
+        else { aow_combatant_t dc=build_combatant(s,d,d->guarding,false); if(!aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) { int power=spell->damage+((s->ngplus.modifiers&AOW_NGPLUS_ELEMENTAL_SURGE)?2:0); aow_damage_type_t type=spell->sphere==3?AOW_DAMAGE_PHYSICAL:spell->sphere==4?AOW_DAMAGE_LIGHTNING:spell->sphere==5?AOW_DAMAGE_FIRE:spell->sphere==6?AOW_DAMAGE_COLD:spell->sphere==2?AOW_DAMAGE_DEATH:AOW_DAMAGE_MAGIC; value=aow_combat_roll_damage(&s->rng,power,spell->power,dc.stats.defense,type,dc.immunities,dc.protections,dc.weaknesses); value=aow_combat_apply_damage(&d->hp,value); } }
         a->acted=true; break;
     }
     default: return false;

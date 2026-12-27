@@ -415,6 +415,57 @@ static void test_economy_magic_rebellion_autosave(void)
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
 }
 
+static void test_spell_effects(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    aow_spell_def_t *spell = &rules.spells[0];
+    aow_sim_cmd_t cmd = {.player=0, .kind=AOW_CMD_CAST_STRATEGIC_SPELL,
+                         .argument=1, .value=spell->id, .target_id=0};
+    spell->category=AOW_SPELL_CITY; spell->sphere=1;
+    sim.cities[0].morale=95;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.cities[0].morale==100 && sim.cities[0].enchantments);
+    CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].morale==100);
+    sim.cities[0].enchantments=0;
+    spell->sphere=3;
+    int gold=sim.cities[0].gold_bonus;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].gold_bonus==gold+2);
+    CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].gold_bonus==gold+2);
+    sim.cities[0].enchantments=0;
+    spell->sphere=0;
+    int mana=sim.cities[0].mana_bonus;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].mana_bonus==mana+2);
+    spell->category=AOW_SPELL_COMBAT; spell->power=100; spell->damage=4;
+    cmd.target_id=sim.stacks[1].unit_indices[0];
+    int hp=sim.units[cmd.target_id].hp;
+    for(int i=0;i<20 && sim.units[cmd.target_id].hp==hp;i++) CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.units[cmd.target_id].hp<hp);
+    sim.units[cmd.target_id].hp=sim.units[cmd.target_id].max_hp;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    cmd.kind=AOW_CMD_TACTICAL_CAST; cmd.actor_id=sim.battle.attacker.unit_ids[0];
+    cmd.target_id=sim.battle.defender.unit_ids[0]; cmd.combat_id=sim.battle.combat_id; cmd.argument=0;
+    spell->sphere=5; sim.units[cmd.target_id].immunities=AOW_DAMAGE_FIRE;
+    hp=sim.units[cmd.target_id].hp;
+    CHECK(aow_sim_combat_step(&sim, &cmd) && sim.units[cmd.target_id].hp==hp);
+    sim.units[cmd.actor_id].acted=false; sim.battle.active_side=0;
+    cmd.target_id=cmd.actor_id;
+    CHECK(!aow_sim_combat_step(&sim, &cmd));
+    sim.units[cmd.actor_id].hp=sim.units[cmd.actor_id].max_hp-3;
+    spell->damage=0; cmd.argument=1;
+    CHECK(aow_sim_combat_step(&sim, &cmd));
+    CHECK(sim.units[cmd.actor_id].hp==sim.units[cmd.actor_id].max_hp);
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
 static void test_interactive_combat_and_spell_guard(void)
 {
     aow_map_t map;
@@ -567,6 +618,7 @@ int main(void)
     test_snapshot_and_replay_parity();
     test_campaign_and_ngplus_carryover();
     test_economy_magic_rebellion_autosave();
+    test_spell_effects();
     test_interactive_combat_and_spell_guard();
     test_campaign_branching();
     test_owner_corpus();
