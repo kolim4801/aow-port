@@ -333,6 +333,7 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
         c->feature == AOW_FEATURE_NONE &&
         !(c->flags & (AOW_CELL_FLAG_GATEWAY_UP | AOW_CELL_FLAG_GATEWAY_DOWN))) return;
     double x, y, w = proj->w, h = proj->h;
+    double terrain_bleed = cam->zoom != 1.0 ? 3.0 : 0.0;
     bool dim = map->show_fog && c->fog == AOW_FOG_EXPLORED;
     aow_color_t dark = {24, 28, 33, 255}, white = {255, 255, 255, 255};
     aow_color_t base = terrain_color(c->terrain, map->active_layer, c->elevation, dim);
@@ -390,7 +391,7 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     if (c->terrain == AOW_TERRAIN_WATER) {
         if (hex->has_terrain[AOW_TERRAIN_WATER])
             sp = slot(r, &hex->terrain[AOW_TERRAIN_WATER], "hex-terrain-water", c->variant);
-        if (sp) sprite_center(r, sp, x, y, w, h, tint);
+        if (sp) sprite_center(r, sp, x, y, w + terrain_bleed, h + terrain_bleed, tint);
         else {
             double offset = (double)(map->water_anim_frame % 4) * h / 32.0;
             aow_soft_draw_hex(s, x, y, w, h, shade(base, 0.8), base);
@@ -414,7 +415,7 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     if (!sp && hex->has_earth)
         sp = slot(r, &hex->earth, "hex-earth", c->variant);
     if (sp) {
-        sprite_center(r, sp, x, y, w, h, tint);
+        sprite_center(r, sp, x, y, w + terrain_bleed, h + terrain_bleed, tint);
     } else {
         aow_soft_draw_hex(s, x, y, w, h, shade(base, 0.8), base);
     }
