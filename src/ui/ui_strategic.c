@@ -1475,9 +1475,16 @@ static void do_city(aow_ui_session_t *s, bool draw)
     aow_ui_draw_label(u,(aow_rect_t){header.x+header.h/3+12,header.y+4,header.w-header.h/3-20,header.h/3},
         c->name?c->name:"City",(aow_color_t){255,240,200,255});
     char stats[6][80];
+    aow_city_rules_state_t cs={.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,
+        .relation_tier=2,.crops=c->crops,.population=c->population,.action=c->action,
+        .anarchy=c->anarchy,.razed=c->razed,
+        .gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0};
+    int gold=aow_city_gold_income(&cs)+c->gold_bonus;
+    int mana=aow_structure_mana_income(AOW_MAP_NODE,true)+c->mana_bonus;
+    if (s->sim.ngplus.modifiers&AOW_NGPLUS_HOSTILE_MAGIC_NODES) mana/=2;
     snprintf(stats[0],sizeof stats[0],"Population %d",c->population);
-    snprintf(stats[1],sizeof stats[1],"Gold %+d",c->gold_bonus);
-    snprintf(stats[2],sizeof stats[2],"Mana %+d",c->mana_bonus);
+    snprintf(stats[1],sizeof stats[1],"Gold %+d/turn",gold);
+    snprintf(stats[2],sizeof stats[2],"Mana %+d/turn",mana);
     snprintf(stats[3],sizeof stats[3],"Walls %s",c->walls==AOW_WALL_STONE?"Stone":c->walls==AOW_WALL_WOOD?"Wood":"None");
     snprintf(stats[4],sizeof stats[4],"Morale %d",c->morale);
     snprintf(stats[5],sizeof stats[5],"Civil %s",(unsigned)c->civil_status<7?civil[c->civil_status]:"Unknown");
@@ -1486,7 +1493,14 @@ static void do_city(aow_ui_session_t *s, bool draw)
         int y=header.y+header.h/3+(i/3)*(header.h/3);
         int cell=(header.w-16)/3, icon=header.h/5;
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_PRODICON],(uint32_t)(i%4),(aow_rect_t){x,y,icon,icon});
-        aow_ui_draw_label(u,(aow_rect_t){x+icon,y,cell-icon,header.h/3},stats[i],(aow_color_t){255,240,200,255});
+        aow_color_t color={255,240,200,255};
+        if (i==5) {
+            if (c->civil_status==AOW_CIVIL_CHEERFUL || c->civil_status==AOW_CIVIL_CONTENT)
+                color=(aow_color_t){130,235,145,255};
+            else if (c->civil_status==AOW_CIVIL_STABLE) color=(aow_color_t){255,230,150,255};
+            else if ((unsigned)c->civil_status<7) color=(aow_color_t){255,130,95,255};
+        }
+        aow_ui_draw_label(u,(aow_rect_t){x+icon,y,cell-icon,header.h/3},stats[i],color);
     }
     int forge_w=body.w*42/100;
     aow_rect_t forge={body.x,body.y,forge_w,body.h};
@@ -1498,13 +1512,39 @@ static void do_city(aow_ui_session_t *s, bool draw)
     if (c->action==AOW_CITY_PRODUCE)
         for (size_t i=0;i<s->rules.unit_count;i++)
             if (s->rules.units[i].resource.id==c->production_unit_id) { produced=&s->rules.units[i]; break; }
-    snprintf(buf,sizeof buf,"Production: %s",produced && produced->name?produced->name:"None");
+    const char *status="Idle - Select a unit";
+    switch (c->action) {
+    case AOW_CITY_TRADE: status="Trading"; break;
+    case AOW_CITY_UPGRADE: status="Upgrading"; break;
+    case AOW_CITY_FORTIFY: status="Fortifying"; break;
+    case AOW_CITY_MIGRATE: status="Migrating..."; break;
+    case AOW_CITY_LOOT: status="Looting"; break;
+    case AOW_CITY_RAZE: status="Razing"; break;
+    case AOW_CITY_RESEARCH: status="Researching"; break;
+    case AOW_CITY_PRODUCE: status="Producing"; break;
+    case AOW_CITY_PILLAGE: status="Pillaging"; break;
+    case AOW_CITY_REBUILD: status="Rebuilding"; break;
+    case AOW_CITY_NONE: break;
+    }
+    snprintf(buf,sizeof buf,"%s",produced && produced->name?produced->name:status);
     aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+10,forge.w-16,body.h/5},buf,(aow_color_t){255,240,200,255});
     int cost=produced?(produced->gold_cost>0?produced->gold_cost:60):0;
-    snprintf(buf,sizeof buf,"Cost %d   Remaining %d",cost,produced?c->production_cost_remaining:0);
-    aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+body.h/3,forge.w-16,body.h/5},buf,(aow_color_t){255,240,200,255});
+    double progress=0.0;
+    buf[0]='\0';
+    if (produced) {
+        int turns=aow_city_production_turns(c->production_cost_remaining,10+c->city_size*10);
+        snprintf(buf,sizeof buf,"Cost %d  Rem %d",cost,c->production_cost_remaining);
+        aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+body.h/3,forge.w-16,body.h/6},buf,(aow_color_t){255,240,200,255});
+        if (turns==0) snprintf(buf,sizeof buf,"(done)");
+        else if (turns<0) snprintf(buf,sizeof buf,"(stalled)");
+        else snprintf(buf,sizeof buf,"(%d %s)",turns,turns==1?"turn":"turns");
+        progress=1.0-(double)c->production_cost_remaining/cost;
+    } else if (c->action==AOW_CITY_MIGRATE) {
+        snprintf(buf,sizeof buf,"%d %s remaining",c->migration_turns,c->migration_turns==1?"turn":"turns");
+    }
+    aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+body.h/2,forge.w-16,body.h/6},buf,(aow_color_t){255,240,200,255});
     aow_ui_progress_bar(u,(aow_rect_t){forge.x+12,forge.y+body.h*2/3,forge.w-24,18},
-        cost>0?1.0-(double)c->production_cost_remaining/cost:0.0);
+        progress);
     aow_ui_list_begin(u,(aow_rect_t){list.x+8,list.y+8,list.w-16,list.h-16},(int)s->rules.unit_count,&s->city.scroll);
     for (int i=page.ui->list_first;i<page.ui->list_first+page.ui->list_rows;i++) {
         const aow_unit_def_t *unit=&s->rules.units[i];
