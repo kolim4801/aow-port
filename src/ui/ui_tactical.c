@@ -22,6 +22,7 @@ typedef struct {
     int count;
     const fighter_t *actor, *enemy;
     int16_t occupied[CELLS]; /* One-based roster indices. */
+    bool has_hover;
 } field_t;
 
 static const aow_color_t text_color={255,240,200,255}, panel={18,22,32,240};
@@ -409,6 +410,21 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
                                  (aow_color_t){255,85,65,255});
         else aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-2,py-2,5,5},(aow_color_t){96,237,175,255});
     }
+    if (field->has_hover && field->actor) {
+        int x=s->tactical.hover.x, y=s->tactical.hover.y, k=y*FIELD_W+x;
+        int occupant=field->occupied[k];
+        const fighter_t *target=occupant?&field->roster[occupant-1]:NULL;
+        bool enemy=target && target->unit->hp>0 && target->side!=field->actor->side;
+        bool move=!occupant && ((s->tactical.highlights.bits[k/8]>>(k%8))&1);
+        if (enemy || move) {
+            double sx,sy;
+            aow_camera_hex_to_screen(cam,x,y,&sx,&sy);
+            aow_color_t stroke=enemy?(aow_color_t){255,85,70,240}:(aow_color_t){190,235,110,210};
+            aow_color_t fill=enemy?(aow_color_t){220,45,45,36}:(aow_color_t){60,200,90,28};
+            aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,
+                              cam->hex_h*cam->zoom,stroke,fill);
+        }
+    }
     draw_fx(s);
     if (s->tactical.flash_frames>0) for (int i=0;i<field->count;i++) {
         const fighter_t *f=&field->roster[i];
@@ -611,6 +627,34 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
         aow_camera_pan_to(cam,x-cam->viewport_w/(2*cam->zoom),y-(cam->viewport_h-96)/(2*cam->zoom),true);
     }
     bool blocked=s->input.radial.open || s->input.cheat_sheet_visible || u->modal_open;
+    int top=page.h-44-3*aow_ui_scaled(u,24);
+    if (top<66) top=66;
+    bool battlefield=u->mouse_valid && u->mouse_x>=0 && u->mouse_x<page.w &&
+                     u->mouse_y>=66 && u->mouse_y<top;
+    if (battlefield && !blocked) {
+        int32_t hx,hy;
+        aow_camera_screen_to_hex(cam,u->mouse_x,u->mouse_y,&hx,&hy);
+        s->tactical.hover.x=hx;
+        s->tactical.hover.y=hy;
+        field.has_hover=inside(hx,hy);
+    }
+    if (battlefield || blocked) {
+        u->tooltip[0]='\0';
+        if (field.has_hover && field.actor) {
+            int k=s->tactical.hover.y*FIELD_W+s->tactical.hover.x;
+            int occupant=field.occupied[k];
+            const fighter_t *enemy=occupant?&field.roster[occupant-1]:NULL;
+            if (enemy && enemy->unit->hp>0 && enemy->side!=field.actor->side) {
+                const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,enemy->unit):NULL;
+                const char *target_name=def && def->name?def->name:"Unit";
+                bool is_ranged=distance_to(field.actor,enemy->pos.x,enemy->pos.y)>1;
+                snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | Att %d vs Def %d [%s]",
+                         target_name,enemy->unit->hp,enemy->unit->max_hp,
+                         field.actor->unit->stats.attack,enemy->unit->stats.defense,
+                         is_ranged?"Ranged":"Melee");
+            }
+        }
+    }
     const aow_sim_player_t *player=find_player(&s->sim,b->active_side?b->defender_player:b->attacker_player);
     bool ai=b->active && player && player->is_ai && s->ai_hook.run_tactical_turn;
     if (draw) draw_field(s,&field);
@@ -631,8 +675,6 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],strip,false);
         aow_ui_draw_label(u,(aow_rect_t){8,4,page.w-16,24},line,text_color);
     }
-    int top=page.h-44-3*aow_ui_scaled(u,24);
-    if (top<66) top=66;
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,66,page.w,top-66},true);
     u->interactive=!draw && !blocked;
     combat_log(s,(aow_rect_t){0,top,page.w,page.h-44-top});
