@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "ui/aow_ui.h"
 #include "platform/aow_platform.h"
+#include <SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -261,6 +262,7 @@ static bool pause_menu(Session *s)
 {
     CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
     for (int i=0; i<2; ++i) {
+        aow_ui_ctx_end(&s->ui);
         s->ui.cancel=true;
         aow_ui_strategic_update(s);
         CHECK(s->screen==AOW_SCREEN_STRATEGIC && s->strategic.pause_menu_open==(i==0));
@@ -271,6 +273,57 @@ static bool pause_menu(Session *s)
     s->ui.cancel=true;
     aow_ui_settings_update(s);
     CHECK(s->screen==AOW_SCREEN_STRATEGIC && s->settings_return_screen==AOW_SCREEN_TITLE);
+    return true;
+}
+
+static bool inspection(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    const unsigned widths[]={640,1280,1920}, heights[]={480,720,1080};
+    for (size_t r=0;r<3;r++) {
+        aow_renderer_resize(&s->renderer,widths[r],heights[r]);
+        aow_ui_strategic_update(s);
+        double sx,sy;
+        aow_camera_hex_to_screen(&s->renderer.camera,0,0,&sx,&sy);
+        aow_camera_pan_to(&s->renderer.camera,0,0,true);
+        aow_camera_hex_to_screen(&s->renderer.camera,0,0,&sx,&sy);
+        SDL_Event e={0}; e.type=SDL_MOUSEBUTTONDOWN; e.button.button=SDL_BUTTON_RIGHT;
+        e.button.x=(int)sx; e.button.y=(int)sy;
+        CHECK(aow_ui_ctx_event(&s->ui,&e));
+        aow_ui_strategic_update(s);
+        CHECK(s->strategic.inspect_open && s->strategic.inspect_pos.x==0 && s->strategic.inspect_pos.y==0);
+        CHECK(aow_ui_session_render(s));
+        if (r==0) {
+            aow_sim_player_t *p=NULL;
+            aow_sim_stack_t *enemy=NULL;
+            for (size_t i=0;i<s->sim.player_count;i++) if (s->sim.players[i].id==s->sim.active_player) p=&s->sim.players[i];
+            for (size_t i=0;i<s->sim.stack_count;i++) if (s->sim.stacks[i].owner!=s->sim.active_player && s->sim.stacks[i].unit_count) { enemy=&s->sim.stacks[i]; break; }
+            CHECK(p && p->shroud.bits && p->fog && enemy && enemy->unit_indices[0]<s->sim.unit_count);
+            aow_sim_stack_t saved=*enemy;
+            aow_sim_unit_t *unit=&s->sim.units[enemy->unit_indices[0]], saved_unit=*unit;
+            uint8_t shroud=p->shroud.bits[0]; uint32_t visibility=p->fog[0];
+            for (int hidden=0;hidden<2;hidden++) {
+                if (hidden==0) p->shroud.bits[0]|=1u; else p->shroud.bits[0]&=(uint8_t)~1u;
+                p->fog[0]=0;
+                enemy->x=-1;
+                aow_ui_strategic_update(s);
+                int items=s->ui.item_count;
+                CHECK(aow_ui_session_render(s));
+                uint64_t before=aow_renderer_framebuffer_hash(&s->renderer);
+                enemy->x=enemy->y=enemy->level=0;
+                unit->owner=s->sim.active_player; unit->hero_index=0;
+                aow_ui_strategic_update(s);
+                CHECK(s->ui.item_count==items);
+                CHECK(aow_ui_session_render(s));
+                CHECK(aow_renderer_framebuffer_hash(&s->renderer)==before);
+            }
+            *enemy=saved; *unit=saved_unit; p->shroud.bits[0]=shroud; p->fog[0]=visibility;
+        }
+        s->ui.cancel=true;
+        aow_ui_strategic_update(s);
+        CHECK(!s->strategic.inspect_open && !s->strategic.pause_menu_open && !s->ui.cancel);
+        aow_ui_ctx_end(&s->ui);
+    }
     return true;
 }
 
@@ -430,6 +483,7 @@ static bool suite(const char *root, const char *capture)
     cfg.width = 640;
     cfg.height = 480;
     CHECK(run(&cfg, pause_menu, NULL));
+    CHECK(run(&cfg, inspection, NULL));
     Hashes a = {0}, b = {0};
     CHECK(run(&cfg, NULL, &a) && run(&cfg, NULL, &b));
     CHECK(a.title && a.title == b.title && a.strategic && a.strategic == b.strategic);

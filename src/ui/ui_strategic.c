@@ -417,6 +417,13 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
     for (size_t i = 0; i < sim->stack_count; ++i) {
         aow_sim_stack_t *st = &sim->stacks[i];
         if (st->level < 0 || st->level >= (int32_t)AOW_LAYER_COUNT) continue;
+        if (ui->map.show_fog && st->owner != sim->active_player) {
+            if ((size_t)st->level >= layer_count || st->x < 0 || st->y < 0 ||
+                (uint32_t)st->x >= ui->map.width || (uint32_t)st->y >= ui->map.height ||
+                !ui->map.layers[st->level] ||
+                ui->map.layers[st->level][(size_t)st->y * ui->map.width + (size_t)st->x].fog != AOW_FOG_VISIBLE)
+                continue;
+        }
         aow_sim_unit_t *lead = strategic_lead(s, st);
         unsigned hp = lead && lead->max_hp > 0 ? (unsigned)(lead->hp * 8 / lead->max_hp) : 0;
         unsigned mp = lead && lead->max_mp > 0 ? (unsigned)(lead->mp * 8 / lead->max_mp) : 0;
@@ -537,11 +544,36 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     s->renderer.camera.viewport_h=map_inner.h;
     u->drawing=draw; u->interactive=!draw; u->item_count=0;
     bool was_paused=st->pause_menu_open;
+    bool was_inspecting=st->inspect_open;
+    bool consumed_cancel=false;
+    if (!draw && st->inspect_open && u->cancel) {
+        st->inspect_open=false; u->cancel=false; consumed_cancel=true;
+    }
     if (!draw && u->cancel) {
         st->pause_menu_open=!st->pause_menu_open;
+        if (st->pause_menu_open) st->inspect_open=false;
         u->cancel=false;
     }
-    bool block_background=was_paused || st->pause_menu_open;
+    if (!draw && !st->pause_menu_open && !consumed_cancel && u->right_clicked &&
+        u->right_x>=map_inner.x && u->right_x<map_inner.x+map_inner.w &&
+        u->right_y>=map_inner.y && u->right_y<map_inner.y+map_inner.h) {
+        int32_t col,row;
+        aow_camera_screen_to_hex(&s->renderer.camera,u->right_x,u->right_y,&col,&row);
+        const aow_map_level_t *level=&s->sim.map.levels[s->sim.map.viewed_layer];
+        if (col>=0 && row>=0 && (uint32_t)col<level->width && (uint32_t)row<level->height) {
+            st->inspect_open=true;
+            st->inspect_pos=(aow_sim_pos_t){col,row,s->sim.map.viewed_layer};
+            st->inspect_x=u->right_x; st->inspect_y=u->right_y;
+        }
+        u->right_clicked=false;
+    }
+    if (st->inspect_open) {
+        aow_sim_pos_t pos=st->inspect_pos;
+        if (pos.level<0 || pos.level>=s->sim.map.level_count || pos.x<0 || pos.y<0 ||
+            (uint32_t)pos.x>=s->sim.map.levels[pos.level].width ||
+            (uint32_t)pos.y>=s->sim.map.levels[pos.level].height) st->inspect_open=false;
+    }
+    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open;
     bool saved_modal=u->modal_open;
     if (block_background) u->modal_open=true;
     st->minimap_rect=(aow_rect_t){wm_rect.x+22,wm_rect.y+38,side_w-44,wm_h-84};
@@ -714,6 +746,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     }
     if (aow_ui_button(u,(aow_rect_t){4,map_pane_h+5,39,38},tb->loaded?"":"Menu")) {
         st->pause_menu_open=true;
+        st->inspect_open=false;
         block_background=true;
         u->modal_open=true;
     } else if (!draw && was_paused && st->pause_menu_open && u->clicked &&
@@ -850,6 +883,98 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_renderer_draw_cheat_sheet(&s->renderer,&sheet);
     }
     u->modal_open=saved_modal;
+    if (st->inspect_open) {
+        aow_sim_pos_t pos=st->inspect_pos;
+        const aow_map_level_t *level=&s->sim.map.levels[pos.level];
+        const aow_map_hex_t *hex=&level->hexes[(size_t)pos.y*level->width+(size_t)pos.x];
+        int fog=AOW_FOG_SHROUD;
+        size_t fi=(size_t)pos.y*level->width+(size_t)pos.x;
+        for (int i=0;i<pos.level;i++) fi+=(size_t)s->sim.map.levels[i].width*s->sim.map.levels[i].height;
+        if (!st->map.show_fog) fog=AOW_FOG_VISIBLE;
+        else if (p && p->shroud.bits && fi<p->shroud.bit_count) {
+            if (!(p->shroud.bits[fi>>3] & (uint8_t)(1u<<(fi&7))))
+                fog=p->fog && fi<s->sim.hex_count && p->fog[fi] ? AOW_FOG_VISIBLE : AOW_FOG_EXPLORED;
+        } else if (pos.level<AOW_LAYER_COUNT && st->map.layers[pos.level] &&
+                   (uint32_t)pos.x<st->map.width && (uint32_t)pos.y<st->map.height)
+            fog=st->map.layers[pos.level][(size_t)pos.y*st->map.width+(size_t)pos.x].fog;
+        int pw=(int)w-16<260?(int)w-16:260, ph=(int)h-16<210?(int)h-16:210;
+        int x=st->inspect_x, y=st->inspect_y;
+        if (x>(int)w-8-pw) x=(int)w-8-pw;
+        if (y>(int)h-8-ph) y=(int)h-8-ph;
+        if (x<8) x=8;
+        if (y<8) y=8;
+        aow_rect_t box={x,y,pw,ph};
+        aow_ui_draw_panel(u,box,(aow_color_t){35,33,29,255});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+        aow_color_t ink={246,235,201,255};
+        char line[192];
+        snprintf(line,sizeof line,"%s (%d, %d)",fog==AOW_FOG_SHROUD?"Unexplored":"Hex",pos.x,pos.y);
+        aow_ui_draw_label(u,(aow_rect_t){x+12,y+12,pw-24,20},line,ink);
+        size_t city_idx=s->sim.city_count;
+        int hero_idx=-1;
+        if (fog!=AOW_FOG_SHROUD) {
+            const aow_terrain_def_t *terrain=terrain_by_id(s->sim.rules,hex->terrain_id);
+            if (terrain && terrain->label && terrain->label[0]) snprintf(line,sizeof line,"%s",terrain->label);
+            else snprintf(line,sizeof line,"Terrain #%d",hex->terrain_id);
+            aow_ui_draw_label(u,(aow_rect_t){x+12,y+34,pw-24,20},line,ink);
+            if (terrain && terrain->movement_cost>=0)
+                snprintf(line,sizeof line,"Move %d  Elevation %d",terrain->movement_cost,hex->elevation);
+            else snprintf(line,sizeof line,"Move ?  Elevation %d",hex->elevation);
+            aow_ui_draw_label(u,(aow_rect_t){x+12,y+54,pw-24,20},line,ink);
+            for (size_t i=0;i<s->sim.city_count;i++) {
+                const aow_sim_city_t *c=&s->sim.cities[i];
+                bool live=fog==AOW_FOG_VISIBLE || c->owner==s->sim.active_player;
+                if ((!live || !c->razed) && c->x==pos.x && c->y==pos.y && c->level==pos.level) {
+                    if (live) {
+                        city_idx=i;
+                        const char *owner="Unknown";
+                        for (size_t j=0;j<s->sim.player_count;j++) if (s->sim.players[j].id==c->owner && s->sim.players[j].name) owner=s->sim.players[j].name;
+                        snprintf(line,sizeof line,"%s - %s",c->name?c->name:"Structure",owner);
+                    } else snprintf(line,sizeof line,"%s",c->name?c->name:"Structure");
+                    aow_ui_draw_label(u,(aow_rect_t){x+12,y+76,pw-24,20},line,ink);
+                    if (live) {
+                        snprintf(line,sizeof line,"Kind %d  Size %d",(int)c->kind,c->city_size);
+                        aow_ui_draw_label(u,(aow_rect_t){x+12,y+96,pw-24,20},line,ink);
+                    }
+                    break;
+                }
+            }
+            for (size_t i=0;i<s->sim.stack_count;i++) {
+                const aow_sim_stack_t *v=&s->sim.stacks[i];
+                if (v->x!=pos.x || v->y!=pos.y || v->level!=pos.level ||
+                    (fog!=AOW_FOG_VISIBLE && v->owner!=s->sim.active_player)) continue;
+                const char *owner="Unknown";
+                for (size_t j=0;j<s->sim.player_count;j++) if (s->sim.players[j].id==v->owner && s->sim.players[j].name) owner=s->sim.players[j].name;
+                aow_sim_unit_t *first=strategic_lead(s,v);
+                snprintf(line,sizeof line,"%s: %u units",owner,v->unit_count);
+                aow_ui_draw_label(u,(aow_rect_t){x+12,y+118,pw-24,20},line,ink);
+                if (first) {
+                    snprintf(line,sizeof line,"Lead HP %d/%d MP %d/%d",first->hp,first->max_hp,first->mp,first->max_mp);
+                    aow_ui_draw_label(u,(aow_rect_t){x+12,y+138,pw-24,20},line,ink);
+                }
+                for (size_t j=0;j<v->unit_count && j<AOW_SIM_STACK_MAX;j++) {
+                    uint32_t n=v->unit_indices[j];
+                    if (n<s->sim.unit_count && s->sim.units[n].owner==s->sim.active_player &&
+                        s->sim.units[n].hero_index>=0 && (size_t)s->sim.units[n].hero_index<s->sim.hero_count) {
+                        hero_idx=s->sim.units[n].hero_index; break;
+                    }
+                }
+                break;
+            }
+        }
+        u->item_count=0;
+        if (!was_inspecting && !draw) { u->focus=0; u->previous_items=0; }
+        int button_w=(pw-28)/2;
+        if (city_idx<s->sim.city_count && s->sim.cities[city_idx].kind==AOW_STRUCTURE_CITY &&
+            s->sim.cities[city_idx].owner==s->sim.active_player &&
+            aow_ui_button(u,(aow_rect_t){x+10,y+ph-50,button_w,20},"Open City")) {
+            s->city.index=city_idx; st->inspect_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_CITY);
+        }
+        if (hero_idx>=0 && aow_ui_button(u,(aow_rect_t){x+18+button_w,y+ph-50,button_w,20},"Inspect Hero")) {
+            s->hero.index=(size_t)hero_idx; st->inspect_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
+        }
+        if (aow_ui_button(u,(aow_rect_t){x+(pw-button_w)/2,y+ph-27,button_w,20},"Close")) st->inspect_open=false;
+    }
     if (st->pause_menu_open) {
         int bw=220, bh=300;
         if (bw>(int)w-16) bw=(int)w-16;

@@ -91,6 +91,12 @@ bool aow_ui_ctx_event(aow_ui_ctx_t *c, const union SDL_Event *e)
         break;
     case SDL_MOUSEBUTTONDOWN:
     case SDL_MOUSEBUTTONUP:
+        if (e->type == SDL_MOUSEBUTTONDOWN && e->button.button == SDL_BUTTON_RIGHT) {
+            c->right_clicked = true;
+            pointer_at(c, e->button.x, e->button.y);
+            c->right_x = c->mouse_x; c->right_y = c->mouse_y;
+            return true;
+        }
         if (e->button.button != SDL_BUTTON_LEFT) return false;
         pointer_at(c, e->button.x, e->button.y);
         c->down = e->type == SDL_MOUSEBUTTONDOWN;
@@ -142,6 +148,7 @@ void aow_ui_ctx_end(aow_ui_ctx_t *c)
         if (c->focus >= c->item_count || c->focus < 0) c->focus = 0;
     }
     c->clicked = c->touch_tap = c->confirm = c->cancel = c->backspace = false;
+    c->right_clicked = false;
     c->direction_x = c->direction_y = c->wheel = 0;
     memset(c->text_input, 0, sizeof c->text_input);
 }

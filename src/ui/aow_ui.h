@@ -79,6 +79,8 @@ typedef struct {
     aow_ui_asset_t *genericb;
     int ui_scale;
     int32_t mouse_x, mouse_y, click_x, click_y;
+    bool right_clicked;
+    int32_t right_x, right_y;
     bool mouse_valid, clicked, down, touch_tap, confirm, cancel;
     int direction_x, direction_y, wheel;
     int focus, item_count, previous_items, drag_item;
@@ -191,6 +193,9 @@ typedef struct {
     aow_sim_pos_t hover, selection;
     aow_rect_t minimap_rect;
     bool show_minimap, show_grid, pause_menu_open;
+    bool inspect_open;
+    aow_sim_pos_t inspect_pos;
+    int32_t inspect_x, inspect_y;
 } aow_ui_strategic_state_t;
 
 typedef struct { size_t index; int scroll, tab; } aow_ui_detail_state_t;
