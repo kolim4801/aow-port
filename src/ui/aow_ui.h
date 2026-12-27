@@ -215,6 +215,8 @@ typedef struct {
     aow_rect_t minimap_rect;
     bool show_minimap, show_grid, pause_menu_open;
     bool inspect_open;
+    bool story_modal_open;
+    aow_sim_story_popup_t story_modal;
     bool tome_open;
     int tome_tab;       /* 0=Units, 1=Spells, 2=Abilities, 3=Terrain, 4=Structures */
     int tome_scroll;

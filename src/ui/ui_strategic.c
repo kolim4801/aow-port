@@ -1076,7 +1076,53 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     bool was_paused=st->pause_menu_open;
     bool was_inspecting=st->inspect_open;
     bool was_tome=st->tome_open;
+    bool was_story=st->story_modal_open;
     bool consumed_cancel=false;
+    if (!draw) {
+        char ev_song[128] = {0}, ev_sample[128] = {0};
+        if (aow_sim_take_event_audio(&s->sim, ev_song, sizeof ev_song,
+                                     ev_sample, sizeof ev_sample)) {
+            if (ev_song[0] && s->audio) {
+                if (!aow_audio_play_music_track(s->audio, ev_song, 0.5f, true) &&
+                    strncmp(ev_song, "Songs/", 6) != 0) {
+                    char full_song[192];
+                    snprintf(full_song, sizeof full_song, "Songs/%s", ev_song);
+                    (void)aow_audio_play_music_track(s->audio, full_song, 0.5f, true);
+                }
+            }
+            if (ev_sample[0]) {
+                if (s->vfs && aow_vfs_exists(s->vfs, ev_sample)) {
+                    aow_ui_session_play_ui_sfx(s, ev_sample);
+                } else if (strncmp(ev_sample, "Sfx/", 4) != 0) {
+                    char full_sfx[192];
+                    snprintf(full_sfx, sizeof full_sfx, "Sfx/%s", ev_sample);
+                    if (s->vfs && aow_vfs_exists(s->vfs, full_sfx)) {
+                        aow_ui_session_play_ui_sfx(s, full_sfx);
+                    } else {
+                        snprintf(full_sfx, sizeof full_sfx, "Sfx/Events/%s", ev_sample);
+                        aow_ui_session_play_ui_sfx(s, full_sfx);
+                    }
+                } else {
+                    aow_ui_session_play_ui_sfx(s, ev_sample);
+                }
+            }
+        }
+        if (!st->story_modal_open && !st->pause_menu_open &&
+            aow_sim_pop_story_popup(&s->sim, &st->story_modal)) {
+            st->story_modal_open = true;
+            st->inspect_open = false;
+            st->tome_open = false;
+            was_story = false;
+            aow_ui_session_play_ui_sfx(s, "Sfx/Events/Message.WAV");
+        }
+    }
+    if (!draw && st->story_modal_open && (u->cancel || u->confirm)) {
+        st->story_modal_open=false;
+        u->cancel=false;
+        u->confirm=false;
+        consumed_cancel=true;
+        aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+    }
     if (!draw && st->tome_open && u->cancel) {
         st->tome_open=false; u->cancel=false; consumed_cancel=true;
     }
@@ -1125,7 +1171,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             (uint32_t)pos.x>=s->sim.map.levels[pos.level].width ||
             (uint32_t)pos.y>=s->sim.map.levels[pos.level].height) st->inspect_open=false;
     }
-    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open;
+    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open || was_story || st->story_modal_open;
     if (!draw && !block_background) {
         if (u->wheel && u->mouse_valid && u->mouse_x>=map_inner.x && u->mouse_y>=map_inner.y &&
             u->mouse_x<map_inner.x+map_inner.w && u->mouse_y<map_inner.y+map_inner.h) {
@@ -1796,6 +1842,71 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     if (st->tome_open && (draw || was_tome)) strategic_tome(s,(int)w,(int)h);
+    if (st->story_modal_open && (draw || was_story)) {
+        int bw=(int)w<460?(int)w-16:440, bh=(int)h<300?(int)h-16:280;
+        if (bw<120) bw=(int)w>16?(int)w-16:(int)w;
+        if (bh<120) bh=(int)h>16?(int)h-16:(int)h;
+        int bx=((int)w-bw)/2, by=((int)h-bh)/2;
+        aow_rect_t box={bx,by,bw,bh};
+        float fade=st->modal_fade<0.0f?0.0f:st->modal_fade>1.0f?1.0f:st->modal_fade;
+        if (draw) {
+            aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},
+                              (aow_color_t){0,0,0,(uint8_t)(145.0f*fade)});
+            aow_ui_draw_panel(u,box,(aow_color_t){48,44,36,255});
+            aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+            aow_ui_draw_panel(u,(aow_rect_t){bx+8,by+8,bw-16,28},(aow_color_t){154,126,64,255});
+            aow_ui_asset_t *ev_icons=&s->assets[AOW_UI_ASSET_EVENTICN];
+            int tx=bx+14;
+            if (ev_icons->loaded && ev_icons->library.slot_count) {
+                uint32_t slot=st->story_modal.event_type==AOW_EVENT_SIGN?18u:
+                    st->story_modal.event_type==AOW_EVENT_TUTORIAL?12u:0u;
+                (void)aow_ui_draw_asset_slot(u,ev_icons,slot%ev_icons->library.slot_count,
+                                             (aow_rect_t){bx+12,by+12,28,20});
+                tx=bx+44;
+            }
+            const char *heading=st->story_modal.title[0]?st->story_modal.title:"Event";
+            strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,
+                                 (aow_rect_t){tx,by+10,bx+bw-12-tx,24},
+                                 heading,(aow_color_t){38,28,16,255});
+            aow_rect_t text_box={bx+14,by+44,bw-28,bh-92};
+            aow_ui_draw_panel(u,text_box,(aow_color_t){30,27,22,235});
+            aow_color_t body_ink={240,228,196,255};
+            int line_h=aow_ui_scaled(u,18);
+            if (line_h<12) line_h=12;
+            int max_lines=text_box.h/line_h;
+            const char *cur=st->story_modal.body;
+            int row=0;
+            while (cur && *cur && row<max_lines) {
+                while (*cur==' ' || *cur=='\r' || *cur=='\n') ++cur;
+                if (!*cur) break;
+                char line_buf[256];
+                size_t len=0, last_space=0;
+                while (cur[len] && cur[len]!='\r' && cur[len]!='\n' && len+1<sizeof line_buf) {
+                    line_buf[len]=cur[len];
+                    line_buf[len+1]='\0';
+                    if (aow_ui_measure_text(u,NULL,line_buf)>text_box.w-12) break;
+                    if (cur[len]==' ') last_space=len;
+                    ++len;
+                }
+                if (cur[len] && cur[len]!=' ' && cur[len]!='\r' && cur[len]!='\n' && last_space)
+                    len=last_space;
+                if (!len && *cur) len=1;
+                memcpy(line_buf,cur,len);
+                line_buf[len]='\0';
+                aow_ui_draw_label(u,(aow_rect_t){text_box.x+6,text_box.y+row*line_h+2,text_box.w-12,line_h},
+                                  line_buf,body_ink);
+                cur+=len;
+                ++row;
+            }
+        }
+        u->item_count=0;
+        if (!was_story && !draw) { u->focus=0; u->previous_items=0; }
+        int ok_w=bw<120?bw-20:96;
+        if (aow_ui_button(u,(aow_rect_t){bx+(bw-ok_w)/2,by+bh-38,ok_w,28},"OK")) {
+            if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+            st->story_modal_open=false;
+        }
+    }
     if (st->pause_menu_open) {
         int bw=220, bh=300;
         if (bw>(int)w-16) bw=(int)w-16;
@@ -1875,7 +1986,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     if (!draw) {
-        if (st->pause_menu_open || st->inspect_open || st->tome_open) {
+        if (st->pause_menu_open || st->inspect_open || st->tome_open || st->story_modal_open) {
             st->modal_fade += 0.20f;
             if (st->modal_fade > 1.0f) st->modal_fade = 1.0f;
         } else st->modal_fade = 0.0f;

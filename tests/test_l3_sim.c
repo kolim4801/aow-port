@@ -961,7 +961,7 @@ static void test_phase3_world_spells(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
     CHECK(aow_sim_snapshot_export(&sim, &bytes, &size));
-    CHECK(size >= 12 && bytes[8] == 4);
+    CHECK(size >= 12 && bytes[8] == 5);
     CHECK(aow_sim_snapshot_import(&restored, bytes, size, &rules));
     CHECK(restored.hex_overlays[cell] == AOW_HEX_OV_ICE);
     CHECK(restored.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
@@ -1436,10 +1436,66 @@ static void test_simultaneous_turn_intercept(void)
     aow_map_free(&map);
 }
 
+static void test_scenario_events_runtime(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0}, restored = {0};
+    make_map(&map, 1);
+    map.event_count = 5;
+    map.events = aow_calloc(5, sizeof(*map.events));
+    CHECK(map.events);
+    map.events[0] = (aow_map_event_t){.event_id = 1, .type = AOW_EVENT_FLAG_MESSAGE,
+        .trigger_mode = 1, .x = 0, .y = 0, .level = 0, .target_player = 0,
+        .title = aow_strdup("Dawn"), .payload = aow_strdup("Welcome to the realm")};
+    map.events[1] = (aow_map_event_t){.event_id = 2, .type = AOW_EVENT_MESSAGE,
+        .x = 1, .y = 0, .level = 0, .target_player = 0,
+        .title = aow_strdup("Ambush"), .payload = aow_strdup("Beware the pass")};
+    map.events[2] = (aow_map_event_t){.event_id = 3, .type = AOW_EVENT_SIGN,
+        .x = 2, .y = 0, .level = 0, .target_player = 0,
+        .title = aow_strdup("Roadsign"), .payload = aow_strdup("North to Vale")};
+    map.events[3] = (aow_map_event_t){.event_id = 4, .type = AOW_EVENT_SONG,
+        .x = 1, .y = 0, .level = 0, .target_player = 0,
+        .payload = aow_strdup("PERIL.IT")};
+    map.events[4] = (aow_map_event_t){.event_id = 5, .type = AOW_EVENT_SAMPLE,
+        .x = 1, .y = 0, .level = 0, .target_player = 0,
+        .payload = aow_strdup("Info1.WAV")};
+    CHECK(aow_sim_init_from_map(&sim, &map, NULL, 7, false));
+    aow_sim_story_popup_t pop = {0};
+    CHECK(aow_sim_pop_story_popup(&sim, &pop));
+    CHECK(pop.event_type == AOW_EVENT_FLAG_MESSAGE && !strcmp(pop.title, "Dawn"));
+    CHECK(!aow_sim_pop_story_popup(&sim, &pop));
+    aow_sim_check_hex_events(&sim, 0, (aow_sim_pos_t){1, 0, 0});
+    uint8_t *snap = NULL;
+    size_t snap_size = 0;
+    CHECK(aow_sim_snapshot_export(&sim, &snap, &snap_size));
+    CHECK(aow_sim_snapshot_import(&restored, snap, snap_size, NULL));
+    same_hash(&sim, &restored);
+    aow_free(snap);
+    char song[128] = {0}, sfx[128] = {0};
+    CHECK(aow_sim_take_event_audio(&restored, song, sizeof song, sfx, sizeof sfx));
+    CHECK(!strcmp(song, "PERIL.IT") && !strcmp(sfx, "Info1.WAV"));
+    CHECK(!aow_sim_take_event_audio(&restored, song, sizeof song, sfx, sizeof sfx));
+    CHECK(aow_sim_pop_story_popup(&restored, &pop));
+    CHECK(pop.event_type == AOW_EVENT_MESSAGE && !strcmp(pop.title, "Ambush"));
+    aow_sim_check_hex_events(&restored, 0, (aow_sim_pos_t){1, 0, 0});
+    CHECK(!aow_sim_pop_story_popup(&restored, &pop));
+    aow_sim_check_hex_events(&restored, 0, (aow_sim_pos_t){2, 0, 0});
+    CHECK(aow_sim_pop_story_popup(&restored, &pop) && pop.event_type == AOW_EVENT_SIGN);
+    aow_sim_check_hex_events(&restored, 0, (aow_sim_pos_t){2, 0, 0});
+    CHECK(aow_sim_pop_story_popup(&restored, &pop) && pop.event_type == AOW_EVENT_SIGN);
+    restored.players[0].is_ai = true;
+    aow_sim_check_hex_events(&restored, 0, (aow_sim_pos_t){2, 0, 0});
+    CHECK(!aow_sim_pop_story_popup(&restored, &pop));
+    aow_sim_free(&restored);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_scenario_events_runtime();
     test_unit_vision_abilities();
     test_deployment_and_wall_baseline();
     test_tactical_phase1();

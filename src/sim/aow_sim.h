@@ -14,6 +14,7 @@
 #define AOW_SIM_REINFORCEMENTS_MAX 6
 #define AOW_SIM_COMBAT_LOG_MAX 64
 #define AOW_SIM_EVENT_LOG_MAX 16
+#define AOW_SIM_STORY_QUEUE_MAX 8
 #define AOW_SIM_DIPLO_OFFERS_MAX 32
 #define AOW_SIM_NO_ID UINT32_MAX
 
@@ -47,6 +48,14 @@ typedef struct {
     int32_t x, y, level, value;
     char text[64];
 } aow_sim_event_t;
+
+typedef struct {
+    uint8_t event_type;
+    int32_t player;
+    aow_sim_pos_t pos;
+    char title[96];
+    char body[512];
+} aow_sim_story_popup_t;
 
 /* Bits are LSB first. Unit abilities use ability IDs. Spellbooks use ruleset
  * spell-table indices. Shroud uses map-level order, then row-major order. */
@@ -266,6 +275,11 @@ typedef struct {
     /* Observational UI ring buffer, excluded from gameplay hash/snapshot. */
     aow_sim_event_t events[AOW_SIM_EVENT_LOG_MAX];
     size_t event_count;
+    aow_sim_bitset_t event_fired;
+    aow_sim_story_popup_t story_queue[AOW_SIM_STORY_QUEUE_MAX];
+    uint8_t story_head, story_count;
+    char pending_event_song[128];
+    char pending_event_sample[128];
 } aow_sim_t;
 
 typedef enum {
@@ -299,12 +313,12 @@ uint64_t aow_sim_hash_fnv64(const aow_sim_t *sim);
 void aow_sim_hash_sha256(const aow_sim_t *sim, uint8_t out[32]);
 /* Snapshot bytes are released with aow_free. Autosave settings are restored
  * from snapshots but are excluded from the gameplay digests. */
-/* Internal exact-version wire snapshot (AOWSIM01 v4) for PBEM/network sync and determinism tests;
- * intentional exact-version bump from v1 (persistent disk saves use aow_sim_export_save/import_save). */
+/* Internal exact-version wire snapshot (AOWSIM01 v5) for PBEM/network sync and determinism tests;
+ * accepts v1, v4, and v5 (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size);
 bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
                              const aow_ruleset_t *rules);
-/* Clean-room .sav files embed the full AOWSIM01 v4 snapshot, falling back
+/* Clean-room .sav files embed the full AOWSIM01 v5 snapshot, falling back
  * to map state for legacy .asg saves. */
 bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save);
 bool aow_sim_import_save(aow_sim_t *sim, const aow_save_t *save,
@@ -328,6 +342,11 @@ aow_gate_result_t aow_sim_gate_step_guard(const aow_sim_t *sim,
 
 void aow_sim_push_event(aow_sim_t *sim, int32_t player, aow_sim_event_kind_t kind,
                         aow_sim_pos_t pos, int32_t value, const char *text);
+bool aow_sim_pop_story_popup(aow_sim_t *sim, aow_sim_story_popup_t *out);
+bool aow_sim_take_event_audio(aow_sim_t *sim, char *song_out, size_t song_cap,
+                              char *sample_out, size_t sample_cap);
+void aow_sim_check_hex_events(aow_sim_t *sim, int32_t player_id, aow_sim_pos_t pos);
+void aow_sim_check_turn_events(aow_sim_t *sim);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);

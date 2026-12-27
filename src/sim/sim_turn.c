@@ -350,6 +350,127 @@ static bool stack_alive(const aow_sim_t *s, const aow_sim_stack_t *st)
     }
     return false;
 }
+static void push_story_popup(aow_sim_t *s, uint8_t event_type, int32_t player_id,
+                             aow_sim_pos_t where, const char *title, const char *body)
+{
+    if (!s || (!title && !body)) return;
+    if (s->story_count >= AOW_SIM_STORY_QUEUE_MAX) {
+        s->story_head = (uint8_t)((s->story_head + 1u) % AOW_SIM_STORY_QUEUE_MAX);
+        s->story_count = AOW_SIM_STORY_QUEUE_MAX - 1u;
+    }
+    uint8_t slot = (uint8_t)((s->story_head + s->story_count) % AOW_SIM_STORY_QUEUE_MAX);
+    aow_sim_story_popup_t *sp = &s->story_queue[slot];
+    memset(sp, 0, sizeof *sp);
+    sp->event_type = event_type;
+    sp->player = player_id;
+    sp->pos = where;
+    snprintf(sp->title, sizeof sp->title, "%s", title && *title ? title : "Event");
+    snprintf(sp->body, sizeof sp->body, "%s", body ? body : "");
+    s->story_count++;
+}
+
+bool aow_sim_pop_story_popup(aow_sim_t *sim, aow_sim_story_popup_t *out)
+{
+    if (!sim || !out || sim->story_count == 0) return false;
+    *out = sim->story_queue[sim->story_head];
+    memset(&sim->story_queue[sim->story_head], 0, sizeof sim->story_queue[0]);
+    sim->story_head = (uint8_t)((sim->story_head + 1u) % AOW_SIM_STORY_QUEUE_MAX);
+    sim->story_count--;
+    return true;
+}
+
+bool aow_sim_take_event_audio(aow_sim_t *sim, char *song_out, size_t song_cap,
+                              char *sample_out, size_t sample_cap)
+{
+    if (!sim) return false;
+    bool had = sim->pending_event_song[0] != '\0' || sim->pending_event_sample[0] != '\0';
+    if (!had) return false;
+    if (song_out && song_cap)
+        snprintf(song_out, song_cap, "%s", sim->pending_event_song);
+    if (sample_out && sample_cap)
+        snprintf(sample_out, sample_cap, "%s", sim->pending_event_sample);
+    sim->pending_event_song[0] = '\0';
+    sim->pending_event_sample[0] = '\0';
+    return true;
+}
+
+static bool event_targets_player(const aow_map_event_t *ev, int32_t player_id)
+{
+    return ev->target_player == 0 || ev->target_player == 0xffu ||
+           (int32_t)ev->target_player == player_id;
+}
+
+static void fire_map_event(aow_sim_t *s, size_t index, const aow_sim_player_t *p,
+                           aow_sim_pos_t where)
+{
+    const aow_map_event_t *ev = &s->map.events[index];
+    if (ev->type == AOW_EVENT_SIGN) {
+        if (!p->is_ai && ((ev->title && *ev->title) || (ev->payload && *ev->payload)))
+            push_story_popup(s, (uint8_t)ev->type, p->id, where,
+                             ev->title && *ev->title ? ev->title : "Sign",
+                             ev->payload ? ev->payload : "");
+        return;
+    }
+    if (p->is_ai) return;
+    if (bit_get(&s->event_fired, index)) return;
+    bit_set(&s->event_fired, index);
+    switch (ev->type) {
+    case AOW_EVENT_SONG:
+        if (ev->payload && *ev->payload)
+            snprintf(s->pending_event_song, sizeof s->pending_event_song, "%s", ev->payload);
+        break;
+    case AOW_EVENT_SAMPLE:
+        if (ev->payload && *ev->payload)
+            snprintf(s->pending_event_sample, sizeof s->pending_event_sample, "%s", ev->payload);
+        break;
+    case AOW_EVENT_TUTORIAL:
+        if ((ev->title && *ev->title) || (ev->payload && *ev->payload))
+            push_story_popup(s, (uint8_t)ev->type, p->id, where,
+                             ev->title && *ev->title ? ev->title : "Tutorial",
+                             ev->payload ? ev->payload : "");
+        break;
+    case AOW_EVENT_FLAG_MESSAGE:
+    case AOW_EVENT_MESSAGE:
+        if ((ev->title && *ev->title) || (ev->payload && *ev->payload))
+            push_story_popup(s, (uint8_t)ev->type, p->id, where,
+                             ev->title && *ev->title ? ev->title : "Message",
+                             ev->payload ? ev->payload : "");
+        break;
+    default:
+        break;
+    }
+}
+
+void aow_sim_check_hex_events(aow_sim_t *sim, int32_t player_id, aow_sim_pos_t where)
+{
+    if (!sim || !sim->map.events || !sim->event_fired.bits) return;
+    const aow_sim_player_t *p = player(sim, player_id);
+    if (!p || p->is_independent) return;
+    for (size_t i = 0; i < sim->map.event_count && i < sim->event_fired.bit_count; ++i) {
+        const aow_map_event_t *ev = &sim->map.events[i];
+        if (ev->type == AOW_EVENT_OTHER) continue;
+        if (ev->x != where.x || ev->y != where.y || ev->level != where.level) continue;
+        if (!event_targets_player(ev, p->id)) continue;
+        fire_map_event(sim, i, p, where);
+    }
+}
+
+void aow_sim_check_turn_events(aow_sim_t *sim)
+{
+    if (!sim || !sim->map.events || !sim->event_fired.bits) return;
+    const aow_sim_player_t *p = player(sim, sim->active_player);
+    if (!p || p->is_ai || p->is_independent) return;
+    for (size_t i = 0; i < sim->map.event_count && i < sim->event_fired.bit_count; ++i) {
+        const aow_map_event_t *ev = &sim->map.events[i];
+        if (!event_targets_player(ev, p->id)) continue;
+        bool is_dawn_flag = ev->type == AOW_EVENT_FLAG_MESSAGE &&
+            (ev->trigger_mode == 0 || ev->trigger_mode == 1 || (uint32_t)ev->trigger_mode == sim->turn);
+        bool is_start_tut = ev->type == AOW_EVENT_TUTORIAL && ev->x == 0 && ev->y == 0;
+        if (!is_dawn_flag && !is_start_tut) continue;
+        fire_map_event(sim, i, p, (aow_sim_pos_t){ev->x, ev->y, ev->level});
+    }
+}
+
 static bool movement(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p,aow_sim_pos_t goal)
 {
     aow_sim_path_t path={0};
@@ -383,6 +504,7 @@ static bool movement(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p,aow_si
         if(s->battle.active) break;
         if(!moved) move_stack(s,st,to,cost);
         visit(s,st,p);
+        aow_sim_check_hex_events(s,p->id,pos(st));
     } aow_free(path.steps); aow_sim_update_vision(s); return moved_any;
 }
 static const aow_item_def_t *item_def(const aow_sim_t *s,int32_t id)
@@ -627,7 +749,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
 bool aow_sim_exec_cmd(aow_sim_t *s,const aow_sim_cmd_t *cmd)
 { if(!s || !cmd || s->game_over) return false; aow_sim_player_t *p=player(s,cmd->player); if(!p || !p->alive || p->turn_ended || (!s->simultaneous_turns && s->active_player!=p->id)) return false; bool ok; if(s->battle.active) { if(cmd->kind==AOW_CMD_TACTICAL_AUTO_RESOLVE) ok=aow_sim_combat_auto_resolve(s); else if(cmd->kind>=AOW_CMD_TACTICAL_MOVE && cmd->kind<=AOW_CMD_TACTICAL_RETREAT) ok=aow_sim_combat_step(s,cmd); else return false; } else ok=strategic(s,cmd,p); if(ok) s->sim_tick++; return ok; }
 bool aow_sim_end_turn(aow_sim_t *s,int32_t id)
-{ if(!s || s->game_over) return false; aow_sim_player_t *p=player(s,id); if(!p || !p->alive || p->turn_ended || (!s->simultaneous_turns && s->active_player!=id)) return false; p->turn_ended=true; if(s->simultaneous_turns) { bool done=true; for(size_t i=0;i<s->player_count;i++) if(s->players[i].alive && !s->players[i].is_independent && !s->players[i].turn_ended) done=false; if(done) aow_sim_end_round(s); } else { size_t start=(size_t)(p-s->players); for(size_t n=1;n<=s->player_count;n++) { size_t i=(start+n)%s->player_count; if(s->players[i].alive && !s->players[i].is_independent) { if(i<=start) aow_sim_end_round(s); s->active_player=s->players[i].id; break; } } } (void)aow_sim_trigger_autosave(s); return true; }
+{ if(!s || s->game_over) return false; aow_sim_player_t *p=player(s,id); if(!p || !p->alive || p->turn_ended || (!s->simultaneous_turns && s->active_player!=id)) return false; p->turn_ended=true; if(s->simultaneous_turns) { bool done=true; for(size_t i=0;i<s->player_count;i++) if(s->players[i].alive && !s->players[i].is_independent && !s->players[i].turn_ended) done=false; if(done) aow_sim_end_round(s); } else { size_t start=(size_t)(p-s->players); for(size_t n=1;n<=s->player_count;n++) { size_t i=(start+n)%s->player_count; if(s->players[i].alive && !s->players[i].is_independent) { if(i<=start) aow_sim_end_round(s); s->active_player=s->players[i].id; if(!s->game_over) aow_sim_check_turn_events(s); break; } } } (void)aow_sim_trigger_autosave(s); return true; }
 
 bool aow_sim_end_round(aow_sim_t *s)
 {
@@ -741,5 +863,6 @@ bool aow_sim_end_round(aow_sim_t *s)
         if((s->map.victory_condition==AOW_VICTORY_GOLD && p->gold>=s->map.victory_gold) || (s->map.victory_condition==AOW_VICTORY_MANA && p->mana>=s->map.victory_mana)) { s->game_over=true; s->winner_player=p->id; }
     }
     if(total>=2 && alive<=1) { s->game_over=true; s->winner_player=last; }
+    if(!s->game_over && s->simultaneous_turns) aow_sim_check_turn_events(s);
     aow_sim_update_vision(s); return true;
 }

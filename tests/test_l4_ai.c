@@ -436,7 +436,7 @@ static bool test_diplomacy_offers(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     sim.active_player = 1;
     CHECK(aow_sim_snapshot_export(&sim, &snapshot, &size));
-    CHECK(size >= 12 && snapshot[8] == 4 && snapshot[9] == 0 && snapshot[10] == 0 && snapshot[11] == 0);
+    CHECK(size >= 12 && snapshot[8] == 5 && snapshot[9] == 0 && snapshot[10] == 0 && snapshot[11] == 0);
     CHECK(aow_sim_snapshot_import(&restored, snapshot, size, NULL));
     CHECK(restored.diplo_offer_count == sim.diplo_offer_count &&
           restored.next_offer_id == sim.next_offer_id);

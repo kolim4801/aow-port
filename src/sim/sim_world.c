@@ -142,6 +142,7 @@ void aow_sim_free(aow_sim_t *s)
     aow_free(s->hex_overlays); s->hex_overlays = NULL;
     aow_free(s->hex_overlay_owner); s->hex_overlay_owner = NULL;
     aow_free(s->hex_overlay_spell); s->hex_overlay_spell = NULL;
+    aow_free(s->event_fired.bits); s->event_fired.bits = NULL; s->event_fired.bit_count = 0;
     for (i = 0; i < s->unit_count; ++i) aow_free(s->units[i].abilities.bits);
     for (i = 0; i < s->player_count; ++i) {
         aow_free(s->players[i].name); aow_free(s->players[i].unlocked_spells.bits);
@@ -310,6 +311,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
             t.players[i].leader_alive = t.units[m->leader_unit_idx].hp > 0;
         }
     }
+    if (!bit_init(&t.event_fired, map->event_count)) goto fail;
     for (i = 0; i < t.city_count; ++i) aow_sim_update_city_morale(&t, &t.cities[i]);
     for (i = 0; i < t.player_count; ++i) if (t.players[i].alive) {
         aow_sim_player_t *p = &t.players[i];
@@ -317,7 +319,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         if (t.turn == 1 && !p->is_independent && p->mana == 0 && p->leader_alive && p->power_income > 0)
             p->mana = p->power_income;
     }
-    aow_sim_update_vision(&t); aow_sim_free(out); *out = t; return true;
+    aow_sim_update_vision(&t); aow_sim_check_turn_events(&t); aow_sim_free(out); *out = t; return true;
 fail:
     aow_sim_free(&t); return false;
 }
@@ -547,6 +549,18 @@ static void feed_sim(sim_feeder_t *f, const aow_sim_t *s)
         U32(offer->id); U32(offer->turn_sent); I32(offer->from_player); I32(offer->to_player);
         I32(offer->amount); I32(offer->kind); U8(offer->pending);
     }
+    BITS(s->event_fired);
+    U8(s->story_count);
+    for (size_t i = 0; i < s->story_count && i < AOW_SIM_STORY_QUEUE_MAX; ++i) {
+        const aow_sim_story_popup_t *sp =
+            &s->story_queue[(s->story_head + i) % AOW_SIM_STORY_QUEUE_MAX];
+        U8(sp->event_type); I32(sp->player);
+        I32(sp->pos.x); I32(sp->pos.y); I32(sp->pos.level);
+        feed_bytes(f, sp->title, strlen(sp->title) + 1);
+        feed_bytes(f, sp->body, strlen(sp->body) + 1);
+    }
+    feed_bytes(f, s->pending_event_song, strlen(s->pending_event_song) + 1);
+    feed_bytes(f, s->pending_event_sample, strlen(s->pending_event_sample) + 1);
 }
 uint64_t aow_sim_hash_fnv64(const aow_sim_t *sim)
 {
@@ -1089,6 +1103,34 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
         BOOL(offer->pending);
     }
     } else if (io->r) { s->diplo_offer_count = 0; s->next_offer_id = 1; }
+    if (io->version >= 5) {
+        REQUIRE(snapshot_bits(io, &s->event_fired));
+        U8(s->story_head); U8(s->story_count);
+        REQUIRE(s->story_head < AOW_SIM_STORY_QUEUE_MAX &&
+                s->story_count <= AOW_SIM_STORY_QUEUE_MAX);
+        EACH(i, AOW_SIM_STORY_QUEUE_MAX) {
+            aow_sim_story_popup_t *sp = &s->story_queue[i];
+            U8(sp->event_type); I32(sp->player);
+            I32(sp->pos.x); I32(sp->pos.y); I32(sp->pos.level);
+            BYTES(sp->title, sizeof sp->title);
+            BYTES(sp->body, sizeof sp->body);
+            if (io->r) {
+                sp->title[sizeof sp->title - 1] = '\0';
+                sp->body[sizeof sp->body - 1] = '\0';
+            }
+        }
+        BYTES(s->pending_event_song, sizeof s->pending_event_song);
+        BYTES(s->pending_event_sample, sizeof s->pending_event_sample);
+        if (io->r) {
+            s->pending_event_song[sizeof s->pending_event_song - 1] = '\0';
+            s->pending_event_sample[sizeof s->pending_event_sample - 1] = '\0';
+        }
+    } else if (io->r) {
+        REQUIRE(bit_init(&s->event_fired, s->map.event_count));
+        s->story_head = s->story_count = 0;
+        s->pending_event_song[0] = '\0';
+        s->pending_event_sample[0] = '\0';
+    }
     return true;
 }
 
@@ -1107,7 +1149,7 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
 #undef FIELD
 #undef REQUIRE
 
-/* Internal wire snapshots export AOWSIM01 v4 and import v1 or v4 for PBEM/network sync
+/* Internal wire snapshots export AOWSIM01 v5 and import v1, v4, or v5 for PBEM/network sync
  * and determinism tests (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
 {
@@ -1115,8 +1157,8 @@ bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
     if (!sim || !out || !size) return false;
     aow_sim_t view = *sim;
     aow_writer_init(&w);
-    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 4) ||
-        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 4}, &view) || aow_writer_error(&w)) {
+    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 5) ||
+        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 5}, &view) || aow_writer_error(&w)) {
         aow_writer_destroy(&w);
         return false;
     }
@@ -1134,7 +1176,7 @@ bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
     if (!sim || !data) return false;
     aow_reader_init(&r, data, size);
     if (!aow_reader_read_bytes(&r, magic, sizeof magic) || memcmp(magic, "AOWSIM01", 8) ||
-        !aow_reader_read_u32(&r, &version) || (version != 1 && version != 4) ||
+        !aow_reader_read_u32(&r, &version) || (version != 1 && version != 4 && version != 5) ||
         !snapshot_state(&(snapshot_io_t){.r = &r, .version = version}, &t) ||
         aow_reader_error(&r) || aow_reader_remaining(&r) != 0) {
         aow_sim_free(&t);
