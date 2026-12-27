@@ -587,13 +587,6 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_rect_t crest={ev_rect.x+side_w-58,cy+6,46,54};
         aow_ui_draw_panel(u,crest,(aow_color_t){56,65,48,255});
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),crest);
-        if (ev_rect.h>=288) {
-            strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
-            aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+142,side_w-20,28},(aow_color_t){23,34,22,255});
-            (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_EVENTICN],0,(aow_rect_t){ev_rect.x+14,ev_rect.y+147,18,18});
-            snprintf(info,sizeof info,"Day %" PRIu32 " dawns",s->sim.turn);
-            aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+33,ev_rect.y+144,side_w-44,24},info,(aow_color_t){246,235,201,255});
-        }
         aow_ui_draw_panel(u,bar_rect,(aow_color_t){68,76,56,255});
         if (tb->loaded) {
             (void)aow_ui_draw_asset_slot(u,tb,0,(aow_rect_t){0,map_pane_h,49,48});
@@ -610,7 +603,41 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
         strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
     }
+    int max_y=ev_rect.y+ev_rect.h-124, row_y=ev_rect.y+142, row_h=28;
+    if (row_y+row_h<=max_y) {
+        if (draw) strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
+        int row=0;
+        for (size_t i=s->sim.event_count; i>0 && row<3; --i) {
+            const aow_sim_event_t *ev=&s->sim.events[i-1];
+            if (ev->player!=s->sim.active_player) continue;
+            aow_rect_t r={ev_rect.x+10,row_y+row*row_h,side_w-20,row_h};
+            if (r.y+r.h>max_y) break;
+            if (aow_ui_button(u,r,"")) {
+                if (ev->kind==AOW_SIM_EV_RESEARCH_DONE) aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK);
+                if (ev->x>=0 && ev->y>=0 && ev->level>=0 && ev->level<s->sim.map.level_count && ev->level<AOW_MAP_MAX_LEVELS) {
+                    double x,y;
+                    s->sim.map.viewed_layer=(uint8_t)ev->level;
+                    st->selection=(aow_sim_pos_t){ev->x,ev->y,ev->level};
+                    aow_camera_hex_to_world(&s->renderer.camera,ev->x,ev->y,&x,&y);
+                    aow_camera_pan_to(&s->renderer.camera,x,y,true);
+                }
+            }
+            if (draw) {
+                aow_ui_asset_t *icons=&s->assets[AOW_UI_ASSET_EVENTICN];
+                aow_ui_draw_panel(u,r,(aow_color_t){23,34,22,255});
+                if (icons->loaded && icons->library.slot_count)
+                    (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)ev->kind%icons->library.slot_count,(aow_rect_t){r.x+4,r.y+5,18,18});
+                aow_ui_draw_label(u,(aow_rect_t){r.x+23,r.y+2,r.w-24,24},ev->text,(aow_color_t){246,235,201,255});
+            }
+            ++row;
+        }
+        if (!row && draw && row_y+row_h<=max_y) {
+            snprintf(info,sizeof info,"Day %" PRIu32 " dawns",s->sim.turn);
+            aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+144,side_w-20,24},info,(aow_color_t){246,235,201,255});
+        }
+    }
     for (int i=0;i<3;i++) {
+
         aow_rect_t button={wm_rect.x+side_w-22,wm_rect.y+42+i*20,15,15};
         uint8_t bit=(uint8_t)(1u << i);
         if (aow_ui_button(u,button,"")) st->map.minimap_filters ^= bit;

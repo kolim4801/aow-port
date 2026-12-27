@@ -13,6 +13,7 @@
 #define AOW_SIM_TACTICAL_HEIGHT 58
 #define AOW_SIM_REINFORCEMENTS_MAX 6
 #define AOW_SIM_COMBAT_LOG_MAX 64
+#define AOW_SIM_EVENT_LOG_MAX 16
 #define AOW_SIM_NO_ID UINT32_MAX
 
 typedef enum { AOW_RANK_NONE, AOW_RANK_SILVER, AOW_RANK_GOLD } aow_unit_rank_t;
@@ -22,6 +23,19 @@ typedef enum {
 } aow_equipment_slot_t;
 
 typedef struct { int32_t x, y, level; } aow_sim_pos_t;
+typedef enum {
+    AOW_SIM_EV_SITE_GOLD, AOW_SIM_EV_SITE_MANA, AOW_SIM_EV_SITE_ITEM,
+    AOW_SIM_EV_CITY_CAPTURED, AOW_SIM_EV_RESEARCH_DONE, AOW_SIM_EV_PROD_DONE,
+    AOW_SIM_EV_MIGRATE_DONE, AOW_SIM_EV_HERO_LEVELUP
+} aow_sim_event_kind_t;
+typedef struct {
+    uint32_t turn;
+    int32_t player;
+    aow_sim_event_kind_t kind;
+    int32_t x, y, level, value;
+    char text[64];
+} aow_sim_event_t;
+
 /* Bits are LSB first. Unit abilities use ability IDs. Spellbooks use ruleset
  * spell-table indices. Shroud uses map-level order, then row-major order. */
 typedef struct { uint8_t *bits; size_t bit_count; } aow_sim_bitset_t;
@@ -196,6 +210,9 @@ typedef struct {
     aow_tactical_battle_t battle;
     aow_ngplus_carryover_t ngplus;
     aow_campaign_session_t campaign;
+    /* Observational UI ring buffer, excluded from gameplay hash/snapshot. */
+    aow_sim_event_t events[AOW_SIM_EVENT_LOG_MAX];
+    size_t event_count;
 } aow_sim_t;
 
 typedef enum {
@@ -252,6 +269,9 @@ uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *sta
 uint8_t aow_sim_stack_capabilities(const aow_sim_t *sim, const aow_sim_stack_t *stack);
 aow_gate_result_t aow_sim_gate_step_guard(const aow_sim_t *sim,
     aow_turn_progress_t before, aow_turn_progress_t after, bool legal, bool replanned);
+
+void aow_sim_push_event(aow_sim_t *sim, int32_t player, aow_sim_event_kind_t kind,
+                        aow_sim_pos_t pos, int32_t value, const char *text);
 
 /* Entry points for later turn, combat, and campaign execution. */
 bool aow_sim_exec_cmd(aow_sim_t *sim, const aow_sim_cmd_t *cmd);

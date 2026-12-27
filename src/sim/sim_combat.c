@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sim/aow_sim.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <ctype.h>
 
@@ -108,7 +109,7 @@ static void award(aow_sim_t *s, aow_sim_unit_t *u, int xp)
     if (rank > u->rank) { int bonus = (rank == AOW_RANK_GOLD ? 2 : 1) - (u->rank == AOW_RANK_GOLD ? 2 : u->rank == AOW_RANK_SILVER ? 1 : 0); u->max_hp += bonus; u->hp += bonus; u->rank = rank; }
     if (u->hero_index >= 0 && (size_t)u->hero_index < s->hero_count) {
         aow_sim_hero_t *h = &s->heroes[u->hero_index]; h->xp += xp;
-        while (h->level >= 0 && h->level < 255 && h->xp >= aow_hero_xp_for_level((uint8_t)(h->level + 1))) { ++h->level; h->skill_points += 10; }
+        while (h->level >= 0 && h->level < 255 && h->xp >= aow_hero_xp_for_level((uint8_t)(h->level + 1))) { ++h->level; h->skill_points += 10; aow_sim_push_event(s,u->owner,AOW_SIM_EV_HERO_LEVELUP,(aow_sim_pos_t){u->x,u->y,u->level},h->level,"Hero level up"); }
     }
 }
 static void log_event(aow_tactical_battle_t *b, const aow_sim_cmd_t *c, int value)
@@ -260,6 +261,7 @@ bool aow_sim_combat_end(aow_sim_t *s, aow_combat_result_t result)
             }
         }
         if (city) {
+            if (city->owner != b->attacker_player) { char msg[64]; snprintf(msg,sizeof msg,"Captured %s",city->name && *city->name ? city->name : "city"); aow_sim_push_event(s,b->attacker_player,AOW_SIM_EV_CITY_CAPTURED,(aow_sim_pos_t){city->x,city->y,city->level},city->city_size,msg); }
             city->owner = b->attacker_player;
             if (city->structure_index < s->map.structure_count)
                 s->map.structures[city->structure_index].owner_player = (uint8_t)b->attacker_player;

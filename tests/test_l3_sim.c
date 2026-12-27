@@ -655,8 +655,51 @@ static void test_owner_corpus(void)
     aow_vfs_destroy(vfs);
 }
 
-int main(void)
+static void test_event_log_ring_and_site_events(void)
 {
+    aow_sim_t sim = {0};
+    for (int i=0; i<20; ++i) {
+        sim.turn=(uint32_t)i;
+        aow_sim_push_event(&sim, 2, AOW_SIM_EV_SITE_GOLD, (aow_sim_pos_t){i,1,0}, i, "gold");
+    }
+    CHECK(sim.event_count == AOW_SIM_EVENT_LOG_MAX);
+    for (int i=0; i<AOW_SIM_EVENT_LOG_MAX; ++i) {
+        CHECK(sim.events[i].turn == (uint32_t)(i+4));
+        CHECK(sim.events[i].value == i+4 && sim.events[i].x == i+4);
+    }
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    make_map(&map, 1);
+    map.structure_count=1;
+    map.structures=aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind=AOW_STRUCTURE_CITY;
+    map.structures[0].x=2; map.structures[0].y=3;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    memset(&sim, 0, sizeof sim);
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1234, false));
+    sim.cities[0].action=AOW_CITY_PRODUCE;
+    sim.cities[0].production_cost_remaining=1;
+    sim.cities[0].production_unit_id=rules.units[0].resource.id;
+    CHECK(aow_sim_end_round(&sim));
+    bool found=false;
+    for (size_t i=0; i<sim.event_count; ++i) {
+        const aow_sim_event_t *ev=&sim.events[i];
+        if (ev->kind==AOW_SIM_EV_PROD_DONE) {
+            CHECK(ev->player==sim.cities[0].owner && ev->x==2 && ev->y==3 && ev->level==sim.cities[0].level);
+            found=true;
+        }
+    }
+    CHECK(found);
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
+int main(void)
+
+{
+    test_event_log_ring_and_site_events();
     test_multilayer_pathfinding_and_gate_guard();
     test_strategic_turn_economy_magic_diplomacy_heroes();
     test_tactical_combat_and_fast_combat_determinism();

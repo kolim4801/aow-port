@@ -2,6 +2,7 @@
 #include "sim/aow_sim.h"
 #include "platform/aow_platform.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,7 +15,22 @@ const aow_hex_t aow_sim_def_pos[6][AOW_SIM_STACK_MAX] = {
     {{28,28},{30,27},{26,29},{32,26},{28,30},{34,27},{30,29},{32,28}}
 };
 
+void aow_sim_push_event(aow_sim_t *sim, int32_t player, aow_sim_event_kind_t kind,
+                        aow_sim_pos_t pos, int32_t value, const char *text)
+{
+    if (!sim) return;
+    if (sim->event_count >= AOW_SIM_EVENT_LOG_MAX) {
+        memmove(sim->events, sim->events + 1, (AOW_SIM_EVENT_LOG_MAX - 1) * sizeof sim->events[0]);
+        sim->event_count = AOW_SIM_EVENT_LOG_MAX - 1;
+    }
+    aow_sim_event_t *ev = &sim->events[sim->event_count++];
+    *ev = (aow_sim_event_t){.turn=sim->turn, .player=player, .kind=kind,
+                            .x=pos.x, .y=pos.y, .level=pos.level, .value=value};
+    snprintf(ev->text, sizeof ev->text, "%s", text ? text : "");
+}
+
 static bool bit_init(aow_sim_bitset_t *b, size_t n)
+
 {
     if (n > SIZE_MAX - 7u) return false;
     b->bit_count = n;

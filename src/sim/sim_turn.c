@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sim/aow_sim.h"
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 
 static aow_sim_player_t *player(aow_sim_t *s, int32_t id)
@@ -66,11 +67,14 @@ static bool summon_adjacent(aow_sim_t *s, int32_t own, int32_t id, aow_sim_pos_t
 static void visit(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p)
 {
     for(size_t i=0;i<s->city_count;i++) { aow_sim_city_t *c=&s->cities[i]; if(!at(c->x,c->y,c->level,pos(st)) || c->razed) continue;
-        if(c->kind==AOW_STRUCTURE_CITY || c->kind==AOW_STRUCTURE_PRODUCTION) { if(c->owner!=p->id) { owner(s,c,p->id); morale(s,c); } }
+        if(c->kind==AOW_STRUCTURE_CITY || c->kind==AOW_STRUCTURE_PRODUCTION) { if(c->owner!=p->id) { char msg[64]; snprintf(msg,sizeof msg,"Captured %s",c->name && *c->name ? c->name : "site"); owner(s,c,p->id); morale(s,c); aow_sim_push_event(s,p->id,AOW_SIM_EV_CITY_CAPTURED,pos(st),c->city_size,msg); } }
         if(!c->explored && (c->kind==AOW_STRUCTURE_EXPLORATION || c->kind==AOW_STRUCTURE_ITEM_SITE || c->kind==AOW_STRUCTURE_DUNGEON || c->kind==AOW_STRUCTURE_ITEM)) {
             c->explored=true; uint32_t r=aow_rng_next_range_u32(&s->rng,0,3); aow_sim_hero_t *h=NULL;
             for(size_t j=0;j<st->unit_count;j++) { uint32_t n=st->unit_indices[j]; if(n<s->unit_count && s->units[n].hp>0 && s->units[n].hero_index>=0 && (size_t)s->units[n].hero_index<s->hero_count) { h=&s->heroes[s->units[n].hero_index]; break; } }
-            if(r==0 || !h) p->gold+=(int32_t)aow_rng_next_range_u32(&s->rng,30,101); else if(r==1) p->mana+=(int32_t)aow_rng_next_range_u32(&s->rng,15,51); else { h->xp+=20; for(size_t k=0;k<AOW_SIM_BACKPACK_SLOTS;k++) if(h->backpack[k]<0) { h->backpack[k]=s->rules && s->rules->item_count?s->rules->items[aow_rng_next_range_u32(&s->rng,0,(uint32_t)s->rules->item_count)].id:0; break; } }
+            if(r==0 || !h) { int32_t gold=(int32_t)aow_rng_next_range_u32(&s->rng,30,101); char msg[64]; p->gold+=gold; snprintf(msg,sizeof msg,"Found %d gold",gold); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_GOLD,pos(st),gold,msg); }
+            else if(r==1) { int32_t mana=(int32_t)aow_rng_next_range_u32(&s->rng,15,51); char msg[64]; p->mana+=mana; snprintf(msg,sizeof msg,"Found %d mana",mana); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_MANA,pos(st),mana,msg); }
+            else { h->xp+=20; for(size_t k=0;k<AOW_SIM_BACKPACK_SLOTS;k++) if(h->backpack[k]<0) { h->backpack[k]=s->rules && s->rules->item_count?s->rules->items[aow_rng_next_range_u32(&s->rng,0,(uint32_t)s->rules->item_count)].id:0; char msg[64]; snprintf(msg,sizeof msg,"Found item %d",h->backpack[k]); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_ITEM,pos(st),h->backpack[k],msg); break; } }
+
         }
     }
 }
@@ -211,7 +215,7 @@ bool aow_sim_end_round(aow_sim_t *s)
             if(p->research_remaining<=0) {
                 size_t index=0;
                 if(!spell(s,p->researching_spell_id,&index) && p->unlocked_spells.bit_count) index=(size_t)p->researching_spell_id%p->unlocked_spells.bit_count;
-                bit_set(&p->unlocked_spells,index); p->research_pool+=surplus; p->researching_spell_id=-1;
+                char msg[64]; snprintf(msg,sizeof msg,"Researched spell %d",p->researching_spell_id); aow_sim_push_event(s,p->id,AOW_SIM_EV_RESEARCH_DONE,(aow_sim_pos_t){-1,-1,-1},p->researching_spell_id,msg); bit_set(&p->unlocked_spells,index); p->research_pool+=surplus; p->researching_spell_id=-1;
             }
         } else p->research_pool+=alloc.research;
         int64_t unit_upkeep=0;
@@ -240,9 +244,9 @@ bool aow_sim_end_round(aow_sim_t *s)
         aow_city_rules_state_t cs=city_state(c); c->population+=aow_city_growth(&cs,race);
         if(c->action==AOW_CITY_PRODUCE) {
             int32_t production=10+c->city_size*10; c->production_cost_remaining-=production;
-            if(c->production_cost_remaining<=0) { (void)spawn(s,c->owner,c->production_unit_id,(aow_sim_pos_t){c->x,c->y,c->level}); c->action=AOW_CITY_NONE; c->production_turns=0; c->production_cost_remaining=0; }
+            if(c->production_cost_remaining<=0) { (void)spawn(s,c->owner,c->production_unit_id,(aow_sim_pos_t){c->x,c->y,c->level}); aow_sim_push_event(s,c->owner,AOW_SIM_EV_PROD_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->production_unit_id,"Production complete"); c->action=AOW_CITY_NONE; c->production_turns=0; c->production_cost_remaining=0; }
             else c->production_turns=aow_city_production_turns(c->production_cost_remaining,production);
-        } else if(c->action==AOW_CITY_MIGRATE && --c->migration_turns<=0) { c->race_id=c->migration_target_race; c->action=AOW_CITY_NONE; c->migration_turns=0; }
+        } else if(c->action==AOW_CITY_MIGRATE && --c->migration_turns<=0) { c->race_id=c->migration_target_race; aow_sim_push_event(s,c->owner,AOW_SIM_EV_MIGRATE_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->race_id,"Migration complete"); c->action=AOW_CITY_NONE; c->migration_turns=0; }
         morale(s,c);
         if((c->civil_status==AOW_CIVIL_UNRULY || c->civil_status==AOW_CIVIL_UNREST) && aow_city_rebellion(&s->rng,c->civil_status)) c->anarchy=true;
     }
