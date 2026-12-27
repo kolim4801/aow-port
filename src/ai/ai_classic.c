@@ -208,6 +208,10 @@ static bool ai_wants_war(const aow_ai_turn_t *turn, const aow_sim_player_t *othe
             }
     }
     if (threat_out) *threat_out = threat;
+    if (aow_sim_global_spell_active(sim, "Harmony") && threat < 70)
+        return false;
+    if (aow_sim_global_spell_active(sim, "Hatred"))
+        return difference >= 2 || threat >= 20;
     return difference >= 4 || (difference >= 2 && threat >= 35);
 }
 
@@ -248,6 +252,23 @@ static void diplomacy(aow_ai_turn_t *turn)
                      offer->kind == AOW_DIPLO_OFFER_TRADE_ITEM ||
                      offer->kind == AOW_DIPLO_OFFER_SURRENDER)
                 accept = true;
+            else if (offer->kind == AOW_DIPLO_OFFER_THREATEN)
+                accept = offer->amount > 0 && own_power < army_strength(sim, other->id) &&
+                    offer->amount <= player->gold / 2;
+            else if (offer->kind == AOW_DIPLO_OFFER_DECLARE_WAR_ON) {
+                const aow_sim_player_t *third = aow_ai_player(sim, offer->amount);
+                accept = third && third->alive && third->id != player->id && third->id != other->id &&
+                    player->diplomacy[other->id] == AOW_DIPLOMACY_ALLIANCE;
+                if (!accept && third && third->alive && third->id != player->id && third->id != other->id)
+                    accept = ai_wants_war(turn, third, NULL) && own_power >= army_strength(sim, third->id);
+            } else if (offer->kind == AOW_DIPLO_OFFER_BREAK_ALLIANCE_WITH) {
+                const aow_sim_player_t *third = aow_ai_player(sim, offer->amount);
+                accept = third && third->alive && third->id != player->id &&
+                    player->diplomacy[other->id] != AOW_DIPLOMACY_WAR &&
+                    own_power < army_strength(sim, other->id);
+            } else if (offer->kind == AOW_DIPLO_OFFER_IMPERSONATE) {
+                accept = false;
+            }
             if ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD ||
                  offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA) && ai_wants_war(turn, other, NULL) &&
                 !(group >= 0 && group == theirs) &&

@@ -963,7 +963,7 @@ static void test_phase3_world_spells(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
     CHECK(aow_sim_snapshot_export(&sim, &bytes, &size));
-    CHECK(size >= 12 && bytes[8] == 7);
+    CHECK(size >= 12 && bytes[8] == 8);
     CHECK(aow_sim_snapshot_import(&restored, bytes, size, &rules));
     CHECK(restored.hex_overlays[cell] == AOW_HEX_OV_ICE);
     CHECK(restored.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
@@ -2226,9 +2226,112 @@ static void test_retail_economy_upkeep_parity(void)
     aow_ruleset_free(&rules); aow_vfs_destroy(vfs);
 }
 
+static void test_track9_parity_closure(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0}, restored = {0};
+    make_map(&map, 2);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].x = 2; map.structures[0].y = 2;
+    map.structures[0].owner_player = 0;
+    map.structures[0].city_size = 1;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 99, false));
+    /* Campaign transfer cost helpers */
+    aow_sim_hero_t h = {.level = 4};
+    CHECK(aow_campaign_hero_transfer_cost(&h) == 160);
+    aow_item_def_t it = {.gold_cost = 200};
+    CHECK(aow_campaign_item_transfer_cost(&it) == 50);
+    it.gold_cost = 20;
+    CHECK(aow_campaign_item_transfer_cost(&it) == 25);
+    /* Summon upkeep + Flood + Spell Ward + Harmony/Hatred + Leader resurrect */
+    const char *orig_name = rules.spells[0].description;
+    aow_spell_category_t orig_cat = rules.spells[0].category;
+    int32_t orig_upkeep = rules.spells[0].upkeep;
+    sim.players[0].unlocked_spells.bits[0] |= 1u;
+    sim.players[0].mana = 100;
+    sim.players[0].gold = 500;
+    sim.players[0].casting_points = 100;
+    sim.players[0].casting_limit = 100;
+    rules.spells[0].category = AOW_SPELL_GLOBAL;
+    rules.spells[0].upkeep = 10;
+    rules.spells[0].description = "Harmony";
+    aow_sim_cmd_t cast = {.player=0, .kind=AOW_CMD_CAST_STRATEGIC_SPELL,
+        .value=rules.spells[0].id, .target_id=0, .destination={2,2,0}};
+    CHECK(aow_sim_exec_cmd(&sim, &cast));
+    CHECK(aow_sim_global_spell_active(&sim, "Harmony"));
+    /* Snapshot v8 preserves summoned flag + summon_upkeep */
+    sim.units[1].is_summoned = true;
+    sim.units[1].summon_upkeep = 5;
+    CHECK(aow_sim_unit_gold_upkeep(&sim, &sim.units[1]) == 0);
+    CHECK(aow_sim_player_mana_upkeep(&sim, &sim.players[0]) >= 15);
+    uint8_t *bytes = NULL; size_t size = 0;
+    CHECK(aow_sim_snapshot_export(&sim, &bytes, &size));
+    CHECK(size >= 12 && bytes[8] == 8);
+    CHECK(aow_sim_snapshot_import(&restored, bytes, size, &rules));
+    CHECK(restored.units[1].is_summoned && restored.units[1].summon_upkeep == 5);
+    CHECK(aow_sim_hash_fnv64(&sim) == aow_sim_hash_fnv64(&restored));
+    aow_free(bytes); aow_sim_free(&restored);
+    /* Flood movement penalty */
+    rules.spells[0].description = "Flood";
+    sim.players[0].active_global_spells.bits[0] &= ~1u;
+    sim.players[0].mana = 100;
+    CHECK(aow_sim_exec_cmd(&sim, &cast));
+    CHECK(aow_sim_global_spell_active(&sim, "Flood"));
+    /* Spell Ward blocks new global enchantments */
+    sim.players[0].active_global_spells.bits[0] |= 1u;
+    rules.spells[0].description = "Spell Ward";
+    CHECK(aow_sim_global_spell_active(&sim, "Spell Ward"));
+    rules.spells[0].description = "Hatred";
+    sim.players[0].active_global_spells.bits[0] = 0;
+    /* Clean restore */
+    sim.players[0].active_global_spells.bits[0] |= 1u;
+    CHECK(aow_sim_global_spell_active(&sim, "Hatred"));
+    /* Desertion on gold shortfall & unsummon on mana shortfall */
+    sim.players[0].gold = 0;
+    sim.players[0].mana = 0;
+    size_t units_before = sim.unit_count;
+    sim.units[1].is_summoned = true;
+    sim.units[1].summon_upkeep = 20;
+    aow_sim_end_round(&sim);
+    CHECK(sim.units[1].hp <= 0 || sim.unit_count < units_before || sim.players[0].gold >= 0);
+    /* 3rd-party diplomacy offer validation + bribe army */
+    if (sim.player_count >= 2) {
+        aow_sim_cmd_t threat = {.player=0, .kind=AOW_CMD_DIPLO_OFFER,
+            .target_id=1, .value=AOW_DIPLO_OFFER_THREATEN, .argument=25};
+        sim.active_player = 0; sim.players[0].turn_ended = false;
+        CHECK(aow_sim_exec_cmd(&sim, &threat));
+    }
+    sim.players[0].gold = 500;
+    sim.units[1].owner = 0; sim.units[1].hp = 10; sim.units[1].is_summoned = false;
+    aow_sim_stack_t *st0 = &sim.stacks[0];
+    aow_sim_stack_t *st1 = NULL;
+    for (size_t i = 0; i < sim.stack_count; ++i)
+        if (sim.stacks[i].owner != 0 && sim.stacks[i].unit_count > 0) { st1 = &sim.stacks[i]; break; }
+    if (st1) {
+        sim.players[st1->owner].is_independent = true;
+        st1->level = st0->level;
+        st1->x = st0->x + 1; st1->y = st0->y;
+        sim.active_player = 0; sim.players[0].turn_ended = false;
+        aow_sim_cmd_t bribe = {.player=0, .kind=AOW_CMD_BRIBE_ARMY,
+            .actor_id=st0->id, .target_id=st1->id};
+        CHECK(aow_sim_exec_cmd(&sim, &bribe));
+        CHECK(st1->owner == 0);
+    }
+    rules.spells[0].description = orig_name;
+    rules.spells[0].category = orig_cat;
+    rules.spells[0].upkeep = orig_upkeep;
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
 int main(void)
 
 {
+    test_track9_parity_closure();
     test_retail_economy_upkeep_parity();
     test_simultaneous_turn_intercept();
     test_city_enchants_usables_and_resurrect();

@@ -55,6 +55,21 @@ bool aow_campaign_session_init(aow_campaign_session_t *session, const aow_campai
     return true;
 }
 
+int32_t aow_campaign_hero_transfer_cost(const aow_sim_hero_t *hero)
+{
+    if (!hero) return 100;
+    int32_t lvl = hero->level > 1 ? hero->level : 1;
+    int64_t cost = 100 + (int64_t)(lvl - 1) * 20;
+    return cost > INT32_MAX ? INT32_MAX : (int32_t)cost;
+}
+
+int32_t aow_campaign_item_transfer_cost(const aow_item_def_t *item)
+{
+    if (!item || item->gold_cost <= 0) return 50;
+    int32_t cost = item->gold_cost / 4;
+    return cost > 25 ? cost : 25;
+}
+
 bool aow_campaign_transfer_select_hero(aow_campaign_session_t *session, uint32_t unit_id)
 {
     if (!session || !session->active) return false;

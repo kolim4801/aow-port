@@ -23,7 +23,9 @@ typedef enum {
     AOW_DIPLO_OFFER_TRIBUTE_GOLD, AOW_DIPLO_OFFER_TRIBUTE_MANA,
     AOW_DIPLO_OFFER_DEMAND_GOLD, AOW_DIPLO_OFFER_DEMAND_MANA,
     AOW_DIPLO_OFFER_TRADE_CITY, AOW_DIPLO_OFFER_TRADE_SPELL,
-    AOW_DIPLO_OFFER_TRADE_ITEM, AOW_DIPLO_OFFER_SURRENDER
+    AOW_DIPLO_OFFER_TRADE_ITEM, AOW_DIPLO_OFFER_SURRENDER,
+    AOW_DIPLO_OFFER_THREATEN, AOW_DIPLO_OFFER_DECLARE_WAR_ON,
+    AOW_DIPLO_OFFER_BREAK_ALLIANCE_WITH, AOW_DIPLO_OFFER_IMPERSONATE
 } aow_diplo_offer_kind_t;
 typedef struct {
     uint32_t id, turn_sent;
@@ -90,6 +92,8 @@ typedef struct {
     uint8_t tactical_status_turns[12];
     bool aoo_used;
     bool is_leader;
+    bool is_summoned;
+    int32_t summon_upkeep;
     int32_t map_unit_index; /* Source record, or -1 for a new unit. */
 } aow_sim_unit_t;
 
@@ -307,7 +311,7 @@ typedef enum {
     AOW_CMD_EMBARK, AOW_CMD_DISEMBARK,
     AOW_CMD_CITY_SET_ACTION, AOW_CMD_PARLEY_CITY, AOW_CMD_SITE_ACTION,
     AOW_CMD_HERO_BUY_ABILITY, AOW_CMD_RESPOND_HERO_OFFER,
-    AOW_CMD_TACTICAL_ABILITY, AOW_CMD_HERO_USE_ITEM
+    AOW_CMD_TACTICAL_ABILITY, AOW_CMD_HERO_USE_ITEM, AOW_CMD_BRIBE_ARMY
 } aow_sim_cmd_kind_t;
 
 typedef struct {
@@ -330,12 +334,12 @@ uint64_t aow_sim_hash_fnv64(const aow_sim_t *sim);
 void aow_sim_hash_sha256(const aow_sim_t *sim, uint8_t out[32]);
 /* Snapshot bytes are released with aow_free. Autosave settings are restored
  * from snapshots but are excluded from the gameplay digests. */
-/* Internal exact-version wire snapshot (AOWSIM01 v7) for PBEM/network sync and determinism tests;
- * accepts v1, v4, v5, v6, and v7 (persistent disk saves use aow_sim_export_save/import_save). */
+/* Internal exact-version wire snapshot (AOWSIM01 v8) for PBEM/network sync and determinism tests;
+ * accepts v1, v4, v5, v6, v7, and v8 (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size);
 bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
                              const aow_ruleset_t *rules);
-/* Clean-room .sav files embed the full AOWSIM01 v7 snapshot, falling back
+/* Clean-room .sav files embed the full AOWSIM01 v8 snapshot, falling back
  * to map state for legacy .asg saves. */
 bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save);
 bool aow_sim_import_save(aow_sim_t *sim, const aow_save_t *save,
@@ -369,6 +373,8 @@ bool aow_sim_unit_is_concealed(const aow_sim_t *sim, const aow_sim_unit_t *u, in
 int32_t aow_sim_unit_gold_upkeep(const aow_sim_t *s, const aow_sim_unit_t *u);
 int32_t aow_sim_player_gold_upkeep(const aow_sim_t *s, const aow_sim_player_t *p);
 int32_t aow_sim_player_mana_upkeep(const aow_sim_t *s, const aow_sim_player_t *p);
+bool aow_sim_global_spell_active(const aow_sim_t *s, const char *name);
+bool aow_sim_player_has_named_spell(const aow_sim_t *s, const aow_sim_player_t *p, const char *name);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);
@@ -391,6 +397,8 @@ bool aow_sim_combat_end(aow_sim_t *sim, aow_combat_result_t result);
 uint64_t aow_sim_combat_hash(const aow_tactical_battle_t *battle);
 bool aow_campaign_session_init(aow_campaign_session_t *session, const aow_campaign_t *campaign);
 bool aow_campaign_session_finish_scenario(aow_sim_t *sim, bool victory, int32_t branch_node_id);
+int32_t aow_campaign_hero_transfer_cost(const aow_sim_hero_t *hero);
+int32_t aow_campaign_item_transfer_cost(const aow_item_def_t *item);
 bool aow_campaign_transfer_select_hero(aow_campaign_session_t *session, uint32_t unit_id);
 bool aow_campaign_transfer_deselect_hero(aow_campaign_session_t *session, uint32_t unit_id);
 bool aow_campaign_transfer_select_item(aow_campaign_session_t *session, int32_t item_id);

@@ -796,6 +796,14 @@ static bool test_gapfix_ui_and_economy(aow_ui_session_t *s)
     CHECK(s->sim.turn == 1);
     CHECK(p->gold == 175 && p->gold_income == 1);
     CHECK(p->mana == 15 && p->mana_income == 7);
+    const aow_sim_unit_t *leader = NULL;
+    for (size_t i = 0; i < s->sim.unit_count; ++i)
+        if (s->sim.units[i].id == p->leader_unit_id) { leader = &s->sim.units[i]; break; }
+    CHECK(leader != NULL && leader->resource_id >= 0);
+    bool matched_hero_res = false;
+    for (size_t i = 0; i < s->rules.hero_resource_count; ++i)
+        if (s->rules.hero_resources[i].resource.id == leader->resource_id) { matched_hero_res = true; break; }
+    CHECK(matched_hero_res);
     CHECK(aow_ui_session_render(s));
     return true;
 }

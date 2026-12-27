@@ -372,8 +372,30 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         u->spellcasting_level = m->spellcasting_level;
         u->stats = (aow_unit_stats_t){10,24,3,3,3,3}; u->movement = AOW_MOVE_WALK;
         u->vision = 4; u->damage_types = AOW_DAMAGE_PHYSICAL;
-        if (rules) for (j = 0; j < rules->unit_count; ++j) if (rules->units[j].resource.id == m->resource_id) {
-            d = &rules->units[j]; u->def_index = (int32_t)j; break;
+        if (rules && (m->is_hero || m->is_leader) && rules->hero_resource_count > 0) {
+            const aow_hero_resource_def_t *hd = NULL;
+            for (j = 0; j < rules->hero_resource_count; ++j)
+                if (rules->hero_resources[j].resource.id == m->resource_id) { hd = &rules->hero_resources[j]; break; }
+            if (!hd) for (j = 0; j < rules->hero_resource_count; ++j)
+                if (rules->hero_resources[j].race_id == m->race_id) { hd = &rules->hero_resources[j]; break; }
+            if (hd) {
+                if (hd->stats.hp > 0) u->stats.hp = hd->stats.hp;
+                if (hd->stats.mp > 0) u->stats.mp = hd->stats.mp;
+                if (hd->stats.attack > 0) u->stats.attack = hd->stats.attack;
+                if (hd->stats.defense > 0) u->stats.defense = hd->stats.defense;
+                if (hd->stats.damage > 0) u->stats.damage = hd->stats.damage;
+                if (hd->stats.resistance > 0) u->stats.resistance = hd->stats.resistance;
+                if (!bit_init(&u->abilities, hd->abilities.bit_count)) goto fail;
+                if (hd->abilities.bit_count) {
+                    if (!hd->abilities.bits) goto fail;
+                    memcpy(u->abilities.bits, hd->abilities.bits, (hd->abilities.bit_count + 7u) / 8u);
+                }
+                aow_sim_sync_unit_vision_flags(&t, u);
+            }
+        } else if (rules) {
+            for (j = 0; j < rules->unit_count; ++j) if (rules->units[j].resource.id == m->resource_id) {
+                d = &rules->units[j]; u->def_index = (int32_t)j; break;
+            }
         }
         if (d) {
 #define COPY_STAT(f) if (d->stats.f > 0) u->stats.f = d->stats.f
@@ -663,7 +685,7 @@ static void feed_sim(sim_feeder_t *f, const aow_sim_t *s)
         U32(u->damage_types); U32(u->protections); U32(u->immunities); U32(u->weaknesses);
         U64(u->enchantments); U8(u->movement); U8(u->transport_capacity); U8(u->spellcasting_level); I32(u->vision);
         U8(u->dark_vision); U8(u->true_sight); U8(u->guarding); U8(u->waiting);
-        U8(u->acted); U8(u->moved); U8(u->is_leader); I32(u->map_unit_index);
+        U8(u->acted); U8(u->moved); U8(u->is_leader); U8(u->is_summoned); I32(u->summon_upkeep); I32(u->map_unit_index);
         U32(u->tactical_status); feed_bytes(f, u->tactical_status_turns, sizeof u->tactical_status_turns);
         U8(u->aoo_used);
     }
@@ -1079,7 +1101,10 @@ static bool snapshot_world(snapshot_io_t *io, aow_sim_t *s)
         else if (io->r) u->spellcasting_level = 0;
         I32(u->vision);
         BOOL(u->dark_vision); BOOL(u->true_sight); BOOL(u->guarding); BOOL(u->waiting);
-        BOOL(u->acted); BOOL(u->moved); BOOL(u->is_leader); I32(u->map_unit_index);
+        BOOL(u->acted); BOOL(u->moved); BOOL(u->is_leader);
+        if (io->version >= 8) { BOOL(u->is_summoned); I32(u->summon_upkeep); }
+        else if (io->r) { u->is_summoned = false; u->summon_upkeep = 0; }
+        I32(u->map_unit_index);
         if (io->version >= 4) {
             U32(u->tactical_status); BYTES(u->tactical_status_turns, sizeof u->tactical_status_turns);
             BOOL(u->aoo_used);
@@ -1257,7 +1282,7 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
         aow_diplo_offer_t *offer = &s->diplo_offers[i];
         U32(offer->id); U32(offer->turn_sent); I32(offer->from_player); I32(offer->to_player);
         I32(offer->amount); ENUM(offer->kind);
-        REQUIRE((uint32_t)offer->kind <= AOW_DIPLO_OFFER_SURRENDER);
+        REQUIRE((uint32_t)offer->kind <= AOW_DIPLO_OFFER_IMPERSONATE);
         BOOL(offer->pending);
     }
     } else if (io->r) { s->diplo_offer_count = 0; s->next_offer_id = 1; }
@@ -1307,7 +1332,7 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
 #undef FIELD
 #undef REQUIRE
 
-/* Internal wire snapshots export AOWSIM01 v7 and import v1, v4, v5, v6, or v7 for PBEM/network sync
+/* Internal wire snapshots export AOWSIM01 v8 and import v1, v4, v5, v6, v7, or v8 for PBEM/network sync
  * and determinism tests (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
 {
@@ -1315,8 +1340,8 @@ bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
     if (!sim || !out || !size) return false;
     aow_sim_t view = *sim;
     aow_writer_init(&w);
-    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 7) ||
-        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 7}, &view) || aow_writer_error(&w)) {
+    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 8) ||
+        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 8}, &view) || aow_writer_error(&w)) {
         aow_writer_destroy(&w);
         return false;
     }
@@ -1335,7 +1360,7 @@ bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
     aow_reader_init(&r, data, size);
     if (!aow_reader_read_bytes(&r, magic, sizeof magic) || memcmp(magic, "AOWSIM01", 8) ||
         !aow_reader_read_u32(&r, &version) ||
-        (version != 1 && version != 4 && version != 5 && version != 6 && version != 7) ||
+        (version != 1 && version != 4 && version != 5 && version != 6 && version != 7 && version != 8) ||
         !snapshot_state(&(snapshot_io_t){.r = &r, .version = version}, &t) ||
         aow_reader_error(&r) || aow_reader_remaining(&r) != 0) {
         aow_sim_free(&t);

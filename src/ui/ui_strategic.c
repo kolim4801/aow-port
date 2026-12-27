@@ -343,7 +343,11 @@ static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_s
     if (!s || !u || !s->has_rules || !s->vfs) return NULL;
     if (u->is_leader || u->hero_index >= 0) {
         int32_t race = strategic_owner_race(&s->sim, u->owner);
-        if (race >= 0) for (size_t i = 0; i < s->rules.hero_resource_count; ++i)
+        for (size_t i = 0; i < s->rules.hero_resource_count; ++i)
+            if (s->rules.hero_resources[i].resource.id == u->resource_id) {
+                gfx_id = s->rules.hero_resources[i].gfx_id; has_gfx_id = true; break;
+            }
+        if (!has_gfx_id && race >= 0) for (size_t i = 0; i < s->rules.hero_resource_count; ++i)
             if (s->rules.hero_resources[i].race_id == race) {
                 gfx_id = s->rules.hero_resources[i].gfx_id; has_gfx_id = true; break;
             }
@@ -1466,6 +1470,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     }
     bool has_site_ctx = false;
     uint32_t parley_city_id = AOW_SIM_NO_ID, rebuild_city_id = AOW_SIM_NO_ID;
+    uint32_t bribe_stack_id = AOW_SIM_NO_ID;
     bool ctx_inn = false, ctx_ship = false, ctx_builder = false;
     if (p && stack && lead && stack->owner == s->sim.active_player && !st->pause_menu_open) {
         for (size_t i = 0; i < s->sim.city_count; ++i) {
@@ -1492,8 +1497,18 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 }
             }
         }
+        for (size_t i = 0; i < s->sim.stack_count && bribe_stack_id == AOW_SIM_NO_ID; ++i) {
+            const aow_sim_stack_t *os = &s->sim.stacks[i];
+            if (!os->unit_count || os->owner == p->id || os->level != stack->level) continue;
+            if (aow_hex_distance((aow_hex_t){stack->x, stack->y}, (aow_hex_t){os->x, os->y}) > 1u) continue;
+            const aow_sim_player_t *tp = NULL;
+            for (size_t j = 0; j < s->sim.player_count; ++j)
+                if (s->sim.players[j].id == os->owner) { tp = &s->sim.players[j]; break; }
+            if (tp ? tp->is_independent : os->owner == 0)
+                bribe_stack_id = os->id;
+        }
         has_site_ctx = (parley_city_id != AOW_SIM_NO_ID) || (rebuild_city_id != AOW_SIM_NO_ID) ||
-                       ctx_inn || ctx_ship || ctx_builder;
+                       (bribe_stack_id != AOW_SIM_NO_ID) || ctx_inn || ctx_ship || ctx_builder;
     }
     bool has_stack_panel = stack && lead;
     int max_y=ev_rect.y+ev_rect.h-(has_stack_panel ? ((passage?26:0)+(has_site_ctx?26:0)+176) : 10);
@@ -1512,6 +1527,8 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                         for (int step=0;step<4;step++)
                             aow_renderer_fill_rect(u->renderer,(aow_rect_t){x+step*2,y+step,2,1},(aow_color_t){26,38,24,255});
             }
+            for (int dy=row_y+row_h;dy<history.y+history.h-4;dy+=row_h)
+                aow_renderer_fill_rect(u->renderer,(aow_rect_t){inner.x,dy,inner.w,1},(aow_color_t){12,18,12,255});
         }
     }
     if (row_y+row_h<=max_y) {
@@ -1692,6 +1709,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 }
             }
             if (parley_city_id != AOW_SIM_NO_ID) sx += 60;
+            if (bribe_stack_id != AOW_SIM_NO_ID && strategic_tab(u, (aow_rect_t){sx, sy, 50, 22}, "Bribe")) {
+                aow_sim_cmd_t bcmd = {.kind = AOW_CMD_BRIBE_ARMY, .player = s->sim.active_player,
+                    .actor_id = stack->id, .target_id = bribe_stack_id, .tick = s->sim.sim_tick};
+                if (!aow_sim_exec_cmd(&s->sim, &bcmd)) {
+                    snprintf(s->status, sizeof s->status, "Not enough gold to bribe");
+                    s->status_until_ms = aow_time_ms() + 3000;
+                }
+            }
+            if (bribe_stack_id != AOW_SIM_NO_ID) sx += 54;
             if (rebuild_city_id != AOW_SIM_NO_ID && strategic_tab(u, (aow_rect_t){sx, sy, 62, 22}, "Rebuild")) {
                 aow_sim_cmd_t rcmd = {.kind = AOW_CMD_CITY_SET_ACTION, .player = s->sim.active_player,
                     .actor_id = rebuild_city_id, .value = AOW_CITY_REBUILD, .tick = s->sim.sim_tick};
@@ -2976,8 +3002,31 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_TRADE_ITEM,first_item);
         if (aow_ui_button(page.ui,(aow_rect_t){r6.x+4*w5,r6.y+rh,w5-4,rh-2},"Surrender"))
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_SURRENDER,0);
+        int third_id=-1;
+        for (size_t ti=0;ti<count;ti++) {
+            const aow_sim_player_t *tp=&s->sim.players[ti];
+            if (tp->alive && !tp->is_independent && tp->id!=p->id && tp->id!=rival->id) { third_id=tp->id; break; }
+        }
+        aow_rect_t r7=detail_area(page,7,1,0,1);
+        int w4b=r7.w/4;
+        int r7h=r7.h/2;
+        if (r7h<12) r7h=12;
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x,r7.y,w4b-4,r7h-2},"Threaten"))
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_THREATEN,50);
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+w4b,r7.y,w4b-4,r7h-2},"Ask War") && third_id>=0)
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_DECLARE_WAR_ON,third_id);
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+2*w4b,r7.y,w4b-4,r7h-2},"Break Ally") && third_id>=0)
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_BREAK_ALLIANCE_WITH,third_id);
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+3*w4b,r7.y,w4b-4,r7h-2},"Frame") && third_id>=0)
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_IMPERSONATE,third_id);
     }
-    detail_label(page,7,"Incoming Proposals");
+    {
+        aow_rect_t r7l=detail_area(page,7,1,0,1);
+        int half=r7l.h/2;
+        if (half<12) half=12;
+        aow_ui_draw_label(page.ui,(aow_rect_t){r7l.x,r7l.y+half,r7l.w,r7l.h-half},
+                          "Incoming Proposals",(aow_color_t){255,240,200,255});
+    }
     size_t incoming=0;
     for (size_t i=0;i<s->sim.diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++)
         if (s->sim.diplo_offers[i].pending && s->sim.diplo_offers[i].to_player==s->sim.active_player) incoming++;
@@ -2991,7 +3040,8 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         int width=area.w/4;
         char text[96];
         static const char *const names[]={"Unknown","Peace","Alliance","Gold","Mana",
-            "Demand Gold","Demand Mana","Trade City","Trade Spell","Trade Item","Surrender"};
+            "Demand Gold","Demand Mana","Trade City","Trade Spell","Trade Item","Surrender",
+            "Threaten","Ask War","Break Ally","Message"};
         unsigned kind=(unsigned)offer->kind;
         snprintf(text,sizeof text,"Player %d: %s (%d)",offer->from_player,
                  kind<sizeof names/sizeof names[0]?names[kind]:names[0],offer->amount);

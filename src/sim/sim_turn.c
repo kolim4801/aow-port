@@ -246,6 +246,70 @@ static int32_t leader_spellcasting_level(const aow_sim_t *s, const aow_sim_unit_
     }
     return level;
 }
+bool aow_sim_player_has_named_spell(const aow_sim_t *s, const aow_sim_player_t *p, const char *name)
+{
+    if (!s || !p || !name || !s->rules || !s->rules->spells || !p->active_global_spells.bits)
+        return false;
+    size_t max_bits = s->rules->spell_count < p->active_global_spells.bit_count
+        ? s->rules->spell_count : p->active_global_spells.bit_count;
+    size_t nbytes = (max_bits + 7u) / 8u;
+    for (size_t b = 0; b < nbytes; ++b) {
+        uint8_t byte = p->active_global_spells.bits[b];
+        if (!byte) continue;
+        for (unsigned bit = 0; bit < 8u; ++bit) {
+            if (!(byte & (1u << bit))) continue;
+            size_t j = b * 8u + bit;
+            if (j >= max_bits) break;
+            if (contains_ci(s->rules->spells[j].description, name)) return true;
+        }
+    }
+    return false;
+}
+bool aow_sim_global_spell_active(const aow_sim_t *s, const char *name)
+{
+    if (!s || !name || !s->rules || !s->rules->spells) return false;
+    for (size_t i = 0; i < s->player_count; ++i) {
+        if (!s->players[i].alive) continue;
+        if (aow_sim_player_has_named_spell(s, &s->players[i], name)) return true;
+    }
+    return false;
+}
+static void mark_unit_summoned(aow_sim_unit_t *u, int32_t mana_upkeep)
+{
+    if (!u) return;
+    u->is_summoned = true;
+    u->summon_upkeep = mana_upkeep > 0 ? mana_upkeep : 0;
+    size_t need = (0x9bu / 8u) + 1u;
+    if (!u->abilities.bits || u->abilities.bit_count <= 0x9bu) {
+        size_t old_bytes = (u->abilities.bit_count + 7u) / 8u;
+        uint8_t *nb = aow_realloc(u->abilities.bits, need);
+        if (nb) {
+            if (need > old_bytes) memset(nb + old_bytes, 0, need - old_bytes);
+            u->abilities.bits = nb;
+            u->abilities.bit_count = need * 8u;
+        }
+    }
+    if (u->abilities.bits && u->abilities.bit_count > 0x9bu)
+        u->abilities.bits[0x9bu / 8u] |= (uint8_t)(1u << (0x9bu % 8u));
+}
+static void kill_and_detach_unit(aow_sim_t *s, size_t unit_ix)
+{
+    if (!s || unit_ix >= s->unit_count) return;
+    aow_sim_unit_t *u = &s->units[unit_ix];
+    u->hp = 0;
+    for (size_t si = 0; si < s->stack_count; ++si) {
+        aow_sim_stack_t *st = &s->stacks[si];
+        if (st->id != u->stack_id) continue;
+        for (size_t k = 0; k < st->unit_count && k < AOW_SIM_STACK_MAX; ++k) {
+            if (st->unit_indices[k] != (uint32_t)unit_ix) continue;
+            for (size_t m = k + 1; m < st->unit_count && m < AOW_SIM_STACK_MAX; ++m)
+                st->unit_indices[m - 1] = st->unit_indices[m];
+            st->unit_count--;
+            break;
+        }
+        break;
+    }
+}
 static bool ruleset_has_spellcasting_ability(const aow_sim_t *s)
 {
     if (!s || !s->rules) return false;
@@ -262,13 +326,13 @@ static bool ruleset_has_spellcasting_ability(const aow_sim_t *s)
 int32_t aow_sim_unit_gold_upkeep(const aow_sim_t *s, const aow_sim_unit_t *u)
 {
     if (!s || !u || u->hp <= 0 || u->is_leader) return 0;
+    if (u->is_summoned || bit_get(&u->abilities, 0x9bu)) return 0;
     if (u->hero_index >= 0 && (size_t)u->hero_index < s->hero_count) {
         int64_t lvl = s->heroes[u->hero_index].level;
         if (lvl < 1) lvl = 1;
         int64_t up = 2 * lvl + 5;
         return up > INT32_MAX ? INT32_MAX : (int32_t)up;
     }
-    if (bit_get(&u->abilities, 0x9bu)) return 0;
     if (s->rules && u->def_index >= 0 && (size_t)u->def_index < s->rules->unit_count &&
         s->rules->units[u->def_index].upkeep > 0)
         return s->rules->units[u->def_index].upkeep;
@@ -299,6 +363,12 @@ int32_t aow_sim_player_mana_upkeep(const aow_sim_t *s, const aow_sim_player_t *p
             total += up;
             if (total > INT32_MAX) return INT32_MAX;
         }
+    }
+    for (size_t i = 0; i < s->unit_count; ++i) {
+        const aow_sim_unit_t *u = &s->units[i];
+        if (u->owner != p->id || u->hp <= 0 || !u->is_summoned || u->summon_upkeep <= 0) continue;
+        total += u->summon_upkeep;
+        if (total > INT32_MAX) return INT32_MAX;
     }
     return (int32_t)total;
 }
@@ -434,7 +504,21 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
     *mana = net_mana > INT32_MAX ? INT32_MAX : (net_mana < INT32_MIN ? INT32_MIN : (int32_t)net_mana);
 }
 void aow_sim_update_city_morale(aow_sim_t *s,aow_sim_city_t *c)
-{ aow_city_rules_state_t cs=city_state(s,c); for(size_t i=0;i<s->unit_count;i++) { aow_sim_unit_t *u=&s->units[i]; if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++; } c->morale=aow_city_morale(&cs,(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0); c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier); }
+{
+    aow_city_rules_state_t cs=city_state(s,c);
+    for(size_t i=0;i<s->unit_count;i++) {
+        aow_sim_unit_t *u=&s->units[i];
+        if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++;
+    }
+    int32_t mod=(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0;
+    if(aow_sim_global_spell_active(s,"harmony")) mod+=15;
+    if(aow_sim_global_spell_active(s,"hatred")) {
+        const aow_sim_player_t *cp=player(s,c->owner);
+        if(!cp || cp->alignment!=AOW_ALIGN_PURE_EVIL) mod-=15;
+    }
+    c->morale=aow_city_morale(&cs,mod);
+    c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier);
+}
 static bool spawn(aow_sim_t *s,int32_t own,int32_t id,aow_sim_pos_t p)
 {
     size_t si=s->stack_count; for(size_t i=0;i<s->stack_count;i++) if(s->stacks[i].owner==own && s->stacks[i].unit_count<AOW_SIM_STACK_MAX && at(s->stacks[i].x,s->stacks[i].y,s->stacks[i].level,p)) { si=i; break; }
@@ -892,6 +976,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         if(cmd->argument==2) {
             aow_sim_city_t *dispel_city=NULL;
             if(d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) {
+                if (aow_sim_global_spell_active(s, "spell ward") && !contains_ci(d->description, "spell ward")) return false;
                 bool in_active_bits = tp && bit_get(&tp->active_global_spells, ix);
                 bool has_spell_overlay = false;
                 if (tp && s->hex_overlays && s->hex_overlay_owner && s->hex_overlay_spell)
@@ -948,7 +1033,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
             aow_sim_unit_t *dead_hero = NULL;
             for (size_t hi = 0; hi < s->hero_count; ++hi) {
                 aow_sim_unit_t *hu = unit(s, s->heroes[hi].unit_id);
-                if (hu && hu->owner == p->id && hu->hp <= 0 && !hu->is_leader) { dead_hero = hu; break; }
+                if (hu && hu->owner == p->id && hu->hp <= 0) { dead_hero = hu; break; }
             }
             aow_sim_city_t *home = NULL;
             for (size_t ci = 0; ci < s->city_count; ++ci) {
@@ -978,6 +1063,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
             dead_hero->x = hpos.x; dead_hero->y = hpos.y; dead_hero->level = hpos.level;
             dead_hero->stack_id = s->stacks[si].id;
             dead_hero->acted = dead_hero->moved = dead_hero->guarding = dead_hero->waiting = false;
+            if (dead_hero->is_leader) p->leader_alive = true;
             s->stacks[si].unit_indices[s->stacks[si].unit_count++] = (uint32_t)dix;
             p->mana -= cost; p->casting_points -= cost;
             aow_sim_update_vision(s);
@@ -1010,6 +1096,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
             if (s->unit_count > before_count) {
                 s->units[before_count].movement |= AOW_MOVE_SWIM;
                 s->units[before_count].transport_capacity = 8;
+                mark_unit_summoned(&s->units[before_count], d->upkeep > 0 ? d->upkeep : 2);
             }
             aow_sim_update_vision(s);
             p->mana -= cost; p->casting_points -= cost;
@@ -1035,6 +1122,9 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
             return true;
         }
         if (is_world_cat && !is_instant_world && bit_get(&p->active_global_spells, ix))
+            return false;
+        if (is_world_cat && !is_instant_world && aow_sim_global_spell_active(s, "spell ward") &&
+            !contains_ci(d->description, "spell ward"))
             return false;
         if(is_world_cat && !world_spell(s,p,d->description,d->id,cmd->destination,true)) return false;
         if(d->category==AOW_SPELL_CITY) {
@@ -1068,7 +1158,9 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         } else if(d->category==AOW_SPELL_SUMMON) {
             aow_sim_pos_t where=cmd->destination;
             if(where.level<0 || where.level>=s->map.level_count || where.level>=AOW_MAP_MAX_LEVELS || where.x<0 || where.y<0 || where.x>=s->map.levels[where.level].width || where.y>=s->map.levels[where.level].height) { aow_sim_unit_t *leader=unit(s,p->leader_unit_id); if(!leader) return false; where=(aow_sim_pos_t){leader->x,leader->y,leader->level}; }
+            size_t before_sum=s->unit_count;
             if(where.level<0 || where.level>=s->map.level_count || where.level>=AOW_MAP_MAX_LEVELS || where.x<0 || where.y<0 || where.x>=s->map.levels[where.level].width || where.y>=s->map.levels[where.level].height || !summon_adjacent(s,p->id,d->power,&where) || !spawn(s,p->id,d->power,where)) return false;
+            if(s->unit_count>before_sum) mark_unit_summoned(&s->units[before_sum], d->upkeep>0?d->upkeep:0);
         } else if(d->category==AOW_SPELL_COMBAT) {
             if(!tu || tu->owner==p->id || tu->hp<=0) return false;
             if(!aow_combat_spell_resisted(&s->rng,d->power,tu->stats.resistance)) {
@@ -1080,7 +1172,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         p->mana-=cost; p->casting_points-=cost; return true; }
     case AOW_CMD_DIPLO_OFFER: {
         if(p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS || cmd->target_id>=AOW_MAP_DIPLOMACY_SLOTS ||
-           cmd->value<AOW_DIPLO_OFFER_PEACE || cmd->value>AOW_DIPLO_OFFER_SURRENDER) return false;
+           cmd->value<AOW_DIPLO_OFFER_PEACE || cmd->value>AOW_DIPLO_OFFER_IMPERSONATE) return false;
         aow_sim_player_t *other=player(s,(int32_t)cmd->target_id);
         if(!other || !other->alive || other==p) return false;
         if(cmd->value==AOW_DIPLO_OFFER_ALLIANCE && cmd->argument>=0 && (p->diplomacy[other->id]==AOW_DIPLOMACY_WAR || other->diplomacy[p->id]==AOW_DIPLOMACY_WAR)) return false;
@@ -1206,6 +1298,37 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
                         s->units[ui].owner=p->id;
                 from->alive=false; from->defeated=true;
                 aow_sim_update_vision(s);
+            } else if(offer->kind==AOW_DIPLO_OFFER_THREATEN) {
+                from->alignment=aow_alignment_shift(from->alignment,-1);
+                if(offer->amount>0 && p->gold>=offer->amount && from->gold<=INT32_MAX-offer->amount) {
+                    p->gold-=offer->amount; from->gold+=offer->amount;
+                } else {
+                    p->diplomacy[from->id]=from->diplomacy[p->id]=AOW_DIPLOMACY_WAR;
+                }
+            } else if(offer->kind==AOW_DIPLO_OFFER_DECLARE_WAR_ON) {
+                aow_sim_player_t *third=player(s,offer->amount);
+                if(!third || !third->alive || third==p || third==from ||
+                   third->id<0 || third->id>=AOW_MAP_DIPLOMACY_SLOTS) return false;
+                if(p->diplomacy[third->id]==AOW_DIPLOMACY_ALLIANCE)
+                    p->alignment=aow_alignment_shift(p->alignment,-1);
+                p->diplomacy[third->id]=third->diplomacy[p->id]=AOW_DIPLOMACY_WAR;
+                p->truce_until_turn[third->id]=0; third->truce_until_turn[p->id]=0;
+            } else if(offer->kind==AOW_DIPLO_OFFER_BREAK_ALLIANCE_WITH) {
+                aow_sim_player_t *third=player(s,offer->amount);
+                if(!third || !third->alive || third==p || third==from ||
+                   third->id<0 || third->id>=AOW_MAP_DIPLOMACY_SLOTS) return false;
+                if(p->diplomacy[third->id]==AOW_DIPLOMACY_ALLIANCE)
+                    p->diplomacy[third->id]=third->diplomacy[p->id]=AOW_DIPLOMACY_PEACE;
+            } else if(offer->kind==AOW_DIPLO_OFFER_IMPERSONATE) {
+                aow_sim_player_t *third=player(s,offer->amount);
+                from->alignment=aow_alignment_shift(from->alignment,-2);
+                if(third && third->alive && third!=p && third!=from &&
+                   third->id>=0 && third->id<AOW_MAP_DIPLOMACY_SLOTS) {
+                    if(p->diplomacy[third->id]==AOW_DIPLOMACY_ALLIANCE)
+                        p->diplomacy[third->id]=third->diplomacy[p->id]=AOW_DIPLOMACY_PEACE;
+                    else
+                        p->diplomacy[third->id]=third->diplomacy[p->id]=AOW_DIPLOMACY_WAR;
+                }
             }
             if (offer->kind == AOW_DIPLO_OFFER_PEACE ||
                 ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA ||
@@ -1428,6 +1551,34 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         aow_sim_update_vision(s);
         return true;
     }
+    case AOW_CMD_BRIBE_ARMY: {
+        aow_sim_stack_t *target_st=stack(s,cmd->target_id);
+        if(!st || !target_st || st->owner!=p->id || target_st->owner==p->id || st->level!=target_st->level) return false;
+        if(aow_hex_distance((aow_hex_t){st->x,st->y},(aow_hex_t){target_st->x,target_st->y})>1u) return false;
+        const aow_sim_player_t *tp=player(s,target_st->owner);
+        if(!(tp ? tp->is_independent : target_st->owner==0)) return false;
+        int64_t cost=0;
+        for(unsigned k=0;k<target_st->unit_count && k<AOW_SIM_STACK_MAX;k++) {
+            uint32_t ix=target_st->unit_indices[k];
+            if(ix>=s->unit_count || s->units[ix].hp<=0) continue;
+            const aow_sim_unit_t *tu_b=&s->units[ix];
+            int32_t ucost=50;
+            if(s->rules && tu_b->def_index>=0 && (size_t)tu_b->def_index<s->rules->unit_count && s->rules->units[tu_b->def_index].gold_cost>0)
+                ucost=s->rules->units[tu_b->def_index].gold_cost;
+            cost+=ucost;
+        }
+        if(cost<=0) cost=50;
+        if(p->gold<cost) return false;
+        p->gold-=(int32_t)cost;
+        target_st->owner=p->id;
+        for(unsigned k=0;k<target_st->unit_count && k<AOW_SIM_STACK_MAX;k++) {
+            uint32_t ix=target_st->unit_indices[k];
+            if(ix<s->unit_count && s->units[ix].hp>0) s->units[ix].owner=p->id;
+        }
+        aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_GOLD,(aow_sim_pos_t){target_st->x,target_st->y,target_st->level},(int32_t)cost,"Army bribed");
+        aow_sim_update_vision(s);
+        return true;
+    }
     case AOW_CMD_END_TURN: return aow_sim_end_turn(s,p->id);
     default:return false;
     }
@@ -1474,10 +1625,30 @@ bool aow_sim_end_round(aow_sim_t *s)
         }
         aow_sim_player_t *p=&s->players[player_index]; if(!p->alive) continue;
         aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
-        p->gold=add_income(p->gold,p->gold_income);
+        if((int64_t)p->gold+p->gold_income<0) {
+            p->gold=0;
+            for(;;) {
+                size_t desert_ix=SIZE_MAX;
+                int32_t desert_up=0;
+                for(size_t j=0;j<s->unit_count;j++) {
+                    aow_sim_unit_t *du=&s->units[j];
+                    if(du->owner!=p->id || du->hp<=0 || du->is_leader || du->is_summoned) continue;
+                    int32_t up=aow_sim_unit_gold_upkeep(s,du);
+                    if(up>0 && (desert_ix==SIZE_MAX || up>desert_up)) { desert_ix=j; desert_up=up; }
+                }
+                if(desert_ix==SIZE_MAX) break;
+                aow_sim_pos_t dp={s->units[desert_ix].x,s->units[desert_ix].y,s->units[desert_ix].level};
+                kill_and_detach_unit(s,desert_ix);
+                aow_sim_push_event(s,p->id,AOW_SIM_EV_REBELLION,dp,desert_up,"Unit deserted (no gold upkeep)");
+                aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
+                if(p->gold_income>=0) break;
+            }
+        } else {
+            p->gold=add_income(p->gold,p->gold_income);
+        }
         aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,power_leak_active(s));
         /* Add gross mana from power conversion before the spell upkeep loop below
-         * so active global spell upkeep is never double-subtracted. */
+         * so active global spell and summoned-unit upkeep are never double-subtracted. */
         p->mana=add_income(p->mana,alloc.mana);
         if(p->researching_spell_id>=0) {
             int32_t surplus=aow_spell_research(&p->research_remaining,alloc.research);
@@ -1487,32 +1658,42 @@ bool aow_sim_end_round(aow_sim_t *s)
                 char msg[64]; snprintf(msg,sizeof msg,"Researched spell %d",p->researching_spell_id); aow_sim_push_event(s,p->id,AOW_SIM_EV_RESEARCH_DONE,(aow_sim_pos_t){-1,-1,-1},p->researching_spell_id,msg); bit_set(&p->unlocked_spells,index); p->research_pool+=surplus; p->researching_spell_id=-1;
             }
         } else p->research_pool+=alloc.research;
-        /* Physical unit upkeep is gold-based (included in p->gold_income); only
-         * active global spell upkeep (and any future summoned-unit mana upkeep)
-         * drains the mana pool. */
-        int64_t unit_upkeep=0;
         for(;;) {
             int64_t total_upkeep=0;
-            size_t cancel_ix=SIZE_MAX;
-            int32_t cancel_upkeep=0, cancel_id=-1;
+            size_t cancel_ix=SIZE_MAX, unsummon_ix=SIZE_MAX;
+            int32_t cancel_upkeep=0, cancel_id=-1, unsummon_up=0;
             for(size_t j=0;j<p->active_global_spells.bit_count;j++) if(bit_get(&p->active_global_spells,j)) {
-                const aow_spell_def_t *spell=s->rules && s->rules->spells && j<s->rules->spell_count?&s->rules->spells[j]:NULL;
-                int32_t up=spell?spell->upkeep:5;
+                const aow_spell_def_t *sp=s->rules && s->rules->spells && j<s->rules->spell_count?&s->rules->spells[j]:NULL;
+                int32_t up=sp?sp->upkeep:5;
                 if(up>0) total_upkeep=total_upkeep>INT64_MAX-up?INT64_MAX:total_upkeep+up;
                 if(up>0 && (cancel_ix==SIZE_MAX || up<=cancel_upkeep)) {
-                    cancel_ix=j; cancel_upkeep=up; cancel_id=spell?spell->id:-1;
+                    cancel_ix=j; cancel_upkeep=up; cancel_id=sp?sp->id:-1;
                 }
             }
-            int64_t upkeep=unit_upkeep>INT64_MAX-total_upkeep?INT64_MAX:unit_upkeep+total_upkeep;
-            if(p->mana>=upkeep) {
-                p->mana-=(int32_t)upkeep;
+            for(size_t j=0;j<s->unit_count;j++) {
+                const aow_sim_unit_t *su=&s->units[j];
+                if(su->owner!=p->id || su->hp<=0 || !su->is_summoned || su->summon_upkeep<=0) continue;
+                total_upkeep=total_upkeep>INT64_MAX-su->summon_upkeep?INT64_MAX:total_upkeep+su->summon_upkeep;
+                if(unsummon_ix==SIZE_MAX || su->summon_upkeep<unsummon_up) {
+                    unsummon_ix=j; unsummon_up=su->summon_upkeep;
+                }
+            }
+            if(p->mana>=total_upkeep) {
+                p->mana-=(int32_t)total_upkeep;
                 break;
             }
-            if(cancel_ix==SIZE_MAX) {
-                p->mana=0;
-                break;
+            if(cancel_ix!=SIZE_MAX) {
+                remove_player_global_spell(s,p,cancel_ix,cancel_id);
+                continue;
             }
-            remove_player_global_spell(s,p,cancel_ix,cancel_id);
+            if(unsummon_ix!=SIZE_MAX) {
+                aow_sim_pos_t sp_pos={s->units[unsummon_ix].x,s->units[unsummon_ix].y,s->units[unsummon_ix].level};
+                kill_and_detach_unit(s,unsummon_ix);
+                aow_sim_push_event(s,p->id,AOW_SIM_EV_REBELLION,sp_pos,unsummon_up,"Summoned unit unsummoned (no mana)");
+                continue;
+            }
+            p->mana=0;
+            break;
         }
     }
     for(size_t i=0;i<s->city_count;i++) {

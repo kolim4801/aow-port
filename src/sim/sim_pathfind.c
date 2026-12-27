@@ -75,8 +75,9 @@ static aow_movement_tile_t tile(const aow_sim_t *sim, aow_sim_pos_t p)
         h->road_id >= 0 || h->road_mask != 0, h->river_mask != 0, h->overlay_id == 6};
 }
 
-uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *stack,
-                                aow_sim_pos_t from, aow_sim_pos_t to)
+static uint8_t move_cost_with_spells(const aow_sim_t *sim, const aow_sim_stack_t *stack,
+                                      aow_sim_pos_t from, aow_sim_pos_t to,
+                                      bool has_water_mastery, bool flood_active)
 {
     if (!stack || !valid(sim, from) || !valid(sim, to)) return AOW_MOVE_IMPASSABLE;
     if (from.level != to.level) return connects(sim, from, to) ? 2 : AOW_MOVE_IMPASSABLE;
@@ -100,7 +101,13 @@ uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *sta
     for (size_t i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
         uint32_t n = stack->unit_indices[i];
         if (n >= sim->unit_count || sim->units[n].hp <= 0) continue;
-        uint8_t c = aow_movement_cost(sim->units[n].movement, a, b, stack->movement_modifiers);
+        uint8_t caps = sim->units[n].movement;
+        if (has_water_mastery) caps |= AOW_MOVE_SWIM;
+        uint8_t c = aow_movement_cost(caps, a, b, stack->movement_modifiers);
+        if (c != AOW_MOVE_IMPASSABLE && flood_active && to.level == 0 &&
+            !(caps & (AOW_MOVE_FLY | AOW_MOVE_SWIM)) && to_terr != 0 && to_terr != 10 && to_terr != 14) {
+            c = c < AOW_MOVE_IMPASSABLE - 2 ? (uint8_t)(c + 2) : (uint8_t)(AOW_MOVE_IMPASSABLE - 1);
+        }
         if (c == AOW_MOVE_IMPASSABLE) {
             if (tunnel_ok && aow_sim_unit_has_tunneling(sim, &sim->units[n])) c = 4;
             else return c;
@@ -201,15 +208,38 @@ static uint64_t heuristic(aow_sim_pos_t p, aow_sim_pos_t goal)
     return 2 * (uint64_t)(p.level > goal.level ? p.level - goal.level : goal.level - p.level);
 }
 
+static void stack_move_spell_flags(const aow_sim_t *sim, const aow_sim_stack_t *stack,
+                                   bool *has_water_mastery, bool *flood_active)
+{
+    *flood_active = aow_sim_global_spell_active(sim, "flood");
+    *has_water_mastery = false;
+    if (stack && stack->owner >= 0) {
+        for (size_t pi = 0; pi < sim->player_count; ++pi)
+            if (sim->players[pi].id == stack->owner && sim->players[pi].alive) {
+                *has_water_mastery = aow_sim_player_has_named_spell(sim, &sim->players[pi], "water mastery");
+                break;
+            }
+    }
+}
+
+uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *stack,
+                                aow_sim_pos_t from, aow_sim_pos_t to)
+{
+    bool has_water_mastery = false, flood_active = false;
+    stack_move_spell_flags(sim, stack, &has_water_mastery, &flood_active);
+    return move_cost_with_spells(sim, stack, from, to, has_water_mastery, flood_active);
+}
+
 static void relax(const aow_sim_t *sim, const aow_sim_stack_t *stack, aow_sim_pos_t goal,
                   heap_t *heap, uint8_t *seen, const uint8_t *hostile_bits,
+                  bool has_water_mastery, bool flood_active,
                   size_t current, aow_sim_pos_t next)
 {
     node_t *a = &heap->nodes[current];
     if (!valid(sim, next)) return;
     size_t idx = index_of(sim, next);
     if (!same(next, goal) && (hostile_bits[idx >> 3] & (1u << (idx & 7u)))) return;
-    uint8_t cost = aow_sim_stack_move_cost(sim, stack, a->pos, next);
+    uint8_t cost = move_cost_with_spells(sim, stack, a->pos, next, has_water_mastery, flood_active);
     if (cost == AOW_MOVE_IMPASSABLE) return;
     node_t *b = touch(heap->nodes, seen, idx, next);
     uint64_t g = a->g + cost;
@@ -274,6 +304,8 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
     push_or_update(&heap, origin);
     size_t limit = sim->hex_count > (SIZE_MAX - 64) / 4 ? SIZE_MAX : sim->hex_count * 4 + 64;
     bool found = false;
+    bool has_water_mastery = false, flood_active = false;
+    stack_move_spell_flags(sim, stack, &has_water_mastery, &flood_active);
     for (size_t expanded = 0; heap.count && expanded < limit; ++expanded) {
         size_t n = pop(&heap);
         if (n == target) { found = true; break; }
@@ -281,16 +313,16 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
         aow_sim_pos_t p = nodes[n].pos;
         for (int d = 0; d < 6; ++d) {
             aow_hex_t q = aow_hex_neighbor((aow_hex_t){p.x, p.y}, (aow_hex_direction_t)d);
-            relax(sim, stack, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){q.x, q.y, p.level});
+            relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, (aow_sim_pos_t){q.x, q.y, p.level});
         }
         for (size_t i = 0; i < portal_count; ++i) {
             const aow_sim_city_t *c = &sim->cities[portal_indices[i]];
             aow_sim_pos_t cp = city_pos(c), dst = {c->dst_x, c->dst_y, c->dst_level};
-            if (c->has_link && same(cp, p) && dst.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, n, dst);
-            if (c->has_link && same(dst, p) && cp.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, n, cp);
+            if (c->has_link && same(cp, p) && dst.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, dst);
+            if (c->has_link && same(dst, p) && cp.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, cp);
             if (same(cp, p)) {
-                relax(sim, stack, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){p.x, p.y, p.level - 1});
-                relax(sim, stack, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){p.x, p.y, p.level + 1});
+                relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, (aow_sim_pos_t){p.x, p.y, p.level - 1});
+                relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, (aow_sim_pos_t){p.x, p.y, p.level + 1});
             }
         }
     }

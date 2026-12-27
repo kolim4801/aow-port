@@ -480,3 +480,60 @@ Visually confirmed at high resolution:
 - **Keepers (Day 1):** Exact **`250 +0` gold** and **`10 +5` mana**, **`12:00`** clock, identical cracked-marble Event History spanning the full Events panel, exact leader card, `Surface` minimap tab, and terrain.
 - **Title:** Crisp dragon logo, 5 orbs, `Version: 1.36.0053`, `Hall of Fame` chip, smooth pan from `pan_x = 0` (`pan_x = 10` at frame 10; widescreen 1280×720 shows forest heroes through castle bridge).
 - **Live VM status:** `claw` remains offline (`aio-rs` has no `/dev/kvm`/Windows VM; `mac` has QEMU/Lima Linux VMs only). Comparison used archived 1999 retail `AoWCompat.exe` screenshots.
+
+## Track 9 — Complete Parity Closure (`I01`–`I20`)
+
+Closed the remaining gameplay, magic, diplomacy, upkeep, campaign, sprite-resolution, and sanitizer-warning gaps while keeping `Reign of Chaos` (`175 +1 / 15 +7`) and `Keepers` (`250 +0 / 10 +5`) Day-1 retail economy parity intact:
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Snapshot v8 (`I01`) | Bumped `AOWSIM01` **v7 -> v8** (imports `v1/v4/v5/v6/v7/v8`); serialized & hashed `u->is_summoned` and `u->summon_upkeep` | Done |
+| Global/Mastery Spells (`I02`–`I05`) | Wired `Harmony` (+15 morale), `Hatred` (-15 morale), `Life Mastery` (+1 atk/def/res, -15 morale vs undead), `Death Mastery` (-1 atk/def/res vs non-undead), `Earth Mastery` (+2 def, phys prot), `Fire Mastery` (fire prot, +2 atk fire dmg), `Water Mastery` (cold/fire prot + swim), `Flood` (+2 move penalty on surface open hexes for non-flying/non-swimming), and `Spell Ward` (blocks casting & dispelling non-instant global enchantments) | Done |
+| Economy, Upkeep & Growth (`I06`–`I08`) | Refined `aow_city_growth()` to `(tier + 1) * 10 + crops * 5` (+ race bonus); added gold-shortfall unit desertion (highest-upkeep non-leader physical unit) and summoned-unit mana upkeep + unsummoning on mana shortfall (after cancelling lowest-upkeep global spells); enforced `is_summoned` gold upkeep `0` precedence before hero upkeep check | Done |
+| Resurrect, Tactical & Campaign (`I09`–`I12`) | Allowed `Resurrect Hero` to revive a dead leader while owning a live city; per-unit tier `rank_base = 10 + tier * 5`; tactical summons set `is_summoned=true, summon_upkeep=spell->upkeep`; `aow_sim_combat_auto_resolve()` checks flying/wall-bypass & siege wall-crushing/breaches; added `aow_campaign_hero_transfer_cost()` (`100 + (lvl-1)*20`) & `aow_campaign_item_transfer_cost()` (`max(25, gold_cost/4)`) | Done |
+| 3rd-Party Diplomacy & Bribe (`I13`–`I15`) | Implemented `AOW_DIPLO_OFFER_THREATEN`, `DECLARE_WAR_ON`, `BREAK_ALLIANCE_WITH`, `IMPERSONATE`, and `AOW_CMD_BRIBE_ARMY` (with strategic `Bribe` button when adjacent to an independent stack); fixed `do_diplomacy()` row-7 overlap (buttons top half, `"Incoming Proposals"` label bottom half) | Done |
+| AI Integration (`I16`) | Handled `THREATEN`, `DECLARE_WAR_ON`, `BREAK_ALLIANCE_WITH`, and `IMPERSONATE` in `ai_classic.c`, and factored `Harmony`/`Hatred` into `ai_wants_war()` | Done |
+| Sprites & UI Polish (`I17`–`I18`) | Matched `hero_resources` by `resource.id == u->resource_id` before `race_id` (`sim_world.c`, `ui_strategic.c`, `ui_tactical.c`); added Event History horizontal row dividers every `28px`; widened `tactical_popups()` buffer (`160 -> 256`) eliminating ASan Debug `-Wformat-truncation` | Done |
+| Pathfinding Hot-Path Fix (`I19`) | Added zero-byte skip in `aow_sim_player_has_named_spell()` and hoisted `Water Mastery`/`Flood` flags out of A* edge relaxation in `sim_pathfind.c`, cutting `pathfind_us` from `38.783 us` back down to **`5.897 us`** | Done |
+| Tests & Verification (`I20`) | Bumped snapshot checks `7 -> 8`, added `test_track9_parity_closure` (`test_l3_sim.c`), `test_ai_track9_diplo_and_global` (`test_l4_ai.c`), and `hero_resources` leader lookup check (`test_l3_ui.c`); verified Debug/Release/ASan+UBSan, `aow-bench`, and `v8-i20` pCloud side-by-side PNGs | Done |
+
+### Verification Matrix (`v8-i20`)
+
+```text
+soft_blit_1to1_mpix_s=652.692
+soft_blit_scaled_mpix_s=234.329
+soft_blit_bilinear_mpix_s=41.482
+soft_fill_opaque_mpix_s=18823.723
+soft_fill_alpha_mpix_s=635.772
+workload=scenario
+soft_text_ilb_us=1.735
+strategic_sync_us=385.477
+strategic_frame_us=6440.975
+pathfind_us=5.897
+vision_us=83.679
+rss_mb=85.750
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`15.03s` full run; `l3_sim`/`l3_ui`/`l4_ai` re-verified after pathfinding fix).
+- **Release (`/srv/storage/tmp/aow-build-rel`, `-DAOW_BUILD_TESTS=ON`):** 123/123 built with 0 warnings, **14/14** CTests passed (`9.61s`).
+- **ASan+UBSan (`/srv/storage/tmp/aow-build-asan`):** 123/123 built with **0 warnings** (`ui_tactical.c:854` `-Wformat-truncation` eliminated); `l3_sim`, `l3_ui`, and `l4_ai` passed with **0 sanitizer errors and 0 leaks**.
+- **Headless frame rate:** **~155.3 FPS** (`strategic_frame_us=6440.975`), `strategic_sync_us=385.477`, `pathfind_us=5.897`, `rss_mb=85.750`.
+
+### Side-by-Side Visual Verification (`v8-i20`)
+
+All 6 PNGs uploaded to `pcloud:AI Archive/aow-port-comparison/`:
+https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
+
+- `port-01-title-v8-i20.png` (frame 10 hash `945addfe00435677`, RSS 72.6 MB) / `01-title-comparison-v8-i20.png`
+- `port-02-roc-v8-i20.png` (frame 10 hash `4cfd9a0f364336c4`, RSS 86.3 MB) / `02-roc-comparison-v8-i20.png`
+- `port-03-keepers-v8-i20.png` (frame 10 hash `0b76a12ab36ba411`, RSS 80.1 MB) / `03-keepers-comparison-v8-i20.png`
+
+Visually confirmed at high resolution:
+- **Reign of Chaos (Day 1):** Exact **`175 +1` gold** / **`15 +7` mana**, **`12:00`** clock, cracked olive-green marble Event History (`GenericT.ilb` slot 17) with horizontal row dividers every `28px`, `"Day 1 dawns"`, Ariod portrait/shield, zero UI overlap.
+- **Keepers (Day 1):** Exact **`250 +0` gold** / **`10 +5` mana**, **`12:00`** clock, identical cracked-marble Event History with horizontal row dividers, Elric portrait/shield, `Surface` minimap tab, zero UI glitches.
+- **Title:** Crisp dragon logo, 5 glowing orbs, `Version: 1.36.0053`, `Hall of Fame` chip, clean widescreen 1280×720 opening panorama.
+
+Honest remaining items:
+- **Visual polish (minor, deferred):** SW mountains in `Reign of Chaos` and N/SW ridges in `Keepers` render as green hills (retail overlay class/label mapping for those mountain ridges not yet specialized); `Elric` on `Keepers` renders facing away without the mounted golden-banner frame.
+- **Hardware-blocked live VM:** `claw` remains offline (`aio-rs` has no `/dev/kvm`/Windows VM and Wine 10.0 fails on retail executables; `mac` has QEMU/Lima Linux VMs only). Comparison used archived 1999 retail `AoWCompat.exe` captures.
+- **Retail `.asg` write:** Intentionally read-only; native saves use versioned `AOWSIM01` **v8** `.sav` (which imports `v1/v4/v5/v6/v7/v8`).

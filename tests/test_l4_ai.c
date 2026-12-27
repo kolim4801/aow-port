@@ -443,7 +443,7 @@ static bool test_diplomacy_offers(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     sim.active_player = 1;
     CHECK(aow_sim_snapshot_export(&sim, &snapshot, &size));
-    CHECK(size >= 12 && snapshot[8] == 7 && snapshot[9] == 0 && snapshot[10] == 0 && snapshot[11] == 0);
+    CHECK(size >= 12 && snapshot[8] == 8 && snapshot[9] == 0 && snapshot[10] == 0 && snapshot[11] == 0);
     CHECK(aow_sim_snapshot_import(&restored, snapshot, size, NULL));
     CHECK(restored.diplo_offer_count == sim.diplo_offer_count &&
           restored.next_offer_id == sim.next_offer_id);
@@ -592,9 +592,38 @@ static bool test_ai_track8_abilities_and_diplomacy(void)
     return true;
 }
 
+static bool test_ai_track9_diplo_and_global(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 8, 8, 1, 2, 0);
+    CHECK(map.players && map.levels[0].hexes && map.units);
+    make_hostile(&map);
+    map.players[0].alignment = AOW_ALIGN_GOOD;
+    map.players[1].alignment = AOW_ALIGN_NEUTRAL;
+    map.players[1].is_ai = true;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(init_sim(&sim, &map, &rules, 77));
+    /* AI responds to THREATEN & IMPERSONATE offers cleanly */
+    sim.active_player = 0;
+    sim.players[1].gold = 200;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_THREATEN, .argument = 50}));
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_IMPERSONATE, .argument = 0}));
+    sim.active_player = 1;
+    aow_ai_config_t cfg = aow_ai_config_defaults(false);
+    CHECK(aow_ai_play_strategic_turn(&sim, 1, &cfg, NULL));
+    CHECK(!sim.diplo_offers[0].pending && !sim.diplo_offers[1].pending);
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+    return true;
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_ai_track9_diplo_and_global() && ok;
     ok = test_ai_track8_abilities_and_diplomacy() && ok;
     ok = test_smart_tactical_dispel_mindctrl_earthquake() && ok;
     ok = test_diplomacy_offers() && ok;

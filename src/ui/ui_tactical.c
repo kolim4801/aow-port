@@ -68,7 +68,11 @@ static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_s
     bool has_gfx=false;
     if (u->is_leader || u->hero_index>=0) {
         int32_t race=owner_race(&s->sim,u->owner);
-        if (race>=0) for (size_t i=0;i<s->rules.hero_resource_count;i++)
+        for (size_t i=0;i<s->rules.hero_resource_count;i++)
+            if (s->rules.hero_resources[i].resource.id==u->resource_id) {
+                gfx_id=s->rules.hero_resources[i].gfx_id; has_gfx=true; break;
+            }
+        if (!has_gfx && race>=0) for (size_t i=0;i<s->rules.hero_resource_count;i++)
             if (s->rules.hero_resources[i].race_id==race) {
                 gfx_id=s->rules.hero_resources[i].gfx_id; has_gfx=true; break;
             }
@@ -837,7 +841,7 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],r,false);
         if (unit) {
             const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,unit):NULL;
-            char line[160];
+            char line[256];
             snprintf(line,sizeof line,"%s #%u",def && def->name?def->name:"Unit",unit->id);
             aow_ui_draw_text(u,r.x+8,r.y+8,line,text_color);
             snprintf(line,sizeof line,"HP %d/%d  MP %d/%d  Upk %dg",unit->hp,unit->max_hp,unit->mp,unit->max_mp,aow_sim_unit_gold_upkeep(&s->sim,unit));

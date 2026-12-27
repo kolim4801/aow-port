@@ -19,9 +19,8 @@ int32_t aow_city_growth(const aow_city_rules_state_t *city, const aow_race_def_t
         city->action == AOW_CITY_PILLAGE)
         return 0;
 
-    /* Provisional additive growth until the population formula is verified. */
-    int64_t growth = city->tier + 1;
-    if (city->crops > 0) growth += city->crops;
+    int64_t growth = ((int64_t)city->tier + 1) * 10;
+    if (city->crops > 0) growth += (int64_t)city->crops * 5;
     if (race && race->city_growth != AOW_RULE_UNKNOWN) growth += race->city_growth;
     return growth > 0 ? bounded(growth) : 1;
 }

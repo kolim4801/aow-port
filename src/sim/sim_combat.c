@@ -187,18 +187,50 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
 {
     aow_combatant_t c = {0};
     c.stats = u->stats; c.stats.hp = u->hp; c.stats.mp = u->mp;
-    int morale = aow_unit_morale(u->morale, 0, 0, false);
+    int morale_mod = 0;
+    bool is_undead = ability(s, u, "undead");
+    const aow_sim_player_t *owner_p = NULL;
+    for (size_t pi = 0; pi < s->player_count; ++pi)
+        if (s->players[pi].id == u->owner) { owner_p = &s->players[pi]; break; }
+    if (aow_sim_global_spell_active(s, "harmony")) morale_mod += 15;
+    if (aow_sim_global_spell_active(s, "hatred") && (!owner_p || owner_p->alignment != AOW_ALIGN_PURE_EVIL)) morale_mod -= 15;
+    bool enemy_life_mastery = false, enemy_death_mastery = false;
+    for (size_t pi = 0; pi < s->player_count; ++pi) {
+        if (!s->players[pi].alive || s->players[pi].id == u->owner) continue;
+        if (aow_sim_player_has_named_spell(s, &s->players[pi], "life mastery")) enemy_life_mastery = true;
+        if (aow_sim_player_has_named_spell(s, &s->players[pi], "death mastery")) enemy_death_mastery = true;
+    }
+    if (enemy_life_mastery && is_undead) morale_mod -= 15;
+    int morale = aow_unit_morale(u->morale, morale_mod, 0, false);
     int mod = morale <= 20 ? -2 : morale <= 40 ? -1 : 0;
     aow_unit_stats_t rb = aow_combat_rank_bonuses((int32_t)u->rank);
     uint32_t status = u->tactical_status;
     int blessing = ((status & AOW_TC_ST_BLESSED) != 0) - ((status & AOW_TC_ST_CURSED) != 0);
-    c.stats.attack = clamp_int32((int64_t)c.stats.attack + rb.attack + blessing);
-    c.stats.defense = clamp_int32((int64_t)c.stats.defense + rb.defense + blessing + mod +
+    int mastery_atk = 0, mastery_def = 0, mastery_res = 0;
+    uint32_t mastery_prot = 0;
+    if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "life mastery")) {
+        mastery_atk += 1; mastery_def += 1; mastery_res += 1;
+    }
+    if (enemy_death_mastery && !is_undead) {
+        mastery_atk -= 1; mastery_def -= 1; mastery_res -= 1;
+    }
+    if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "earth mastery")) {
+        mastery_def += 2; mastery_prot |= AOW_DAMAGE_PHYSICAL;
+    }
+    if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "fire mastery")) {
+        mastery_prot |= AOW_DAMAGE_FIRE;
+        if (u->damage_types & AOW_DAMAGE_FIRE) mastery_atk += 2;
+    }
+    if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "water mastery")) {
+        mastery_prot |= (AOW_DAMAGE_COLD | AOW_DAMAGE_FIRE);
+    }
+    c.stats.attack = clamp_int32((int64_t)c.stats.attack + rb.attack + blessing + mastery_atk);
+    c.stats.defense = clamp_int32((int64_t)c.stats.defense + rb.defense + blessing + mastery_def + mod +
                                  (defending ? 2 : 0) + (status & AOW_TC_ST_STONE_SKIN ? 3 : 0));
     c.stats.damage = clamp_int32((int64_t)c.stats.damage + rb.damage + blessing);
-    c.stats.resistance = clamp_int32((int64_t)c.stats.resistance + rb.resistance + blessing + mod);
+    c.stats.resistance = clamp_int32((int64_t)c.stats.resistance + rb.resistance + blessing + mastery_res + mod);
     c.damage_types = u->damage_types ? u->damage_types : AOW_DAMAGE_PHYSICAL;
-    c.protections = u->protections; c.immunities = u->immunities; c.weaknesses = u->weaknesses;
+    c.protections = u->protections | mastery_prot; c.immunities = u->immunities; c.weaknesses = u->weaknesses;
     c.strike_mp = u->mp; c.can_retaliate = !disabled(u);
     c.extra_strike = ability(s,u,"extra strike"); c.first_strike = ability(s,u,"first strike");
     c.charge = has_charge && ability(s,u,"charge"); c.parry = ability(s,u,"parry");
@@ -675,8 +707,11 @@ static void award(aow_sim_t *s, aow_sim_unit_t *u, int xp)
     if (!u || u->hp <= 0) return;
     if (xp > 0 && u->xp > INT32_MAX - xp) u->xp = INT32_MAX;
     else u->xp += xp;
-    /* Unit definitions do not yet expose a rank base; preserve the 20/60 thresholds. */
     int32_t rank_base = 10;
+    if (s && s->rules && u->def_index >= 0 && (size_t)u->def_index < s->rules->unit_count) {
+        int32_t tier = s->rules->units[u->def_index].tier;
+        if (tier > 0) rank_base = 10 + tier * 5;
+    }
     aow_unit_rank_t rank = (aow_unit_rank_t)aow_combat_rank_for_xp(u->xp, rank_base);
     if (rank > u->rank) {
         int bonus = aow_combat_rank_bonuses((int32_t)rank).hp -
@@ -1466,7 +1501,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             s->units=mem; a=participant(s,cmd->actor_id,&as,&ap); d=participant(s,cmd->target_id,&ds,&dp);
             aow_sim_unit_t *v=&s->units[s->unit_count]; memset(v,0,sizeof *v); v->id=next_id; v->stack_id=st->id; v->owner=a->owner; v->x=st->x; v->y=st->y; v->level=st->level; v->resource_id=spell->power; v->hero_index=v->map_unit_index=-1; v->def_index=def?(int32_t)(def-s->rules->units):-1; v->stats=def?def->stats:(aow_unit_stats_t){10,24,3,3,3,3}; v->movement=def && def->movement_flags>0?(uint8_t)def->movement_flags:AOW_MOVE_WALK; v->vision=def && def->vision>0?def->vision:4;
             /* Match sim_world.c: aow_unit_def_t has no damage_types, protections, immunities, or weaknesses fields. */
-            v->damage_types=AOW_DAMAGE_PHYSICAL; v->abilities=abilities; v->hp=v->max_hp=v->stats.hp>0?v->stats.hp:1; v->mp=v->max_mp=v->stats.mp>0?v->stats.mp:1; v->acted=true; aow_sim_sync_unit_vision_flags(s,v);
+            v->damage_types=AOW_DAMAGE_PHYSICAL; v->abilities=abilities; v->is_summoned=true; v->summon_upkeep=spell->upkeep>0?spell->upkeep:0; v->hp=v->max_hp=v->stats.hp>0?v->stats.hp:1; v->mp=v->max_mp=v->stats.mp>0?v->stats.mp:1; v->acted=true; aow_sim_sync_unit_vision_flags(s,v);
             st->unit_indices[st->unit_count++]=(uint32_t)s->unit_count++; ts->unit_ids[ts->unit_count]=v->id; ts->positions[ts->unit_count++]=where; value=1;
         } else if(revive) {
             bool occupied[TILE_COUNT]={false}; (void)combat_positions(s,AOW_SIM_NO_ID,NULL,occupied);
@@ -1818,7 +1853,13 @@ bool aow_sim_combat_auto_resolve(aow_sim_t *s)
             }
         }
     }
-    int wall_state = b->wall_hp > 0 ? 2 : 0;
+    bool all_bypass = atk_n > 0;
+    bool any_siege = false;
+    for (size_t i = 0; i < atk_n; ++i) {
+        if (!airborne(s, atk_u[i]) && !bypasses_walls(s, atk_u[i], false)) all_bypass = false;
+        if (ability(s, atk_u[i], "wall crushing") || ability(s, atk_u[i], "siege")) any_siege = true;
+    }
+    int wall_state = (b->wall_hp > 0 && !all_bypass) ? (any_siege ? 1 : 2) : 0;
     (void)aow_combat_fast_score(atk, atk_n, 0, wall_state);
     (void)aow_combat_fast_score(def, def_n, 0, 0);
     aow_melee_result_t res = aow_combat_fast_resolve(&s->rng, atk, atk_n, def, def_n, wall_state);
@@ -1827,6 +1868,10 @@ bool aow_sim_combat_auto_resolve(aow_sim_t *s)
     for (size_t i = 0; i < def_n; ++i) { def_u[i]->hp = def[i].stats.hp; if (def_u[i]->hp > 0) ++def_alive; }
     aow_combat_result_t result = atk_alive && !def_alive ? AOW_COMBAT_ATTACKER_WON :
         def_alive && !atk_alive ? AOW_COMBAT_DEFENDER_WON : AOW_COMBAT_DRAW;
+    if (result == AOW_COMBAT_ATTACKER_WON && b->wall_hp > 0 && (any_siege || !all_bypass)) {
+        b->wall_hp = 0;
+        b->wall_breached = true;
+    }
     for (size_t i = 0; i < atk_n; ++i) award(s, atk_u[i], result == AOW_COMBAT_ATTACKER_WON ? 10 : 5);
     for (size_t i = 0; i < def_n; ++i) award(s, def_u[i], result == AOW_COMBAT_DEFENDER_WON ? 10 : 5);
     aow_sim_cmd_t cmd = {0}; cmd.kind = AOW_CMD_TACTICAL_AUTO_RESOLVE;
