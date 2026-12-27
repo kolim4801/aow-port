@@ -245,6 +245,11 @@ void aow_ui_strategic_free(aow_ui_session_t *s)
     s->strategic.stamped_layers = NULL;
     s->strategic.stamped_count = s->strategic.stamped_cap = 0;
     s->strategic.terrain_baked = false;
+    s->strategic.hover_path_valid = false;
+    s->strategic.hover_path_stack_id = 0;
+    s->strategic.hover_path_tick = 0;
+    s->strategic.cached_portrait_race = INT32_MIN;
+    s->strategic.cached_portrait_key = NULL;
     s->strategic.baked_city_hash = 0;
     aow_free(s->strategic.render_units);
     aow_free(s->strategic.render_path);
@@ -708,8 +713,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         int cy=ev_rect.y+32;
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,cy,54,64},(aow_color_t){56,65,48,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){ev_rect.x+10,cy,54,64},false);
-        const char *pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)(p&&p->race_id>=0?p->race_id%12:0));
-        if (!pk) pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+        int32_t pr=(p && p->race_id>=0)?p->race_id%12:0;
+        if (!st->cached_portrait_key || st->cached_portrait_race!=pr) {
+            const char *pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)pr);
+            if (!pk) pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+            st->cached_portrait_race=pr;
+            st->cached_portrait_key=pk;
+        }
+        const char *pk=st->cached_portrait_key;
         aow_sprite_t *portrait=pk?aow_sprite_cache_get(&s->renderer.cache,pk):NULL;
         if (portrait) aow_renderer_draw_sprite(&s->renderer,portrait,(aow_rect_t){ev_rect.x+12,cy+2,50,60},(aow_color_t){255,255,255,255});
         const char *race="Unknown";
@@ -932,8 +943,16 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_sim_stack_t *chosen=NULL;
         for(size_t i=0;i<s->sim.stack_count;i++) if(s->sim.stacks[i].x==col && s->sim.stacks[i].y==row && s->sim.stacks[i].level==pos.level) { chosen=&s->sim.stacks[i]; break; }
         if (st->stack_id && chosen && chosen->id==st->stack_id) {
-            aow_sim_path_t path={0};
-            if (aow_sim_find_path(&s->sim,chosen,pos,&path)) { aow_free(st->path.steps); st->path=path; }
+            if (!st->hover_path_valid || st->hover_path_stack_id!=chosen->id ||
+                st->hover_path_tick!=s->sim.sim_tick || st->hover_path_goal.x!=pos.x ||
+                st->hover_path_goal.y!=pos.y || st->hover_path_goal.level!=pos.level) {
+                aow_sim_path_t path={0};
+                if (aow_sim_find_path(&s->sim,chosen,pos,&path)) { aow_free(st->path.steps); st->path=path; }
+                st->hover_path_goal=pos;
+                st->hover_path_stack_id=chosen->id;
+                st->hover_path_tick=s->sim.sim_tick;
+                st->hover_path_valid=true;
+            }
         } else if (st->stack_id && (chosen || col>=0)) {
             aow_sim_stack_t *moving=strategic_stack(s,st->stack_id);
             if (moving && moving->owner==s->sim.active_player) {

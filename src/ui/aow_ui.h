@@ -201,6 +201,12 @@ typedef struct {
     bool terrain_baked;
     uint32_t stack_id;
     aow_sim_pos_t hover, selection;
+    aow_sim_pos_t hover_path_goal;
+    uint32_t hover_path_stack_id;
+    uint64_t hover_path_tick;
+    bool hover_path_valid;
+    int32_t cached_portrait_race;
+    const char *cached_portrait_key;
     aow_rect_t minimap_rect;
     bool show_minimap, show_grid, pause_menu_open;
     bool inspect_open;
