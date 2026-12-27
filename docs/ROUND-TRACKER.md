@@ -305,3 +305,55 @@ Verification summary:
 - ASan+UBSan (`-fsanitize=address,undefined`): 86/86 targets compiled with 0 warnings, `l3_sim` (1.45s), `l3_ui` (8.98s), and `l4_ai` (12.33s) passed with **0 sanitizer errors**.
 - Hot-path fix: guarding `aow_sim_unit_has_tunneling()` to subterranean impassable/rock hexes cut `pathfind_us` from `167.653 us` to `6.471 us` (25.9x faster) and `l4_ai` from `1.61s` to `0.27s`.
 - Parity honesty note: original 1999 retail binaries still cannot execute live under Wine 10.0 on this host (`AoWCompat.exe` SEH fault, `AoW.exe` 16-bit `krnl386.exe16`), and no Windows VM image is present; all verification ran against the real retail GOG data corpus at `/srv/storage/games/aow-port`.
+
+## Track 7 — Remaining Gameplay, Diplomacy, Tactical Abilities & Polish (`G01`–`G20`)
+
+| Round | Commit | Title | Status |
+| --- | --- | --- | --- |
+| G01 | `e914cf3` | Add naval/air embark and disembark commands (`AOW_CMD_EMBARK`, `AOW_CMD_DISEMBARK`) with lockstep passenger movement | Done |
+| G02 | `e914cf3` | Add interactive 8-slot stack split/merge UI and context-sensitive `Embark`/`Disembark` controls | Done |
+| G03 | `ae47894` | Add city `Trade`, `Research`, `Loot`, and `Rebuild` actions with income/research/rebuild turn loops and city UI | Done |
+| G04 | `ae47894` | Add independent city `Parley` negotiation (cost scaled by size/race/alignment) and Inn unit hiring | Done |
+| G05 | `ae47894` | Add Shipyard ship construction, Builder road laying, and Watchtower construction (radius-5 vision reveal) | Done |
+| G06 | `a8a4860` | Add hero ability & spell sphere leveling (`AOW_CMD_HERO_BUY_ABILITY`) with `Skills & Spheres` tab on hero screen | Done |
+| G07 | `a8a4860` | Add wandering hero offers every 5 turns, `AOW_VICTORY_CAPTURE_LOCATIONS` check, and Pause Menu `Objectives` standings modal | Done |
+| G08 | `19e536e` | Extend diplomacy offers with `Demand Gold/Mana`, `Trade City`, `Trade Spell`, `Trade Item`, and `Surrender` | Done |
+| G09 | `19e536e` | Wire new diplomacy actions and incoming proposal labels into the Relations screen | Done |
+| G10 | `19e536e` | Add mutual alliance shared vision in `aow_sim_update_vision()` and allied tactical reinforcements | Done |
+| G11 | `70cdd6d` | Add `AOW_CMD_TACTICAL_ABILITY` with `Healing Touch`, `Seduce`, `Web/Net`, `Hurl Boulder`, `Raise Dead`, `Turn Undead`, `Repair`, `Stone Gaze`, and `Breath` | Done |
+| G12 | `70cdd6d` | Render clickable active ability pills above the tactical action bar with combat log and FX integration | Done |
+| G13 | `70cdd6d` | Add passive combat abilities: `Pass Wall`/`Ethereal`, `Regeneration`, `Cause Fear`, and `Round Attack` | Done |
+| G14 | `70cdd6d` | Add tactical elevation high-ground attack bonus and non-wall rough terrain ranged cover penalty | Done |
+| G15 | `e30438b` | Step retreating tactical stacks back to a safe adjacent strategic hex with `0` MP | Done |
+| G16 | `e30438b` | Place adjacent tactical reinforcement stacks along their matching compass edge of the battlefield | Done |
+| G17 | `e30438b` | Play 18-frame `AOW_UNIT_ANIM_DEATH` animations before showing `DeadUnit.ILB` corpses | Done |
+| G18 | `(this commit)` | Run Debug & Release 14/14 retail-corpus CTest suites (0 warnings) | Done |
+| G19 | `(this commit)` | Run ASan+UBSan build (123/123, 0 warnings) and `l3_sim`/`l3_ui`/`l4_ai` sanitizer checks (0 errors) | Done |
+| G20 | `(this commit)` | Record quiet Release `aow-bench` snapshot, update Track 7 tracker, commit, and push to `origin/main` | Done |
+
+## Track 7 Final Benchmark & Verification (`G20`)
+
+Exact Release `aow-bench --data-dir /srv/storage/games/aow-port` snapshot:
+
+```text
+soft_blit_1to1_mpix_s=714.877
+soft_blit_scaled_mpix_s=255.191
+soft_blit_bilinear_mpix_s=42.587
+soft_fill_opaque_mpix_s=18202.225
+soft_fill_alpha_mpix_s=607.872
+workload=scenario
+soft_text_ilb_us=1.860
+strategic_sync_us=435.627
+strategic_frame_us=6609.242
+pathfind_us=5.328
+vision_us=80.337
+rss_mb=84.594
+```
+
+Verification summary:
+- Debug (`build/`): 0 warnings (`-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Werror`), **14/14** retail-corpus CTests passed (9.97s).
+- Release (`/srv/storage/tmp/aow-build-rel`, `-DAOW_BUILD_TESTS=ON`): 123/123 targets built with 0 warnings, **14/14** retail-corpus CTests passed (9.72s).
+- ASan+UBSan (`/srv/storage/tmp/aow-build-asan`): 123/123 targets built with 0 warnings, `l3_sim` (1.64s), `l3_ui` (9.87s), and `l4_ai` (3.31s) passed with **0 sanitizer errors**.
+- Headless frame rate: **~151.3 FPS** (`strategic_frame_us=6609.242`), `pathfind_us=5.328`, `vision_us=80.337`, `rss_mb=84.594` (temp build directories cleaned up).
+- Snapshot compatibility: `AOWSIM01` v5 wire format preserved (imports v1/v4/v5); all new commands and diplomacy offer kinds appended strictly at enum ends.
+- Parity honesty note: original 1999 retail binaries still cannot execute live under Wine 10.0 on this host (`AoWCompat.exe` SEH fault, `AoW.exe` 16-bit `krnl386.exe16`), and no Windows VM image is present; all verification ran against the real retail GOG data corpus at `/srv/storage/games/aow-port`.
