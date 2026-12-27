@@ -45,12 +45,25 @@ static void store_pixel(uint8_t *p, aow_color_t c)
     p[3] = c.a;
 }
 
+static inline uint8_t div255(uint32_t v)
+{
+    uint32_t t = v + 128u;
+    return (uint8_t)((t + (t >> 8)) >> 8);
+}
+
 /* Straight-alpha source over, including transparent intermediate surfaces. */
 static void blend(uint8_t *p, aow_color_t c)
 {
     if (!c.a) return;
     if (c.a == 255 || !p[3]) {
         store_pixel(p, c);
+        return;
+    }
+    if (p[3] == 255) {
+        uint32_t a = c.a, inv = 255u - a;
+        p[0] = div255((uint32_t)c.r * a + (uint32_t)p[0] * inv);
+        p[1] = div255((uint32_t)c.g * a + (uint32_t)p[1] * inv);
+        p[2] = div255((uint32_t)c.b * a + (uint32_t)p[2] * inv);
         return;
     }
     uint32_t a = c.a * 255u, b = p[3] * (255u - c.a), sum = a + b;
@@ -87,9 +100,31 @@ void aow_soft_fill_rect(aow_surface_t *s, aow_rect_t rect, aow_color_t color)
 {
     if (!valid(s) || !color.a) return;
     aow_rect_t r = intersect(bounds(s), rect);
+    if (!r.w || !r.h) return;
+    if (color.a == 255) {
+        uint8_t *row = pixel(s, r.x, r.y);
+        for (int32_t x = 0; x < r.w; ++x) store_pixel(row + (size_t)x * 4, color);
+        for (int32_t y = r.y + 1; y < r.y + r.h; ++y)
+            memcpy(pixel(s, r.x, y), row, (size_t)r.w * 4);
+        return;
+    }
+    uint32_t a = color.a, inv = 255u - a;
+    uint32_t cr = (uint32_t)color.r * a + 128u;
+    uint32_t cg = (uint32_t)color.g * a + 128u;
+    uint32_t cb = (uint32_t)color.b * a + 128u;
     for (int32_t y = r.y; y < r.y + r.h; ++y) {
         uint8_t *p = pixel(s, r.x, y);
-        for (int32_t x = 0; x < r.w; ++x, p += 4) blend(p, color);
+        for (int32_t x = 0; x < r.w; ++x, p += 4) {
+            if (p[3] == 255) {
+                uint32_t tr = cr + p[0] * inv, tg = cg + p[1] * inv;
+                uint32_t tb = cb + p[2] * inv;
+                p[0] = (uint8_t)((tr + (tr >> 8)) >> 8);
+                p[1] = (uint8_t)((tg + (tg >> 8)) >> 8);
+                p[2] = (uint8_t)((tb + (tb >> 8)) >> 8);
+            } else {
+                blend(p, color);
+            }
+        }
     }
 }
 
