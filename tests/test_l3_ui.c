@@ -646,6 +646,50 @@ static bool corpus(Session *s)
     CHECK(screen(s, AOW_SCREEN_SPELLBOOK));
     CHECK(screen(s, AOW_SCREEN_HERO));
     if (battle(s)) {
+        aow_map_t ciyw1 = {0};
+        uint8_t *adata = NULL;
+        size_t asize = 0;
+        CHECK(aow_vfs_read_file(s->vfs, "TCMaps/CiyW1.HSM", SIZE_MAX, &adata, &asize, NULL));
+        CHECK(aow_map_load_hsm_memory(adata, asize, &ciyw1) && ciyw1.level_count && ciyw1.levels[0].hexes);
+        s->sim.battle.wall_type = AOW_WALL_STONE;
+        s->sim.battle.has_map = false;
+        s->sim.battle.round = 1;
+        s->sim.battle.log_count = 0;
+        CHECK(aow_sim_combat_apply_arena(&s->sim, &ciyw1));
+        CHECK(s->sim.battle.has_map && s->sim.battle.wall_type == AOW_WALL_STONE);
+        aow_free(adata);
+        aow_map_free(&ciyw1);
+        static const char *const tc_samples[] = {
+            "TCMaps/CiyW1.HSM", "TCMaps/BGuil000.hsm", "TCMaps/SYard000.hsm",
+            "TCMaps/RPool000.hsm", "TCMaps/Slife000.hsm", "TCMaps/TFort000.hsm",
+            "TCMaps/Telep000.hsm", "TCMaps/TeleN000.hsm", "TCMaps/FNode000.HSM",
+            "TCMaps/NodeA000.HSM", "TCMaps/NodeC000.HSM", "TCMaps/NodeD000.HSM",
+            "TCMaps/NodeE000.HSM", "TCMaps/NodeF000.HSM", "TCMaps/NodeL000.HSM",
+            "TCMaps/NodeW000.HSM", "TCMaps/eMrLr000.HSM", "TCMaps/eMrLr001.hsm",
+            "TCMaps/eMrLr002.hsm", "TCMaps/eMrLr003.hsm", "TCMaps/eRuin000.HSM",
+            "TCMaps/eRuin001.hsm", "TCMaps/eDung000.HSM", "TCMaps/eDung001.hsm",
+            "TCMaps/eCrpt000.HSM", "TCMaps/eCrpt001.hsm", "TCMaps/eZigg000.HSM",
+            "TCMaps/eZigg001.hsm", "TCMaps/BrLaA000.hsm", "TCMaps/BrLaB000.HSM",
+            "TCMaps/BrLaC000.hsm", "TCMaps/BrIcA000.hsm", "TCMaps/BrIcB000.hsm",
+            "TCMaps/BrIcC000.hsm", "TCMaps/BrWaA000.hsm", "TCMaps/BrWaB000.hsm",
+            "TCMaps/BrWaC000.hsm", "TCMaps/BrUiA000.hsm", "TCMaps/BrUiB000.hsm",
+            "TCMaps/BrUiC000.hsm", "TCMaps/BrUWA000.hsm", "TCMaps/BrUwB000.hsm",
+            "TCMaps/BrUWC000.hsm", "TCMaps/0126c000.HSM", "TCMaps/012xc000.hsm",
+            "TCMaps/023xc000.HSM", "TCMaps/02xxc000.hsm", "TCMaps/0345c000.hsm",
+            "TCMaps/034xc000.hsm", "TCMaps/056xc000.hsm", "TCMaps/05xxc000.hsm",
+            "TCMaps/0xxxc000.hsm", "TCMaps/CaveE000.hsm", "TCMaps/CaveN000.hsm",
+            "TCMaps/Farmx000.hsm", "TCMaps/Innxx000.hsm", "TCMaps/Minex000.hsm",
+            "TCMaps/Blank000.HSM"
+        };
+        for (size_t i = 0; i < sizeof tc_samples / sizeof tc_samples[0]; ++i) {
+            uint8_t *td = NULL;
+            size_t ts = 0;
+            aow_map_t tm = {0};
+            CHECK(aow_vfs_read_file(s->vfs, tc_samples[i], SIZE_MAX, &td, &ts, NULL));
+            CHECK(aow_map_load_hsm_memory(td, ts, &tm) && tm.level_count && tm.levels[0].hexes);
+            aow_free(td);
+            aow_map_free(&tm);
+        }
         CHECK(screen(s, AOW_SCREEN_TACTICAL));
     } else {
         /* An update without an active battle immediately leaves Tactical. */

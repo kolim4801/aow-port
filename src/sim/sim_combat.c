@@ -837,7 +837,8 @@ static bool combat_begin_internal(aow_sim_t *s, uint32_t attacker_stack, uint32_
     b->has_map = map && map->level_count && map->levels[0].hexes;
     b->attacker_player=a->owner; b->defender_player=d->owner; b->round=1; b->result=AOW_COMBAT_ONGOING;
     aow_sim_city_t *c = city_at(s, d);
-    if (c) b->wall_type = c->walls;
+    if (replace_existing && s->battle.wall_type != AOW_WALL_NONE) b->wall_type = s->battle.wall_type;
+    else if (c) b->wall_type = c->walls;
     init_battlefield(b, map, aow_map_hex_at(&s->map, d->x, d->y, d->level));
     if (s->hex_overlays && d->level >= 0 && d->level < s->map.level_count && d->level < AOW_MAP_MAX_LEVELS) {
         const aow_map_level_t *dlvl = &s->map.levels[d->level];

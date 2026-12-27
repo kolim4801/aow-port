@@ -766,6 +766,168 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
     return true;
 }
 
+static void strategic_select_arena_paths(const aow_sim_t *sim,
+                                         const aow_sim_stack_t *battle_stack,
+                                         int32_t battle_layer,
+                                         const char *paths[3])
+{
+    static const char *const br_ui[3] = {
+        "TCMaps/BrUiA000.hsm", "TCMaps/BrUiB000.hsm", "TCMaps/BrUiC000.hsm"
+    };
+    static const char *const br_uw[3] = {
+        "TCMaps/BrUWA000.hsm", "TCMaps/BrUwB000.hsm", "TCMaps/BrUWC000.hsm"
+    };
+    static const char *const br_la[3] = {
+        "TCMaps/BrLaA000.hsm", "TCMaps/BrLaB000.HSM", "TCMaps/BrLaC000.hsm"
+    };
+    static const char *const br_ic[3] = {
+        "TCMaps/BrIcA000.hsm", "TCMaps/BrIcB000.hsm", "TCMaps/BrIcC000.hsm"
+    };
+    static const char *const br_wa[3] = {
+        "TCMaps/BrWaA000.hsm", "TCMaps/BrWaB000.hsm", "TCMaps/BrWaC000.hsm"
+    };
+    static const char *const lair_maps[4] = {
+        "TCMaps/eMrLr000.HSM", "TCMaps/eMrLr001.hsm",
+        "TCMaps/eMrLr002.hsm", "TCMaps/eMrLr003.hsm"
+    };
+    const char *path = "TCMaps/Blank000.HSM";
+    const char *fallback = NULL;
+    int32_t bx = battle_stack ? battle_stack->x : 0;
+    int32_t by = battle_stack ? battle_stack->y : 0;
+    uint32_t hash = (uint32_t)(bx + by);
+    uint32_t v3 = hash % 3u;
+    const aow_map_hex_t *hex = battle_stack ? aow_map_hex_at(&sim->map,
+        bx, by, battle_layer) : NULL;
+    const aow_map_structure_t *structure = hex && hex->structure_index >= 0 &&
+        (size_t)hex->structure_index < sim->map.structure_count ?
+        &sim->map.structures[hex->structure_index] : NULL;
+    const char *name = structure ? structure->name : NULL;
+    aow_structure_kind_t kind = structure ? structure->kind : AOW_STRUCTURE_OTHER;
+    aow_wall_type_t walls = structure ? structure->walls : AOW_WALL_NONE;
+    for (size_t i = 0; hex && i < sim->city_count; ++i) {
+        const aow_sim_city_t *city = &sim->cities[i];
+        if (city->x == bx && city->y == by && city->level == battle_layer) {
+            walls = city->walls;
+            kind = city->kind;
+            if (city->name && *city->name) name = city->name;
+            break;
+        }
+    }
+    aow_wall_type_t battle_walls = sim->battle.wall_type != AOW_WALL_NONE ?
+        sim->battle.wall_type : walls;
+    if (battle_walls == AOW_WALL_STONE || battle_walls == AOW_WALL_WOOD) {
+        path = "TCMaps/CiyW1.HSM";
+    } else if (battle_layer > 0) {
+        aow_hex_terrain_t terrain = hex ? strategic_terrain(hex, sim->rules) : AOW_TERRAIN_GRASS;
+        bool non_city = kind != AOW_STRUCTURE_CITY;
+        if (non_city && strategic_name_contains_word(name, "bridge")) {
+            if (terrain == AOW_TERRAIN_SNOW) { path = br_ui[v3]; fallback = br_ui[0]; }
+            else { path = br_uw[v3]; fallback = br_uw[0]; }
+        } else if (non_city && (strategic_name_contains_word(name, "teleport") ||
+                                strategic_name_contains_word(name, "teleporter") ||
+                                strategic_name_contains_word(name, "portal"))) {
+            path = "TCMaps/TeleN000.hsm";
+            fallback = "TCMaps/CaveN000.hsm";
+        } else {
+            path = (hash & 1u) ? "TCMaps/CaveE000.hsm" : "TCMaps/CaveN000.hsm";
+            fallback = (hash & 1u) ? "TCMaps/CaveN000.hsm" : "TCMaps/CaveE000.hsm";
+        }
+    } else if (hex) {
+        aow_hex_terrain_t terrain = strategic_terrain(hex, sim->rules);
+        bool non_city = kind != AOW_STRUCTURE_CITY;
+        bool matched_struct = true;
+        if (non_city && strategic_name_contains_word(name, "bridge")) {
+            if (terrain == AOW_TERRAIN_LAVA) { path = br_la[v3]; fallback = br_la[0]; }
+            else if (terrain == AOW_TERRAIN_SNOW) { path = br_ic[v3]; fallback = br_ic[0]; }
+            else { path = br_wa[v3]; fallback = br_wa[0]; }
+        } else if (non_city && (strategic_name_contains_word(name, "builder") ||
+                                strategic_name_contains_word(name, "guild"))) {
+            path = "TCMaps/BGuil000.hsm";
+        } else if (non_city && strategic_name_contains_word(name, "shipyard")) {
+            path = "TCMaps/SYard000.hsm";
+        } else if (non_city && strategic_name_contains_word(name, "pool")) {
+            path = "TCMaps/RPool000.hsm";
+        } else if (non_city && strategic_name_contains_word(name, "spring")) {
+            path = "TCMaps/Slife000.hsm";
+        } else if (non_city && (strategic_name_contains_word(name, "fort") ||
+                                strategic_name_contains_word(name, "watchtower") ||
+                                strategic_name_contains_word(name, "tower"))) {
+            path = "TCMaps/TFort000.hsm";
+        } else if (non_city && (strategic_name_contains_word(name, "teleport") ||
+                                strategic_name_contains_word(name, "teleporter") ||
+                                strategic_name_contains_word(name, "portal"))) {
+            path = "TCMaps/Telep000.hsm";
+        } else if (non_city && strategic_name_contains_word(name, "lair")) {
+            path = lair_maps[hash & 3u];
+            fallback = lair_maps[0];
+        } else if (non_city && strategic_name_contains_word(name, "farm")) {
+            path = "TCMaps/Farmx000.hsm";
+        } else if (non_city && strategic_name_contains_word(name, "inn")) {
+            path = "TCMaps/Innxx000.hsm";
+        } else if (non_city && strategic_name_contains_word(name, "mine")) {
+            path = "TCMaps/Minex000.hsm";
+        } else if (non_city && (strategic_name_contains_word(name, "ruin") ||
+                                strategic_name_contains_word(name, "ruins"))) {
+            path = (hash & 1u) ? "TCMaps/eRuin001.hsm" : "TCMaps/eRuin000.HSM";
+            fallback = "TCMaps/eRuin000.HSM";
+        } else if (non_city && strategic_name_contains_word(name, "dungeon")) {
+            path = (hash & 1u) ? "TCMaps/eDung001.hsm" : "TCMaps/eDung000.HSM";
+            fallback = "TCMaps/eDung000.HSM";
+        } else if (non_city && strategic_name_contains_word(name, "crypt")) {
+            path = (hash & 1u) ? "TCMaps/eCrpt001.hsm" : "TCMaps/eCrpt000.HSM";
+            fallback = "TCMaps/eCrpt000.HSM";
+        } else if (non_city && strategic_name_contains_word(name, "ziggurat")) {
+            path = (hash & 1u) ? "TCMaps/eZigg001.hsm" : "TCMaps/eZigg000.HSM";
+            fallback = "TCMaps/eZigg000.HSM";
+        } else if (non_city && strategic_name_contains_word(name, "node")) {
+            if (strategic_name_contains_word(name, "air")) path = "TCMaps/NodeA000.HSM";
+            else if (strategic_name_contains_word(name, "cosmos")) path = "TCMaps/NodeC000.HSM";
+            else if (strategic_name_contains_word(name, "death")) path = "TCMaps/NodeD000.HSM";
+            else if (strategic_name_contains_word(name, "earth")) path = "TCMaps/NodeE000.HSM";
+            else if (strategic_name_contains_word(name, "fire")) path = "TCMaps/NodeF000.HSM";
+            else if (strategic_name_contains_word(name, "life")) path = "TCMaps/NodeL000.HSM";
+            else if (strategic_name_contains_word(name, "water")) path = "TCMaps/NodeW000.HSM";
+            else path = "TCMaps/FNode000.HSM";
+            fallback = "TCMaps/NodeA000.HSM";
+        } else {
+            matched_struct = false;
+        }
+        if (!matched_struct && !structure && terrain != AOW_TERRAIN_WATER) {
+            unsigned water_mask = 0;
+            unsigned water_count = 0;
+            for (int d = 0; d < 6; ++d) {
+                aow_hex_t nb = aow_hex_neighbor((aow_hex_t){bx, by}, (aow_hex_direction_t)d);
+                const aow_map_hex_t *nh = aow_map_hex_at(&sim->map, nb.x, nb.y, 0);
+                if (nh && strategic_terrain(nh, sim->rules) == AOW_TERRAIN_WATER) {
+                    water_mask |= (1u << (unsigned)d);
+                    ++water_count;
+                }
+            }
+            if (water_count > 0) {
+                if (water_count >= 4u) {
+                    path = ((water_mask & 0x1cu) == 0x1cu) ?
+                        "TCMaps/0345c000.hsm" : "TCMaps/0126c000.HSM";
+                } else if (water_count == 3u) {
+                    static const char *const coast3[4] = {
+                        "TCMaps/012xc000.hsm", "TCMaps/023xc000.HSM",
+                        "TCMaps/034xc000.hsm", "TCMaps/056xc000.hsm"
+                    };
+                    path = coast3[(water_mask + hash) & 3u];
+                } else if (water_count == 2u) {
+                    path = (water_mask & 0x18u) ?
+                        "TCMaps/05xxc000.hsm" : "TCMaps/02xxc000.hsm";
+                } else {
+                    path = "TCMaps/0xxxc000.hsm";
+                }
+                fallback = "TCMaps/Blank000.HSM";
+            }
+        }
+    }
+    paths[0] = path;
+    paths[1] = fallback;
+    paths[2] = "TCMaps/Blank000.HSM";
+}
+
 static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_t actor,
                               aow_sim_pos_t dst)
 {
@@ -1432,60 +1594,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                     const aow_sim_stack_t *battle_stack = strategic_stack(s, s->sim.battle.defender.stack_id);
                     if (!battle_stack) battle_stack = strategic_stack(s, s->sim.battle.attacker.stack_id);
                     int32_t battle_layer = battle_stack ? battle_stack->level : (int32_t)s->sim.map.viewed_layer;
-                    const char *path = "TCMaps/Blank000.HSM";
-                    const char *fallback = NULL;
-                    const aow_map_hex_t *hex = battle_stack ? aow_map_hex_at(&s->sim.map,
-                        battle_stack->x, battle_stack->y, battle_layer) : NULL;
-                    {
-                        const aow_map_structure_t *structure = hex && hex->structure_index >= 0 &&
-                            (size_t)hex->structure_index < s->sim.map.structure_count ?
-                            &s->sim.map.structures[hex->structure_index] : NULL;
-                        const char *name = structure ? structure->name : NULL;
-                        aow_structure_kind_t kind = structure ? structure->kind : AOW_STRUCTURE_OTHER;
-                        aow_wall_type_t walls = structure ? structure->walls : AOW_WALL_NONE;
-                        for (size_t i = 0; hex && i < s->sim.city_count; ++i) {
-                            const aow_sim_city_t *city = &s->sim.cities[i];
-                            if (city->x == battle_stack->x && city->y == battle_stack->y &&
-                                city->level == battle_layer) {
-                                walls = city->walls;
-                                kind = city->kind;
-                                if (city->name && *city->name) name = city->name;
-                                break;
-                            }
-                        }
-                        aow_wall_type_t battle_walls = s->sim.battle.wall_type != AOW_WALL_NONE ?
-                            s->sim.battle.wall_type : walls;
-                        if (battle_walls == AOW_WALL_STONE)
-                            path = "TCMaps/CiyW2.HSM";
-                        else if (battle_walls == AOW_WALL_WOOD)
-                            path = "TCMaps/CiyW1.HSM";
-                        else if (battle_layer > 0) {
-                            path = "TCMaps/CaveE000.hsm";
-                            fallback = "TCMaps/CaveN000.hsm";
-                        } else if (hex) {
-                            aow_hex_terrain_t terrain = strategic_terrain(hex, s->sim.rules);
-                            bool bridge = kind != AOW_STRUCTURE_CITY &&
-                                strategic_name_contains_word(name, "bridge");
-                            if (bridge)
-                                path = terrain == AOW_TERRAIN_LAVA ? "TCMaps/BrLaA000.hsm" :
-                                       terrain == AOW_TERRAIN_SNOW ? "TCMaps/BrIcA000.hsm" :
-                                       "TCMaps/BrWaA000.hsm";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "farm")) path = "TCMaps/Farmx000.hsm";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "inn")) path = "TCMaps/Innxx000.hsm";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "mine")) path = "TCMaps/Minex000.hsm";
-                            else if (kind != AOW_STRUCTURE_CITY && (strategic_name_contains_word(name, "ruin") || strategic_name_contains_word(name, "ruins"))) path = "TCMaps/eRuin000.HSM";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "dungeon")) path = "TCMaps/eDung000.HSM";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "crypt")) path = "TCMaps/eCrpt000.HSM";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "ziggurat")) path = "TCMaps/eZigg000.HSM";
-                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "node")) path = "TCMaps/NodeA000.HSM";
-                        }
-                    }
-                    const char *paths[] = {path, fallback, "TCMaps/Blank000.HSM"};
+                    const char *paths[3] = {NULL, NULL, NULL};
+                    strategic_select_arena_paths(&s->sim, battle_stack, battle_layer, paths);
                     for (size_t attempt = 0; attempt < sizeof paths / sizeof paths[0]; ++attempt) {
                         uint8_t *data = NULL;
                         size_t size = 0;
                         aow_map_t arena = {0};
                         if (!paths[attempt]) continue;
+                        if (attempt > 0 && paths[attempt - 1] && !strcmp(paths[attempt], paths[attempt - 1])) continue;
                         bool loaded = aow_vfs_read_file(s->vfs, paths[attempt], SIZE_MAX, &data, &size, NULL) &&
                             aow_map_load_hsm_memory(data, size, &arena) &&
                             arena.level_count && arena.levels[0].hexes;
