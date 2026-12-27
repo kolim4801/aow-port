@@ -10,8 +10,8 @@
 #include <string.h>
 #include <strings.h>
 
-static aow_sfx_t *ui_sfx_cache[8];
-static char *ui_sfx_paths[8];
+static aow_sfx_t *ui_sfx_cache[24];
+static char *ui_sfx_paths[24];
 static size_t ui_sfx_count;
 
 static aow_input_mode_t screen_input_mode(aow_ui_screen_t screen)
@@ -27,12 +27,19 @@ static aow_input_mode_t screen_input_mode(aow_ui_screen_t screen)
     }
 }
 
-static aow_music_cue_t screen_music_cue(aow_ui_screen_t screen)
+static aow_music_cue_t screen_music_cue(const aow_ui_session_t *s, aow_ui_screen_t screen)
 {
-    if (screen == AOW_SCREEN_TACTICAL) return AOW_MUSIC_CUE_COMBAT_DEFEND;
+    if (screen == AOW_SCREEN_TACTICAL) {
+        if (s && s->has_sim && s->sim.battle.active) {
+            unsigned a = s->sim.battle.attacker.unit_count, d = s->sim.battle.defender.unit_count;
+            if (a && d && (a >= 2u * d || d >= 2u * a)) return AOW_MUSIC_CUE_COMBAT_OUTNUM;
+        }
+        return AOW_MUSIC_CUE_COMBAT_DEFEND;
+    }
     if (screen == AOW_SCREEN_VICTORY) return AOW_MUSIC_CUE_VICTORY_SUNSET;
     if (screen >= AOW_SCREEN_STRATEGIC && screen <= AOW_SCREEN_EDITOR)
-        return AOW_MUSIC_CUE_STRATEGIC_PEACE;
+        return s && s->has_sim && s->sim.map.viewed_layer > 0 ?
+            AOW_MUSIC_CUE_STRATEGIC_TENSION : AOW_MUSIC_CUE_STRATEGIC_PEACE;
     return AOW_MUSIC_CUE_TITLE;
 }
 
@@ -191,21 +198,26 @@ done:
     return ok;
 }
 
+void aow_ui_session_sync_music_cue(aow_ui_session_t *s)
+{
+    if (!s) return;
+    aow_music_cue_t cue = screen_music_cue(s, s->screen);
+    if (s->audio && (!s->has_music_cue || s->music_cue != cue)) {
+        (void)aow_audio_play_music_cue(s->audio, cue, 0, 0.5f);
+        s->music_cue = cue;
+        s->has_music_cue = true;
+    }
+}
+
 void aow_ui_session_set_screen(aow_ui_session_t *s, aow_ui_screen_t screen)
 {
-    aow_music_cue_t cue;
     if (!s) return;
     s->prev_screen = s->screen;
     s->screen = screen;
     aow_input_set_mode(&s->input, screen_input_mode(screen));
     s->ui.focus = 0;
     s->ui.previous_items = 0;
-    cue = screen_music_cue(screen);
-    if (s->audio && (!s->has_music_cue || s->music_cue != cue)) {
-        (void)aow_audio_play_music_cue(s->audio, cue, 0, 0.5f);
-        s->music_cue = cue;
-        s->has_music_cue = true;
-    }
+    aow_ui_session_sync_music_cue(s);
 }
 
 bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
@@ -231,8 +243,10 @@ bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
         case AOW_INPUT_ACTION_QUICKLOAD: (void)aow_ui_session_quickload(s); break;
         case AOW_INPUT_ACTION_TOGGLE_MINIMAP: s->strategic.show_minimap = !s->strategic.show_minimap; break;
         case AOW_INPUT_ACTION_TOGGLE_LAYER:
-            if (s->has_sim && s->sim.map.level_count > 0)
+            if (s->has_sim && s->sim.map.level_count > 0) {
                 s->sim.map.viewed_layer = (uint8_t)((s->sim.map.viewed_layer + 1u) % s->sim.map.level_count);
+                aow_ui_session_sync_music_cue(s);
+            }
             break;
         case AOW_INPUT_ACTION_ZOOM_IN: aow_camera_zoom_at(&s->renderer.camera, s->renderer.camera.target_zoom * 1.2, action.x, action.y, false); break;
         case AOW_INPUT_ACTION_ZOOM_OUT: aow_camera_zoom_at(&s->renderer.camera, s->renderer.camera.target_zoom / 1.2, action.x, action.y, false); break;

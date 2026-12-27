@@ -288,6 +288,7 @@ struct aow_ui_session {
 void aow_ui_config_defaults(aow_ui_config_t *config);
 bool aow_ui_session_init(aow_ui_session_t *session, const aow_ui_config_t *config);
 void aow_ui_session_set_screen(aow_ui_session_t *session, aow_ui_screen_t screen);
+void aow_ui_session_sync_music_cue(aow_ui_session_t *session);
 bool aow_ui_session_step_frame(aow_ui_session_t *session, uint64_t now_ns);
 bool aow_ui_session_render(aow_ui_session_t *session);
 int aow_ui_session_run_loop(aow_ui_session_t *session);

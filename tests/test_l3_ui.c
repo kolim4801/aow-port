@@ -78,6 +78,35 @@ static bool battle(Session *s)
     return false;
 }
 
+static bool music_cues(Session *s)
+{
+    CHECK(s->audio && s->has_music_cue && s->music_cue == AOW_MUSIC_CUE_TITLE);
+    aow_ui_session_play_ui_sfx(NULL, "Sfx/Int/Btn1.WAV");
+    aow_ui_session_play_ui_sfx(s, NULL);
+    aow_ui_session_play_ui_sfx(s, "Sfx/Int/Btn1.WAV");
+    if (s->config.data_dir) {
+        aow_ui_session_play_ui_sfx(s, "Sfx/Events/NEWTURN.WAV");
+        aow_ui_session_play_ui_sfx(s, "Sfx/Moves/FStep1.wav");
+        aow_ui_session_play_ui_sfx(s, "Sfx/Attack/Magic01.WAV");
+    }
+    CHECK(game(s));
+    CHECK(s->music_cue == AOW_MUSIC_CUE_STRATEGIC_PEACE);
+    s->sim.map.viewed_layer = 1;
+    aow_ui_session_sync_music_cue(s);
+    CHECK(s->music_cue == AOW_MUSIC_CUE_STRATEGIC_TENSION);
+    aow_ui_session_set_screen(s, AOW_SCREEN_TACTICAL);
+    CHECK(s->music_cue == AOW_MUSIC_CUE_COMBAT_DEFEND);
+    s->sim.battle.active = true;
+    s->sim.battle.attacker.unit_count = 2;
+    s->sim.battle.defender.unit_count = 1;
+    aow_ui_session_sync_music_cue(s);
+    CHECK(s->music_cue == AOW_MUSIC_CUE_COMBAT_OUTNUM);
+    aow_ui_session_set_screen(s, AOW_SCREEN_VICTORY);
+    CHECK(s->music_cue == AOW_MUSIC_CUE_VICTORY_SUNSET);
+    s->sim.battle.active = false;
+    return true;
+}
+
 static bool edit(Session *s)
 {
     aow_editor_t *ed = &s->editor;
@@ -353,6 +382,7 @@ static bool suite(const char *root, const char *capture)
     cfg.capture_internal_frame = 2;
     cfg.capture_internal_path = capture;
     cfg.ai_hook = (aow_ui_ai_hook_t){count_turn, count_turn, &calls};
+    CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, flow, NULL));
     CHECK(remove(capture) == 0);
     cfg.capture_internal_enabled = false;
@@ -372,6 +402,7 @@ static bool suite(const char *root, const char *capture)
     }
     cfg.width = 1920;
     cfg.height = 1080;
+    CHECK(run(&cfg, music_cues, NULL));
     return run(&cfg, corpus, NULL);
 }
 

@@ -266,7 +266,7 @@ static void spawn_fx(aow_ui_tactical_state_t *t, aow_ui_tc_fx_kind_t kind,
     t->fx[slot]=(aow_ui_tactical_fx_t){col,row,fc,fr,val,0,max_frames,kind,true};
 }
 
-static void update_fx(aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b,
+static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b,
                       const field_t *field)
 {
     for (size_t i=0;i<16;i++)
@@ -290,8 +290,17 @@ static void update_fx(aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b
         spawn_fx(t,kind,a->pos.x,a->pos.y,d->pos.x,d->pos.y,0,30);
         int32_t value=e->value>0?(heal?e->value:-e->value):0;
         spawn_fx(t,AOW_TC_FX_DAMAGE_TEXT,a->pos.x,a->pos.y,d->pos.x,d->pos.y,value,30);
-        if (d->unit->hp<=0)
+        if (d->unit->hp<=0) {
             spawn_fx(t,AOW_TC_FX_DEATH,a->pos.x,a->pos.y,d->pos.x,d->pos.y,0,30);
+            bool later_hit=false;
+            for (size_t j=i+1;j<count;j++) {
+                const aow_combat_log_entry_t *later=&b->log[j];
+                if ((later->event==AOW_CMD_TACTICAL_ATTACK || later->event==AOW_CMD_TACTICAL_CAST) &&
+                    later->target_id==e->target_id) { later_hit=true; break; }
+            }
+            if (!heal && (e->value>0 || e->event==AOW_CMD_TACTICAL_ATTACK) && !later_hit)
+                aow_ui_session_play_ui_sfx(s,"Sfx/Hit_Death/D_Norm1.WAV");
+        }
     }
     t->last_log_count=b->log_count;
 }
@@ -451,7 +460,12 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
         cmd.value=sim->rules->spells[index].id;
     }
     /* The defending side can act during another player's strategic turn. */
-    (void)aow_sim_combat_step(sim,&cmd);
+    if (aow_sim_combat_step(sim,&cmd)) {
+        if (kind==AOW_CMD_TACTICAL_MOVE) aow_ui_session_play_ui_sfx(s,"Sfx/Moves/FStep1.wav");
+        else if (kind==AOW_CMD_TACTICAL_ATTACK)
+            aow_ui_session_play_ui_sfx(s,argument ? "Sfx/Attack/Arrow01.WAV" : "Sfx/Attack/A_Sword1.WAV");
+        else if (kind==AOW_CMD_TACTICAL_CAST) aow_ui_session_play_ui_sfx(s,"Sfx/Attack/Magic01.WAV");
+    }
 }
 
 static void field_click(aow_ui_session_t *s, const field_t *field)
@@ -536,7 +550,7 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     if (!allocate_field(s)) return;
     field_t field={0};
     sync_field(s,&field);
-    if (!draw) update_fx(&s->tactical,b,&field);
+    if (!draw) update_fx(s,&s->tactical,b,&field);
     aow_camera_t *cam=&s->renderer.camera;
     if (first && cam->zoom>0) {
         double x,y;
