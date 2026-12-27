@@ -184,13 +184,34 @@ void aow_soft_draw_hex(aow_surface_t *s, double cx, double cy, double w, double 
         !isfinite(w) || !isfinite(h)) return;
     double rx = w / 2, ry = h / 2;
     if (fill.a) {
+        double inv_ry = 1.0 / ry;
+        uint32_t a = fill.a, inv = 255u - a;
+        uint32_t cr = (uint32_t)fill.r * a + 128u;
+        uint32_t cg = (uint32_t)fill.g * a + 128u;
+        uint32_t cb = (uint32_t)fill.b * a + 128u;
         int32_t top = bounded(ceil(cy - ry - 0.5), 0, s->height);
         int32_t end = bounded(ceil(cy + ry - 0.5), 0, s->height);
         for (int32_t y = top; y < end; ++y) {
-            double span = rx * (1.0 - 0.625 * fmin(1.0, fabs(y + 0.5 - cy) / ry));
+            double span = rx * (1.0 - 0.625 * fmin(1.0, fabs(y + 0.5 - cy) * inv_ry));
             int32_t l = bounded(ceil(cx - span - 0.5), 0, s->width);
             int32_t r = bounded(ceil(cx + span - 0.5), 0, s->width);
-            for (int32_t x = l; x < r; ++x) blend(pixel(s, x, y), fill);
+            uint8_t *p = pixel(s, l, y);
+            if (fill.a == 255) {
+                for (int32_t x = l; x < r; ++x, p += 4) store_pixel(p, fill);
+            } else {
+                for (int32_t x = l; x < r; ++x, p += 4) {
+                    if (p[3] == 255) {
+                        uint32_t t = cr + (uint32_t)p[0] * inv;
+                        p[0] = (uint8_t)((t + (t >> 8)) >> 8);
+                        t = cg + (uint32_t)p[1] * inv;
+                        p[1] = (uint8_t)((t + (t >> 8)) >> 8);
+                        t = cb + (uint32_t)p[2] * inv;
+                        p[2] = (uint8_t)((t + (t >> 8)) >> 8);
+                    } else {
+                        blend(p, fill);
+                    }
+                }
+            }
         }
     }
     if (!stroke.a) return;
@@ -204,47 +225,9 @@ void aow_soft_draw_hex(aow_surface_t *s, double cx, double cy, double w, double 
         aow_soft_line(s, x[i], y[i], x[(i + 1) % 6], y[(i + 1) % 6], stroke);
 }
 
-/* Interpolate premultiplied samples to avoid dark fringes around glyphs. */
-static aow_color_t bilinear(const aow_surface_t *s, aow_rect_t r, double u, double v)
-{
-    double x = fmax(r.x, u - 0.5), y = fmax(r.y, v - 0.5);
-    int32_t x0 = (int32_t)x, y0 = (int32_t)y;
-    int32_t x1 = x0 + (x0 + 1 < r.x + r.w), y1 = y0 + (y0 + 1 < r.y + r.h);
-    double fx = x - x0, fy = y - y0;
-    const uint8_t *p[] = {pixel(s,x0,y0), pixel(s,x1,y0), pixel(s,x0,y1), pixel(s,x1,y1)};
-    double weights[] = {(1-fx)*(1-fy), fx*(1-fy), (1-fx)*fy, fx*fy};
-    double a = 0, red = 0, green = 0, blue = 0;
-    for (int i = 0; i < 4; ++i) {
-        double k = weights[i] * p[i][3];
-        a += k;
-        red += k * p[i][0];
-        green += k * p[i][1];
-        blue += k * p[i][2];
-    }
-    if (a < 0.5) return (aow_color_t){0};
-    return (aow_color_t){red/a + 0.5, green/a + 0.5, blue/a + 0.5, a + 0.5};
-}
-
 static uint8_t modulate(unsigned value, unsigned tint)
 {
     return div255(value * tint);
-}
-
-/* The remainder keeps the 16.16 step exact for non-integral ratios. */
-static bool nearest_axis_matches(int32_t start, int32_t count, int32_t origin,
-                                 int32_t source, int32_t source_size, int32_t dest_size)
-{
-    double step = (double)source_size / dest_size;
-    int64_t den = (int64_t)dest_size * 2;
-    for (int64_t i = start; i < (int64_t)start + count; ++i) {
-        double sample = source + (i + 0.5 - origin) * step;
-        int64_t num = (2 * (i - origin) + 1) * source_size;
-        int64_t fixed = (int64_t)source * 65536 + num * 65536 / den;
-        /* Compare clipping and truncation, including negative source positions. */
-        if ((sample < 0) != (fixed < 0)) return false;
-        if (sample >= 0 && (int64_t)sample != fixed / 65536) return false;
-    }
-    return true;
 }
 
 static inline void blit_nearest_pixel(uint8_t *dp, const uint8_t *sp,
@@ -308,10 +291,9 @@ void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rec
         }
         return;
     }
+    /* These bounds also keep the fixed-point endpoint arithmetic in int64_t. */
     if (!linear && sr.w <= 32767 && sr.h <= 32767 &&
-        dr.w <= 32767 && dr.h <= 32767 &&
-        nearest_axis_matches(to.x, to.w, dr.x, sr.x, sr.w, dr.w) &&
-        nearest_axis_matches(to.y, to.h, dr.y, sr.y, sr.h, dr.h)) {
+        dr.w <= 32767 && dr.h <= 32767) {
         int64_t dxden = (int64_t)dr.w * 2, dyden = (int64_t)dr.h * 2;
         int64_t unum = (2 * ((int64_t)to.x - dr.x) + 1) * sr.w * 65536;
         int64_t vnum = (2 * ((int64_t)to.y - dr.y) + 1) * sr.h * 65536;
@@ -357,13 +339,40 @@ void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rec
     for (int32_t y = to.y; y < to.y + to.h; ++y) {
         double v = sr.y + (y + 0.5 - dr.y) * dv;
         if (v < from.y || v >= from.y + from.h) continue;
+        double sample_y = fmax(from.y, v - 0.5);
+        int32_t y0 = (int32_t)sample_y;
+        int32_t y1 = y0 + (y0 + 1 < from.y + from.h);
+        uint32_t fy = (uint32_t)((sample_y - y0) * 256.0 + 0.5);
+        const uint8_t *row0 = src->rgba + (size_t)y0 * src->stride;
+        const uint8_t *row1 = src->rgba + (size_t)y1 * src->stride;
         uint8_t *out = pixel(dst, to.x, y);
         for (int32_t x = to.x; x < to.x + to.w; ++x, out += 4) {
             double u = sr.x + (x + 0.5 - dr.x) * du;
             if (u < from.x || u >= from.x + from.w) continue;
             aow_color_t c;
             if (linear) {
-                c = bilinear(src, from, u, v);
+                double sample_x = fmax(from.x, u - 0.5);
+                int32_t x0 = (int32_t)sample_x;
+                int32_t x1 = x0 + (x0 + 1 < from.x + from.w);
+                uint32_t fx = (uint32_t)((sample_x - x0) * 256.0 + 0.5);
+                uint32_t weights[] = {(256u - fx) * (256u - fy), fx * (256u - fy),
+                                      (256u - fx) * fy, fx * fy};
+                const uint8_t *p[] = {row0 + (size_t)x0 * 4, row0 + (size_t)x1 * 4,
+                                      row1 + (size_t)x0 * 4, row1 + (size_t)x1 * 4};
+                uint32_t a_sum = 0;
+                uint64_t red = 0, green = 0, blue = 0;
+                for (int i = 0; i < 4; ++i) {
+                    uint32_t k = weights[i] * p[i][3];
+                    a_sum += k;
+                    red += (uint64_t)k * p[i][0];
+                    green += (uint64_t)k * p[i][1];
+                    blue += (uint64_t)k * p[i][2];
+                }
+                if (!a_sum) continue;
+                c = (aow_color_t){(red + a_sum / 2) / a_sum,
+                                  (green + a_sum / 2) / a_sum,
+                                  (blue + a_sum / 2) / a_sum,
+                                  (a_sum + 32768u) >> 16};
             } else {
                 const uint8_t *p = pixel(src, (int32_t)u, (int32_t)v);
                 if (!p[3]) continue;
