@@ -8,6 +8,15 @@
 #include <stdio.h>
 #include <string.h>
 
+static void strategic_font_label(aow_ui_session_t *s, aow_ui_asset_id_t id,
+                                 aow_rect_t rect, const char *text, aow_color_t color)
+{
+    const aow_ilb_t *saved = s->ui.font;
+    if (s->assets[id].loaded) s->ui.font = &s->assets[id].library;
+    aow_ui_draw_label(&s->ui, rect, text, color);
+    s->ui.font = saved;
+}
+
 static const aow_terrain_def_t *terrain_by_id(const aow_ruleset_t *rules, int32_t id)
 {
     if (rules) for (size_t i = 0; i < rules->terrain_count; ++i) {
@@ -501,7 +510,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,wm_rect,(aow_color_t){78,86,68,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],wm_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
-        aow_ui_draw_label(u,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},"World Map",(aow_color_t){40,31,20,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},"World Map",(aow_color_t){40,31,20,255});
         aow_rect_t parchment={st->minimap_rect.x-6,st->minimap_rect.y-6,st->minimap_rect.w+12,st->minimap_rect.h+12};
         aow_ui_draw_panel(u,parchment,(aow_color_t){156,131,96,255});
         if (st->show_minimap)
@@ -521,7 +530,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,ev_rect,(aow_color_t){30,42,28,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
-        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
         int cy=ev_rect.y+32;
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,cy,54,64},(aow_color_t){56,65,48,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){ev_rect.x+10,cy,54,64},false);
@@ -532,15 +541,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         const char *race="Unknown";
         if (p) for (size_t i=0;i<s->rules.race_count;i++)
             if (s->rules.races[i].resource.id==p->race_id && s->rules.races[i].name) { race=s->rules.races[i].name; break; }
-        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+58,cy,side_w-108,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
-        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+58,cy+21,side_w-108,20},race,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+58,cy,side_w-108,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+58,cy+21,side_w-108,20},race,(aow_color_t){246,235,201,255});
         snprintf(info,sizeof info,"Day %" PRIu32,s->sim.turn);
-        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+58,cy+42,side_w-108,20},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+58,cy+42,side_w-108,20},info,(aow_color_t){246,235,201,255});
         aow_rect_t crest={ev_rect.x+side_w-58,cy+6,46,54};
         aow_ui_draw_panel(u,crest,(aow_color_t){56,65,48,255});
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),crest);
         if (ev_rect.h>=288) {
-            aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
+            strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
             aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+142,side_w-20,28},(aow_color_t){23,34,22,255});
             (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_EVENTICN],0,(aow_rect_t){ev_rect.x+14,ev_rect.y+147,18,18});
             snprintf(info,sizeof info,"Day %" PRIu32 " dawns",s->sim.turn);
@@ -558,15 +567,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         (void)aow_ui_draw_asset_slot(u,tb,51,(aow_rect_t){gold_x,map_pane_h+12,res_w,26});
         (void)aow_ui_draw_asset_slot(u,tb,52,(aow_rect_t){mana_x,map_pane_h+12,res_w,26});
         snprintf(info,sizeof info,"%d +%d",p?p->gold:0,p?p->gold_income:0);
-        aow_ui_draw_label(u,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
         snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
-        aow_ui_draw_label(u,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
     }
     if (aow_ui_button(u,(aow_rect_t){wm_rect.x+12,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Surface")) s->sim.map.viewed_layer=0;
     if (aow_ui_button(u,(aow_rect_t){wm_rect.x+16+(side_w-28)/2,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Caverns") && s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)(1%s->sim.map.level_count);
     if (stack && lead) {
         snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
-        aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_SMALL,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+144,ev_rect.y+ev_rect.h-88,62,26},"Hero") && lead->hero_index>=0) {

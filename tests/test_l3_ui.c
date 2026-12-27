@@ -201,6 +201,10 @@ static bool hashes(Session *s, Hashes *out)
 static bool corpus(Session *s)
 {
     CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
+    for (int i = AOW_UI_ASSET_FONT_SMALL; i <= AOW_UI_ASSET_FONT_HEADER; ++i)
+        CHECK(s->assets[i].loaded && s->assets[i].library.slot_count > 0);
+    const aow_ilb_t *bold = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
+    CHECK(aow_ui_measure_text(&s->ui, bold, "iiii") < aow_ui_measure_text(&s->ui, bold, "WWWW"));
     CHECK(aow_ui_tr(s, "OK") != NULL);
     CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Custom/Reign of Chaos.hsm"));
     CHECK(aow_ui_strategic_sync_map(s));
@@ -275,6 +279,8 @@ static bool run(const aow_ui_config_t *cfg, bool (*test)(Session *), Hashes *out
 
 static bool suite(const char *root, const char *capture)
 {
+    aow_ui_ctx_t text_ctx = {.ui_scale = 150};
+    CHECK(aow_ui_measure_text(&text_ctx, NULL, "test") == aow_ui_scaled(&text_ctx, 32));
     unsigned calls = 0;
     aow_ui_config_t cfg;
     aow_ui_config_defaults(&cfg);

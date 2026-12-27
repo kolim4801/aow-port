@@ -166,15 +166,58 @@ void aow_ui_draw_text(aow_ui_ctx_t *c, int32_t x, int32_t y, const char *s, aow_
     else aow_soft_draw_text_builtin(dst, s, x, y, c->ui_scale, color);
 }
 
+int32_t aow_ui_measure_text(const aow_ui_ctx_t *c, const aow_ilb_t *font, const char *s)
+{
+    if (!c || !s) return 0;
+    font = font ? font : c->font;
+    uint32_t width = 0;
+    if (font && aow_ilb_font_measure(font, s, 0, AOW_ILB_FONT_NORMAL, &width))
+        return aow_ui_scaled(c, (int32_t)width);
+    size_t len = strlen(s);
+    return aow_ui_scaled(c, (int32_t)(len > INT32_MAX / 8 ? INT32_MAX : len * 8));
+}
+
+void aow_ui_draw_text_shadowed(aow_ui_ctx_t *c, const aow_ilb_t *font,
+                               int32_t x, int32_t y, const char *s, aow_color_t color)
+{
+    if (!paint(c) || !s) return;
+    font = font ? font : c->font;
+    aow_surface_t *dst = &c->renderer->framebuffer;
+    if (299 * color.r + 587 * color.g + 114 * color.b > 90000) {
+        aow_color_t shadow = {0, 0, 0, 200};
+        if (font) aow_soft_draw_text_ilb(dst, font, s, x + 1, y + 1, c->ui_scale, shadow);
+        else aow_soft_draw_text_builtin(dst, s, x + 1, y + 1, c->ui_scale, shadow);
+    }
+    if (font) aow_soft_draw_text_ilb(dst, font, s, x, y, c->ui_scale, color);
+    else aow_soft_draw_text_builtin(dst, s, x, y, c->ui_scale, color);
+}
+
 void aow_ui_draw_label(aow_ui_ctx_t *c, aow_rect_t r, const char *s, aow_color_t color)
 {
     if (!paint(c) || !s) return;
-    int pad = aow_ui_scaled(c, 5);
-    int chars = (r.w - 2 * pad) / aow_ui_scaled(c, 8);
-    if (chars <= 0) return;
+    int pad = aow_ui_scaled(c, 5), available = r.w - 2 * pad;
+    if (available <= 0) return;
     char line[512] = {0};
-    append_text(line, (size_t)bound(chars + 1, 1, sizeof line), s);
-    aow_ui_draw_text(c, r.x + pad, r.y + (r.h - aow_ui_scaled(c, 10)) / 2, line, color);
+    size_t used = 0;
+    while (*s) {
+        size_t n = 1;
+        unsigned char ch = (unsigned char)*s;
+        if ((ch & 0xe0) == 0xc0) n = 2;
+        else if ((ch & 0xf0) == 0xe0) n = 3;
+        else if ((ch & 0xf8) == 0xf0) n = 4;
+        size_t i = 1;
+        while (i < n && s[i] && ((unsigned char)s[i] & 0xc0) == 0x80) ++i;
+        if (i != n || used + n >= sizeof line) break;
+        memcpy(line + used, s, n);
+        line[used + n] = '\0';
+        if (aow_ui_measure_text(c, NULL, line) > available) { line[used] = '\0'; break; }
+        used += n;
+        s += n;
+    }
+    uint32_t height = c->font ? aow_ilb_font_line_height(c->font) : 0;
+    if (!height) height = 10;
+    aow_ui_draw_text_shadowed(c, NULL, r.x + pad,
+                              r.y + (r.h - aow_ui_scaled(c, (int32_t)height)) / 2, line, color);
 }
 
 void aow_ui_draw_banner(aow_ui_ctx_t *c, aow_rect_t r, const char *title)
@@ -539,7 +582,11 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_GENERICF] = "Int/GenericF.ILB",
         [AOW_UI_ASSET_SHIELDSM] = "Int/ShieldsM.ILB",
         [AOW_UI_ASSET_EVENTICN] = "Int/EventIcn.ILB",
-        [AOW_UI_ASSET_DRAGMENU] = "Int/DragMenu.ILB"
+        [AOW_UI_ASSET_DRAGMENU] = "Int/DragMenu.ILB",
+        [AOW_UI_ASSET_FONT_SMALL] = "Int/Fonts/Age8.ILB",
+        [AOW_UI_ASSET_FONT_BOLD] = "Int/Fonts/Age10b.ILB",
+        [AOW_UI_ASSET_FONT_GOLD] = "Int/Fonts/Age14G.ILB",
+        [AOW_UI_ASSET_FONT_HEADER] = "Int/Fonts/Age15WhGr.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);
@@ -556,7 +603,8 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         for (uint32_t j = 0; j < a->library.slot_count; ++j) {
             const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&a->library, j);
             if (!slot || !slot->image.width || !slot->image.height ||
-                slot->image.class_id == AOW_ILB_CLASS_NODE) continue;
+                (slot->image.class_id == AOW_ILB_CLASS_NODE &&
+                 i != AOW_UI_ASSET_AGE10TB && i < AOW_UI_ASSET_FONT_SMALL)) continue;
             a->slot = j;
             a->loaded = true;
             snprintf(a->sprite_key, sizeof a->sprite_key, "%s", paths[i]);

@@ -124,7 +124,7 @@ static void do_title(Session *s, bool draw)
                 (aow_rect_t){pan_x,0,crop_w,432}, (aow_rect_t){0,0,w,pano_h});
             aow_ui_draw_asset_slot(u, &s->assets[AOW_UI_ASSET_TITLE], 1,
                 (aow_rect_t){(w-logo_w)/2,h*10/480,logo_w,logo_h});
-            aow_ui_draw_text(u, w-165, h-22, "Version: 1.36.0053", (aow_color_t){200,195,165,255});
+            aow_ui_draw_text_shadowed(u, s->assets[AOW_UI_ASSET_FONT_SMALL].loaded ? &s->assets[AOW_UI_ASSET_FONT_SMALL].library : NULL, w-165, h-22, "Version: 1.36.0053", (aow_color_t){200,195,165,255});
             if (s->status_until_ms > aow_time_ms())
                 aow_ui_draw_text(u, 8, h-22, s->status, (aow_color_t){255,220,140,255});
         }
@@ -147,8 +147,16 @@ static void do_title(Session *s, bool draw)
                     aow_ui_draw_panel(u, orb, (aow_color_t){68,76,56,255});
                     aow_ui_draw_label(u, orb, aow_ui_tr(s,orb_names[i]), (aow_color_t){246,235,201,255});
                 }
-                if (hovered) aow_ui_draw_label(u, (aow_rect_t){orb.x,orb.y-24,orb.w,22},
-                    aow_ui_tr(s,orb_names[i]), (aow_color_t){246,235,201,255});
+                if (hovered) {
+                    const aow_ilb_t *saved = u->font;
+                    if (s->assets[AOW_UI_ASSET_FONT_GOLD].loaded)
+                        u->font = &s->assets[AOW_UI_ASSET_FONT_GOLD].library;
+                    else if (s->assets[AOW_UI_ASSET_FONT_BOLD].loaded)
+                        u->font = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
+                    aow_ui_draw_label(u, (aow_rect_t){orb.x,orb.y-24,orb.w,22},
+                        aow_ui_tr(s,orb_names[i]), (aow_color_t){255,255,255,255});
+                    u->font = saved;
+                }
             }
             if (hit) {
                 if (i == 3) {

@@ -381,7 +381,19 @@ void aow_soft_draw_text_ilb(aow_surface_t *dst, const aow_ilb_t *font, const cha
         return;
     }
     if (aow_ilb_font_draw_rgba(font, text, 0, AOW_ILB_FONT_NORMAL, tmp.rgba, w, h, tmp.stride, 0, 0)) {
-        for (uint32_t row = 0; row < h; ++row) {
+        bool monochrome = true;
+        for (uint32_t i = 0; i < font->slot_count; ++i) {
+            const aow_ilb_slot_t *slot = &font->slots[i];
+            if (slot->alias_index != AOW_ILB_NO_ALIAS ||
+                !slot->image.width || !slot->image.height) continue;
+            aow_ilb_class_t cls = slot->image.class_id;
+            if (cls != AOW_ILB_CLASS_MASK && cls != AOW_ILB_CLASS_SHADOW &&
+                cls != AOW_ILB_CLASS_PICTURE8 && cls != AOW_ILB_CLASS_RLE8) {
+                monochrome = false;
+                break;
+            }
+        }
+        for (uint32_t row = 0; monochrome && row < h; ++row) {
             uint8_t *p = tmp.rgba + row * tmp.stride;
             for (uint32_t col = 0; col < w; ++col, p += 4) {
                 if (!p[3]) continue;

@@ -47,7 +47,9 @@ typedef enum {
     AOW_UI_ASSET_AGE10TB,
     AOW_UI_ASSET_TITLE, AOW_UI_ASSET_TBWIN, AOW_UI_ASSET_TBTURNBT,
     AOW_UI_ASSET_SCANWIN, AOW_UI_ASSET_GENERICF, AOW_UI_ASSET_SHIELDSM,
-    AOW_UI_ASSET_EVENTICN, AOW_UI_ASSET_DRAGMENU, AOW_UI_ASSET_COUNT
+    AOW_UI_ASSET_EVENTICN, AOW_UI_ASSET_DRAGMENU,
+    AOW_UI_ASSET_FONT_SMALL, AOW_UI_ASSET_FONT_BOLD, AOW_UI_ASSET_FONT_GOLD,
+    AOW_UI_ASSET_FONT_HEADER, AOW_UI_ASSET_COUNT
 } aow_ui_asset_id_t;
 
 typedef struct {
@@ -92,6 +94,9 @@ bool aow_ui_draw_asset_slot_crop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint3
 void aow_ui_draw_stone_frame(aow_ui_ctx_t *ctx, aow_ui_asset_t *genericf, aow_rect_t rect, bool greek_key);
 void aow_ui_draw_text(aow_ui_ctx_t *ctx, int32_t x, int32_t y,
                       const char *text, aow_color_t color);
+int32_t aow_ui_measure_text(const aow_ui_ctx_t *ctx, const aow_ilb_t *font, const char *text);
+void aow_ui_draw_text_shadowed(aow_ui_ctx_t *ctx, const aow_ilb_t *font,
+                               int32_t x, int32_t y, const char *text, aow_color_t color);
 void aow_ui_draw_label(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *text,
                        aow_color_t color);
 bool aow_ui_button(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *label);
