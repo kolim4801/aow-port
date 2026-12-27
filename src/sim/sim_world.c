@@ -29,6 +29,32 @@ void aow_sim_push_event(aow_sim_t *sim, int32_t player, aow_sim_event_kind_t kin
     snprintf(ev->text, sizeof ev->text, "%s", text ? text : "");
 }
 
+static bool eq_trimmed_ci(const char *text, const char *name)
+{
+    while (*text == ' ' || (*text >= '\t' && *text <= '\r')) ++text;
+    while (*name && *text) {
+        unsigned char c = (unsigned char)*text++;
+        if (c >= 'A' && c <= 'Z') c = (unsigned char)(c + ('a' - 'A'));
+        if (c != (unsigned char)*name++) return false;
+    }
+    if (*name) return false;
+    while (*text == ' ' || (*text >= '\t' && *text <= '\r')) ++text;
+    return *text == '\0';
+}
+
+void aow_sim_sync_unit_vision_flags(const aow_sim_t *s, aow_sim_unit_t *u)
+{
+    if (!s || !u || !s->rules || !u->abilities.bits) return;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0 || !a->description) continue;
+        size_t id = (size_t)a->id;
+        if (id >= u->abilities.bit_count || !(u->abilities.bits[id / 8] & (1u << (id % 8)))) continue;
+        if (eq_trimmed_ci(a->description, "dark vision")) u->dark_vision = true;
+        if (eq_trimmed_ci(a->description, "true sight") || eq_trimmed_ci(a->description, "true seeing")) u->true_sight = true;
+    }
+}
+
 static bool bit_init(aow_sim_bitset_t *b, size_t n)
 
 {
@@ -223,6 +249,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
                 if (!d->abilities.bits) goto fail;
                 memcpy(u->abilities.bits, d->abilities.bits, (d->abilities.bit_count + 7u) / 8u);
             }
+            aow_sim_sync_unit_vision_flags(&t, u);
         }
         u->stats.attack += m->attack_bonus; u->stats.defense += m->defense_bonus;
         u->stats.damage += m->damage_bonus; u->stats.hp += m->hp_bonus;

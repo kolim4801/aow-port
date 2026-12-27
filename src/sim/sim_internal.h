@@ -4,6 +4,7 @@
 
 #include "sim/aow_sim.h"
 
+void aow_sim_sync_unit_vision_flags(const aow_sim_t *s, aow_sim_unit_t *u);
 void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
                                 int32_t *gold, int32_t *power, int32_t *mana);
 void aow_sim_update_city_morale(aow_sim_t *s, aow_sim_city_t *c);

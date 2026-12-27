@@ -122,6 +122,15 @@ static bool spawn(aow_sim_t *s,int32_t own,int32_t id,aow_sim_pos_t p)
     void *q=aow_realloc(s->units,(s->unit_count+1)*sizeof(*s->units)); if(!q) return false; s->units=q;
     aow_sim_unit_t *u=&s->units[s->unit_count]; memset(u,0,sizeof(*u)); u->id=(uint32_t)s->unit_count; u->stack_id=s->stacks[si].id; u->owner=own; u->x=p.x; u->y=p.y; u->level=p.level; u->resource_id=id; u->hero_index=-1; u->def_index=-1; u->map_unit_index=-1; u->stats=(aow_unit_stats_t){10,24,3,3,3,3}; u->movement=AOW_MOVE_WALK; u->vision=4; u->damage_types=AOW_DAMAGE_PHYSICAL;
     const aow_unit_def_t *d=unit_def(s,id); if(d) { if(d->stats.hp>0) u->stats.hp=d->stats.hp; if(d->stats.mp>0) u->stats.mp=d->stats.mp; if(d->stats.attack>0) u->stats.attack=d->stats.attack; if(d->stats.defense>0) u->stats.defense=d->stats.defense; if(d->stats.damage>0) u->stats.damage=d->stats.damage; if(d->stats.resistance>0) u->stats.resistance=d->stats.resistance; u->def_index=(int32_t)(d-s->rules->units); if(d->movement_flags>0) u->movement=(uint8_t)d->movement_flags; if(d->vision>0) u->vision=d->vision; }
+    if (d && d->abilities.bit_count && d->abilities.bits) {
+        if (d->abilities.bit_count > SIZE_MAX - 7u) return false;
+        size_t bytes = (d->abilities.bit_count + 7u) / 8u;
+        u->abilities.bits = aow_calloc(bytes, 1);
+        if (!u->abilities.bits) return false;
+        u->abilities.bit_count = d->abilities.bit_count;
+        memcpy(u->abilities.bits, d->abilities.bits, bytes);
+        aow_sim_sync_unit_vision_flags(s, u);
+    }
     u->max_hp=u->hp=u->stats.hp>0?u->stats.hp:1; u->max_mp=u->mp=u->stats.mp>0?u->stats.mp:1; s->stacks[si].unit_indices[s->stacks[si].unit_count++]=(uint32_t)s->unit_count++; return true;
 }
 static bool summon_adjacent(aow_sim_t *s, int32_t own, int32_t id, aow_sim_pos_t *where)

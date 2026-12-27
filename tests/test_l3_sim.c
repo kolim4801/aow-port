@@ -67,6 +67,50 @@ static void same_hash(const aow_sim_t *a, const aow_sim_t *b)
     CHECK(memcmp(x, y, sizeof(x)) == 0);
 }
 
+static void test_unit_vision_abilities(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    uint8_t dark_bits[] = {1}, sight_bits[] = {2}, immune_bits[] = {4};
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = " \tdArK vIsIoN\r\n"},
+        {.id = 1, .description = "TRUE SEEING"},
+        {.id = 2, .description = "Immune to True Sight"}
+    };
+    aow_unit_def_t units[3] = {0};
+    aow_ruleset_t rules = {.abilities = abilities, .ability_count = 3,
+                           .units = units, .unit_count = 3};
+    units[0].resource.id = 10;
+    units[0].abilities.bits = dark_bits; units[0].abilities.bit_count = 8;
+    units[1].resource.id = 11;
+    units[1].abilities.bits = sight_bits; units[1].abilities.bit_count = 8;
+    units[2].resource.id = 12;
+    units[2].abilities.bits = immune_bits; units[2].abilities.bit_count = 8;
+    make_map(&map, 2);
+    for (size_t i = 0; i < 3; ++i) {
+        map.units[i].resource_id = (int32_t)(10 + i);
+        map.units[i].level = 1;
+        map.units[i].x = 4; map.units[i].y = 4;
+    }
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1, false));
+    CHECK(sim.units[0].dark_vision && !sim.units[0].true_sight);
+    CHECK(sim.units[1].true_sight && !sim.units[1].dark_vision);
+    CHECK(!sim.units[2].dark_vision && !sim.units[2].true_sight);
+    abilities[1].description = "\vTrUe SiGhT\f";
+    sim.units[1].true_sight = false;
+    aow_sim_sync_unit_vision_flags(&sim, &sim.units[1]);
+    CHECK(sim.units[1].true_sight);
+    sim.units[1].hp = sim.units[2].hp = 0;
+    aow_sim_update_vision(&sim);
+    CHECK(sim.players[0].fog[100 + 4 * 10 + 8] == 1);
+    sim.units[0].hp = 0; sim.units[2].hp = 1;
+    aow_sim_update_vision(&sim);
+    CHECK(sim.players[1].fog[100 + 4 * 10 + 6] == 1);
+    CHECK(sim.players[1].fog[100 + 4 * 10 + 7] == 0);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 static void test_hero_award_xp(void)
 {
     aow_sim_t sim = {0};
@@ -903,12 +947,21 @@ static void test_event_log_ring_and_site_events(void)
     map.structures[0].kind=AOW_STRUCTURE_CITY;
     map.structures[0].x=2; map.structures[0].y=3;
     CHECK(aow_ruleset_init_synthetic(&rules, false));
+    uint8_t production_abilities[] = {1};
+    rules.abilities[0].id = 0;
+    rules.abilities[0].description = "Dark Vision";
+    rules.units[0].abilities.bits = production_abilities;
+    rules.units[0].abilities.bit_count = 8;
     memset(&sim, 0, sizeof sim);
     CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1234, false));
     sim.cities[0].action=AOW_CITY_PRODUCE;
     sim.cities[0].production_cost_remaining=1;
     sim.cities[0].production_unit_id=rules.units[0].resource.id;
     CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.unit_count == map.unit_count + 1);
+    CHECK(sim.units[map.unit_count].dark_vision && !sim.units[map.unit_count].true_sight);
+    CHECK(sim.units[map.unit_count].abilities.bits != production_abilities);
+    CHECK(sim.units[map.unit_count].abilities.bits[0] == 1);
     bool found=false;
     for (size_t i=0; i<sim.event_count; ++i) {
         const aow_sim_event_t *ev=&sim.events[i];
@@ -926,6 +979,7 @@ static void test_event_log_ring_and_site_events(void)
 int main(void)
 
 {
+    test_unit_vision_abilities();
     test_hero_award_xp();
     test_event_log_ring_and_site_events();
     test_multilayer_pathfinding_and_gate_guard();
