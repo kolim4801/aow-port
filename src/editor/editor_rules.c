@@ -87,7 +87,7 @@ static bool clone_rules(aow_ruleset_t *d, const aow_ruleset_t *s)
     d->release_dict = d->resstr_dict = NULL;
     d->races = NULL; d->abilities = NULL; d->units = NULL; d->spells = NULL;
     d->items = NULL; d->heroes = NULL; d->hero_resources = NULL; d->terrains = NULL;
-    d->structures = NULL; d->unit_gfx = d->face_gfx = d->item_gfx = NULL;
+    d->structures = NULL; d->lookup = NULL; d->unit_gfx = d->face_gfx = d->item_gfx = NULL;
     d->combat_resources = NULL; d->texts = NULL;
     if (!str(d, &d->name)) goto fail;
     d->effects = s->effects;

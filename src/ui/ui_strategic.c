@@ -19,24 +19,15 @@ static void strategic_font_label(aow_ui_session_t *s, aow_ui_asset_id_t id,
 
 static const aow_terrain_def_t *terrain_by_id(const aow_ruleset_t *rules, int32_t id)
 {
-    if (rules) for (size_t i = 0; i < rules->terrain_count; ++i) {
-        const aow_resource_def_t *r = &rules->terrains[i].resource;
-        if (id != 0 && r->unique_id == id) return &rules->terrains[i];
-    }
-    if (rules) for (size_t i = 0; i < rules->terrain_count; ++i)
-        if (rules->terrains[i].resource.id == id) return &rules->terrains[i];
-    return NULL;
+    const aow_terrain_def_t *t = id ? aow_ruleset_find_terrain(rules, id, true) : NULL;
+    return t ? t : aow_ruleset_find_terrain(rules, id, false);
 }
 
 static const aow_terrain_def_t *structure_by_id(const aow_ruleset_t *rules, int32_t id)
 {
-    if (rules) for (size_t i = 0; i < rules->structure_count; ++i) {
-        const aow_resource_def_t *r = &rules->structures[i].map.resource;
-        if (id != 0 && r->unique_id == id) return &rules->structures[i].map;
-    }
-    if (rules) for (size_t i = 0; i < rules->structure_count; ++i)
-        if (rules->structures[i].map.resource.id == id) return &rules->structures[i].map;
-    return NULL;
+    const aow_structure_def_t *s = id ? aow_ruleset_find_structure(rules, id, true) : NULL;
+    if (!s) s = aow_ruleset_find_structure(rules, id, false);
+    return s ? &s->map : NULL;
 }
 
 static const aow_terrain_def_t *terrain_by_kind(const aow_ruleset_t *rules, int32_t id,
@@ -169,11 +160,8 @@ static const aow_unit_def_t *strategic_unit_def(const aow_ruleset_t *rules, cons
 {
     if (!rules || !u || u->is_leader || u->hero_index >= 0) return NULL;
     if (u->def_index >= 0 && (size_t)u->def_index < rules->unit_count) return &rules->units[u->def_index];
-    if (u->resource_id != 0) for (size_t i = 0; i < rules->unit_count; ++i)
-        if (rules->units[i].resource.unique_id == u->resource_id) return &rules->units[i];
-    for (size_t i = 0; i < rules->unit_count; ++i)
-        if (rules->units[i].resource.id == u->resource_id) return &rules->units[i];
-    return NULL;
+    const aow_unit_def_t *def = u->resource_id ? aow_ruleset_find_unit(rules, u->resource_id, true) : NULL;
+    return def ? def : aow_ruleset_find_unit(rules, u->resource_id, false);
 }
 
 static int32_t strategic_owner_race(const aow_sim_t *sim, int32_t owner)
@@ -725,7 +713,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_sprite_t *portrait=pk?aow_sprite_cache_get(&s->renderer.cache,pk):NULL;
         if (portrait) aow_renderer_draw_sprite(&s->renderer,portrait,(aow_rect_t){ev_rect.x+12,cy+2,50,60},(aow_color_t){255,255,255,255});
         const char *race="Unknown";
-        if (p) for (size_t i=0;i<s->rules.race_count;i++)
+        const aow_race_def_t *race_def=p?aow_ruleset_find_race(&s->rules,p->race_id):NULL;
+        if (race_def && race_def->name) race=race_def->name;
+        else if (race_def) for (size_t i=0;i<s->rules.race_count;i++)
             if (s->rules.races[i].resource.id==p->race_id && s->rules.races[i].name) { race=s->rules.races[i].name; break; }
         strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy,side_w-118,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
         strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy+21,side_w-118,20},race,(aow_color_t){246,235,201,255});
@@ -1578,7 +1568,9 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         char item[48]="Empty";
         if (id>=0) {
             snprintf(item,sizeof item,"#%d",id);
-            for (size_t j=0;j<s->rules.item_count;j++) {
+            const aow_item_def_t *def=aow_ruleset_find_item(&s->rules,id);
+            if (def && def->name) snprintf(item,sizeof item,"%s",def->name);
+            else if (def) for (size_t j=0;j<s->rules.item_count;j++) {
                 if (s->rules.items[j].id==id && s->rules.items[j].name) {
                     snprintf(item,sizeof item,"%s",s->rules.items[j].name);
                     break;

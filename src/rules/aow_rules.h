@@ -224,6 +224,9 @@ typedef struct {
     size_t documents, assignments, source_overrides;
 } aow_rules_delta_stats_t;
 
+typedef struct { int32_t id; size_t index; } aow_rule_id_index_t;
+struct aow_ruleset_lookup;
+
 typedef struct {
     aow_bugfix_flags_t bugfix_flags;
     uint64_t canonical_hash;
@@ -248,6 +251,7 @@ typedef struct {
     aow_image_list_t effects;
     aow_mld_t *release_dict, *resstr_dict;
     aow_rules_delta_stats_t mod_delta;
+    struct aow_ruleset_lookup *lookup;
     aow_arena_t storage; /* Owns tables, nested lists, strings and source views. */
 } aow_ruleset_t;
 
@@ -259,6 +263,12 @@ bool aow_ruleset_load(aow_ruleset_t *out, const aow_vfs_t *vfs, bool vanilla_rul
 bool aow_ruleset_init_synthetic(aow_ruleset_t *out, bool vanilla_rules);
 void aow_ruleset_free(aow_ruleset_t *ruleset);
 uint64_t aow_ruleset_compute_hash(const aow_ruleset_t *ruleset);
+const aow_terrain_def_t *aow_ruleset_find_terrain(const aow_ruleset_t *rules, int32_t id, bool by_unique);
+const aow_structure_def_t *aow_ruleset_find_structure(const aow_ruleset_t *rules, int32_t id, bool by_unique);
+const aow_unit_def_t *aow_ruleset_find_unit(const aow_ruleset_t *rules, int32_t id, bool by_unique);
+const aow_race_def_t *aow_ruleset_find_race(const aow_ruleset_t *rules, int32_t id);
+const aow_spell_def_t *aow_ruleset_find_spell(const aow_ruleset_t *rules, int32_t id);
+const aow_item_def_t *aow_ruleset_find_item(const aow_ruleset_t *rules, int32_t id);
 bool aow_ability_set_contains(const aow_ability_set_t *set, int32_t id);
 
 /* Integer TOML assignments under [unit.0], [spell.1], [race.0],

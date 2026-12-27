@@ -9,6 +9,100 @@
 #define RULE_STORAGE_LIMIT (64u * 1024u * 1024u)
 #define RULE_LIST_LIMIT (1024u * 1024u)
 
+struct aow_ruleset_lookup {
+    aow_rule_id_index_t *terrain_id, *terrain_uid, *structure_id, *structure_uid;
+    aow_rule_id_index_t *unit_id, *unit_uid, *race_id, *spell_id, *item_id;
+    aow_rule_id_index_t entries[];
+};
+
+static int compare_id_index(const void *a, const void *b)
+{
+    const aow_rule_id_index_t *x = a, *y = b;
+    if (x->id != y->id) return x->id < y->id ? -1 : 1;
+    return (x->index > y->index) - (x->index < y->index);
+}
+
+static bool rebuild_lookup(aow_ruleset_t *r)
+{
+    size_t total = 0;
+    const size_t counts[] = {r->terrain_count, r->terrain_count,
+        r->structure_count, r->structure_count, r->unit_count, r->unit_count,
+        r->race_count, r->spell_count, r->item_count};
+    for (size_t i = 0; i < sizeof counts / sizeof counts[0]; ++i) {
+        if (counts[i] > SIZE_MAX - total) goto fail;
+        total += counts[i];
+    }
+    if (total > (SIZE_MAX - sizeof(struct aow_ruleset_lookup)) / sizeof(aow_rule_id_index_t)) goto fail;
+    struct aow_ruleset_lookup *lookup = aow_calloc(1, sizeof *lookup + total * sizeof *lookup->entries);
+    if (!lookup) goto fail;
+    size_t offset = 0;
+#define MAP(field, table, count, key) do { \
+    lookup->field = lookup->entries + offset; \
+    for (size_t i = 0; i < r->count; ++i) \
+        lookup->field[i] = (aow_rule_id_index_t){r->table[i].key, i}; \
+    if (r->count > 1) qsort(lookup->field, r->count, sizeof *lookup->field, compare_id_index); \
+    offset += r->count; \
+} while (0)
+    MAP(terrain_id, terrains, terrain_count, resource.id);
+    MAP(terrain_uid, terrains, terrain_count, resource.unique_id);
+    MAP(structure_id, structures, structure_count, map.resource.id);
+    MAP(structure_uid, structures, structure_count, map.resource.unique_id);
+    MAP(unit_id, units, unit_count, resource.id);
+    MAP(unit_uid, units, unit_count, resource.unique_id);
+    MAP(race_id, races, race_count, resource.id);
+    MAP(spell_id, spells, spell_count, id);
+    MAP(item_id, items, item_count, id);
+#undef MAP
+    aow_free(r->lookup); r->lookup = lookup;
+    return true;
+fail:
+    aow_free(r->lookup); r->lookup = NULL;
+    return false;
+}
+
+static size_t lookup_id(const aow_rule_id_index_t *map, size_t count, int32_t id)
+{
+    size_t lo = 0, hi = count;
+    while (lo < hi) {
+        size_t mid = lo + (hi - lo) / 2;
+        if (map[mid].id < id) lo = mid + 1; else hi = mid;
+    }
+    return lo < count && map[lo].id == id ? map[lo].index : SIZE_MAX;
+}
+
+#define FIND_RESOURCE(name, type, table, count, prefix) \
+const type *aow_ruleset_find_##name(const aow_ruleset_t *r, int32_t id, bool by_unique) \
+{ \
+    if (!r) return NULL; \
+    if (r->lookup) { \
+        size_t i = lookup_id(by_unique ? r->lookup->name##_uid : r->lookup->name##_id, r->count, id); \
+        return i == SIZE_MAX ? NULL : &r->table[i]; \
+    } \
+    for (size_t i = 0; i < r->count; ++i) \
+        if ((by_unique ? r->table[i].prefix.unique_id : r->table[i].prefix.id) == id) return &r->table[i]; \
+    return NULL; \
+}
+FIND_RESOURCE(terrain, aow_terrain_def_t, terrains, terrain_count, resource)
+FIND_RESOURCE(structure, aow_structure_def_t, structures, structure_count, map.resource)
+FIND_RESOURCE(unit, aow_unit_def_t, units, unit_count, resource)
+#undef FIND_RESOURCE
+
+#define FIND_ID(name, type, table, count, key) \
+const type *aow_ruleset_find_##name(const aow_ruleset_t *r, int32_t id) \
+{ \
+    if (!r) return NULL; \
+    if (r->lookup) { \
+        size_t i = lookup_id(r->lookup->name##_id, r->count, id); \
+        return i == SIZE_MAX ? NULL : &r->table[i]; \
+    } \
+    for (size_t i = 0; i < r->count; ++i) if (r->table[i].key == id) return &r->table[i]; \
+    return NULL; \
+}
+FIND_ID(race, aow_race_def_t, races, race_count, resource.id)
+FIND_ID(spell, aow_spell_def_t, spells, spell_count, id)
+FIND_ID(item, aow_item_def_t, items, item_count, id)
+#undef FIND_ID
+
 static void *rule_array(aow_ruleset_t *rules, size_t count, size_t width)
 {
     size_t size;
@@ -1047,6 +1141,7 @@ bool aow_ruleset_apply_toml_delta(aow_ruleset_t *ruleset, const char *toml_text)
         else memcpy(w->dest,&w->value,sizeof w->value);
     }
     free(writes);
+    (void)rebuild_lookup(ruleset);
     ++ruleset->mod_delta.documents; ruleset->mod_delta.assignments += applied;
     ruleset->canonical_hash=aow_ruleset_compute_hash(ruleset); return true;
 }
@@ -1054,6 +1149,7 @@ bool aow_ruleset_apply_toml_delta(aow_ruleset_t *ruleset, const char *toml_text)
 void aow_ruleset_free(aow_ruleset_t *ruleset)
 {
     if (!ruleset) return;
+    aow_free(ruleset->lookup);
     aow_mld_free(ruleset->release_dict); aow_mld_free(ruleset->resstr_dict);
     aow_arena_destroy(&ruleset->storage); memset(ruleset,0,sizeof *ruleset);
 }
@@ -1078,6 +1174,7 @@ bool aow_ruleset_load(aow_ruleset_t *out, const aow_vfs_t *vfs, bool vanilla_rul
             memchr(file.data,0,file.size) || !copy_string(out,file.data,file.size,&text) ||
             !aow_ruleset_apply_toml_delta(out,text)) goto fail;
     }
+    if (!out->lookup && !rebuild_lookup(out)) goto fail;
     out->canonical_hash=aow_ruleset_compute_hash(out); return true;
 fail:
     aow_ruleset_free(out); return false;
@@ -1111,6 +1208,7 @@ bool aow_ruleset_init_synthetic(aow_ruleset_t *out, bool vanilla_rules)
     slots[0]=effect; out->effects=(aow_image_list_t){slots,1};
     out->next_hero_id=1; out->next_item_id=1;
     if (!link_ruleset(out)) goto fail;
+    if (!rebuild_lookup(out)) goto fail;
     out->canonical_hash=aow_ruleset_compute_hash(out); return true;
 fail:
     aow_ruleset_free(out); return false;
