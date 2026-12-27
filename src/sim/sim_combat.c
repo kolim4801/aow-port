@@ -329,6 +329,7 @@ bool aow_sim_combat_end(aow_sim_t *s, aow_combat_result_t result)
             city->owner = b->attacker_player;
             if (city->structure_index < s->map.structure_count)
                 s->map.structures[city->structure_index].owner_player = (uint8_t)b->attacker_player;
+            aow_sim_update_city_morale(s, city);
         }
     }
     b->active = false; b->result = result;

@@ -473,6 +473,42 @@ static void test_campaign_and_ngplus_carryover(void)
     aow_map_free(&map);
 }
 
+static void test_capture_morale_and_income_saturation(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].x = map.structures[0].y = 8;
+    map.structures[0].owner_player = 1;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 81, false));
+    sim.cities[0].race_id = -1;
+    sim.cities[0].morale = 99;
+    sim.cities[0].civil_status = AOW_CIVIL_CHEERFUL;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    CHECK(aow_sim_combat_end(&sim, AOW_COMBAT_ATTACKER_WON));
+    CHECK(sim.cities[0].owner == 0 && sim.map.structures[0].owner_player == 0);
+    aow_sim_city_t expected = sim.cities[0];
+    aow_sim_update_city_morale(&sim, &expected);
+    CHECK(sim.cities[0].morale == expected.morale && sim.cities[0].morale != 99);
+    CHECK(sim.cities[0].civil_status == expected.civil_status &&
+          sim.cities[0].civil_status != AOW_CIVIL_CHEERFUL);
+    sim.cities[0].mana_bonus = 10;
+    sim.players[0].research_percent = 0;
+    sim.players[0].gold = sim.players[0].mana = INT32_MAX - 1;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.players[0].gold_income > 1 && sim.players[0].mana_income > 1);
+    CHECK(sim.players[0].gold == INT32_MAX && sim.players[0].mana == INT32_MAX);
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 static void test_power_leak_income(void)
 {
     aow_spell_def_t spell = {.id = 65, .category = AOW_SPELL_GLOBAL,
@@ -1056,6 +1092,7 @@ int main(void)
     test_tactical_combat_and_fast_combat_determinism();
     test_snapshot_and_replay_parity();
     test_campaign_and_ngplus_carryover();
+    test_capture_morale_and_income_saturation();
     test_power_leak_income();
     test_economy_magic_rebellion_autosave();
     test_disjunction_and_upkeep();

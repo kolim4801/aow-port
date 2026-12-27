@@ -25,6 +25,8 @@ void aow_sim_hero_award_xp(aow_sim_t *s, int32_t owner, aow_sim_pos_t pos,
 
 static aow_sim_player_t *player(aow_sim_t *s, int32_t id)
 { for (size_t i=0;i<s->player_count;i++) if (s->players[i].id==id) return &s->players[i]; return NULL; }
+static int32_t add_income(int32_t balance, int32_t income)
+{ int64_t sum=(int64_t)balance+income; return sum>INT32_MAX?INT32_MAX:sum<0?0:(int32_t)sum; }
 static aow_sim_stack_t *stack(aow_sim_t *s, uint32_t id)
 { for (size_t i=0;i<s->stack_count;i++) if (s->stacks[i].id==id && s->stacks[i].unit_count) return &s->stacks[i]; return NULL; }
 static aow_sim_unit_t *unit(aow_sim_t *s, uint32_t id)
@@ -340,9 +342,9 @@ bool aow_sim_end_round(aow_sim_t *s)
     for(size_t i=0;i<s->player_count;i++) {
         aow_sim_player_t *p=&s->players[i]; if(!p->alive) continue;
         aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
-        p->gold+=p->gold_income;
+        p->gold=add_income(p->gold,p->gold_income);
         aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,power_leak_active(s));
-        p->mana+=p->mana_income;
+        p->mana=add_income(p->mana,p->mana_income);
         if(p->researching_spell_id>=0) {
             int32_t surplus=aow_spell_research(&p->research_remaining,alloc.research);
             if(p->research_remaining<=0) {
