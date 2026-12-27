@@ -500,7 +500,12 @@ static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint
 
 static void do_strategic(aow_ui_session_t *s, bool draw)
 {
-    if (!s || !s->has_sim || (draw && !aow_ui_strategic_sync_map(s))) return;
+    if (!s || !s->has_sim) return;
+    int layers=s->sim.map.level_count;
+    if (layers<1) layers=1;
+    if (layers>3) layers=3;
+    if (s->sim.map.viewed_layer>=layers) s->sim.map.viewed_layer=0;
+    if (draw && !aow_ui_strategic_sync_map(s)) return;
     aow_ui_strategic_state_t *st = &s->strategic;
     aow_ui_ctx_t *u = &s->ui;
     uint32_t w=s->renderer.framebuffer.width, h=s->renderer.framebuffer.height;
@@ -544,6 +549,16 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     aow_sim_player_t *p=strategic_player(s);
     aow_sim_stack_t *stack=strategic_stack(s,st->stack_id);
     aow_sim_unit_t *lead=strategic_lead(s,stack);
+    bool passage=false;
+    if (stack && lead && stack->owner==s->sim.active_player) {
+        for (size_t i=0;i<s->sim.city_count;i++) {
+            const aow_sim_city_t *site=&s->sim.cities[i];
+            if (site->x==stack->x && site->y==stack->y && site->level==stack->level &&
+                (site->kind==AOW_STRUCTURE_CAVE || site->kind==AOW_STRUCTURE_TELEPORT)) {
+                passage=true; break;
+            }
+        }
+    }
     st->map.has_hover = u->mouse_valid && u->mouse_x >= map_inner.x && u->mouse_y >= map_inner.y &&
         u->mouse_x < map_inner.x + map_inner.w && u->mouse_y < map_inner.y + map_inner.h;
     if (st->map.has_hover) {
@@ -615,7 +630,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
         strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
     }
-    int max_y=ev_rect.y+ev_rect.h-124, row_y=ev_rect.y+142, row_h=28;
+    int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 152 : 124), row_y=ev_rect.y+142, row_h=28;
     if (row_y+row_h<=max_y) {
         if (draw) strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
         int row=0;
@@ -656,9 +671,32 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (aow_ui_button(u,button,"")) st->map.minimap_filters ^= bit;
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SCANWIN],(uint32_t)(8+i*2+((st->map.minimap_filters & bit)!=0)),button);
     }
-    if (aow_ui_button(u,(aow_rect_t){wm_rect.x+12,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Surface")) { s->sim.map.viewed_layer=0; aow_ui_session_sync_music_cue(s); }
-    if (aow_ui_button(u,(aow_rect_t){wm_rect.x+16+(side_w-28)/2,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Caverns") && s->sim.map.level_count) { s->sim.map.viewed_layer=(uint8_t)(1%s->sim.map.level_count); aow_ui_session_sync_music_cue(s); }
+    static const char *const layer_names[]={"Surface","Caverns","Depths"};
+    int layer_width=(side_w-24-4*(layers-1))/layers;
+    for (int i=0;i<layers;i++) {
+        aow_rect_t r={wm_rect.x+12+i*(layer_width+4),wm_rect.y+wm_h-32,layer_width,22};
+        if (aow_ui_button(u,r,layer_names[i]) && s->sim.map.level_count>i) {
+            s->sim.map.viewed_layer=(uint8_t)i; aow_ui_session_sync_music_cue(s);
+        }
+        if (s->sim.map.viewed_layer==i)
+            aow_ui_draw_panel(u,(aow_rect_t){r.x+3,r.y+r.h-3,r.w-6,2},(aow_color_t){255,210,90,255});
+    }
     if (stack && lead) {
+        if (passage && !st->pause_menu_open) {
+            aow_rect_t r={ev_rect.x+8,ev_rect.y+ev_rect.h-148,side_w-16,26};
+            if (aow_ui_button(u,r,"Passage")) {
+                int old_level=stack->level;
+                strategic_command(s,AOW_CMD_ENTER_CAVE,stack->id,(aow_sim_pos_t){0});
+                if (stack->level!=old_level && stack->level>=0 && stack->level<s->sim.map.level_count && stack->level<AOW_MAP_MAX_LEVELS) {
+                    s->sim.map.viewed_layer=(uint8_t)stack->level;
+                    st->selection=(aow_sim_pos_t){stack->x,stack->y,stack->level};
+                    aow_ui_session_sync_music_cue(s);
+                }
+            }
+            if (draw && s->assets[AOW_UI_ASSET_UGPASSG].loaded)
+                (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UGPASSG],0,(aow_rect_t){r.x+4,r.y+2,18,22});
+            aow_ui_tooltip(u,r,"Enter underground passage");
+        }
         snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
         strategic_font_label(s,AOW_UI_ASSET_FONT_SMALL,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
@@ -692,7 +730,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if (aow_ui_button(u,(aow_rect_t){52+2*tab_w,map_pane_h+10,tab_w,26},"Magic")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Pagef1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK); }
     if (aow_ui_button(u,(aow_rect_t){52+3*tab_w,map_pane_h+10,tab_w,26},"Relations")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY); }
     if (aow_ui_button(u,layer_rect,"Layer") && s->sim.map.level_count) { s->sim.map.viewed_layer=(uint8_t)((s->sim.map.viewed_layer+1)%s->sim.map.level_count); aow_ui_session_sync_music_cue(s); }
-    aow_ui_tooltip(u,layer_rect,"Cycle Surface / Caverns layer");
+    aow_ui_tooltip(u,layer_rect,"Cycle map layer");
     aow_rect_t next_rect={(int)w-86,map_pane_h+5,26,38};
     if (aow_ui_button(u,next_rect,tb->loaded?"":">")) {
         size_t start=0;

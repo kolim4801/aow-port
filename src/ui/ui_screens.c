@@ -372,14 +372,52 @@ static void do_scenario(Session *s, bool draw)
         const char *path = b->files.items[i].path, *base = strrchr(path,'/');
         if (aow_ui_list_item(p.ui,i,base ? base+1 : path,b->selected == i)) preview(s,i);
     }
+    aow_rect_t card = area(p,6,1,6,9);
+    aow_ui_draw_panel(p.ui,card,(aow_color_t){35,29,25,220});
+    aow_ui_draw_stone_frame(p.ui,&s->assets[AOW_UI_ASSET_GENERICF],card,false);
     if (b->has_preview) {
         aow_map_t *m = &b->preview;
         char info[128];
+        aow_rect_t line = {card.x+8,card.y+p.step,card.w-16,p.step-3};
+        aow_color_t color = {246,235,201,255};
+        aow_ui_draw_label(p.ui,line,m->title ? m->title : "",color);
         snprintf(info,sizeof info,"%d x %d, %d layers, %zu players",
                  m->map_width,m->map_height,m->level_count,m->player_count);
-        label(p,6,2,6,m->title);
-        label(p,6,3,6,info);
-    } else label(p,6,2,6,b->files.count ? "Preview unavailable" : "No scenarios found");
+        line.y += p.step; aow_ui_draw_label(p.ui,line,info,color);
+        line.y += p.step;
+        if (m->author && m->author[0]) {
+            snprintf(info,sizeof info,"Author: %s",m->author);
+            aow_ui_draw_label(p.ui,line,info,color);
+        }
+        line.y += p.step;
+        switch (m->victory_condition) {
+        case AOW_VICTORY_CAPTURE_LOCATIONS: snprintf(info,sizeof info,"Victory: Capture sites"); break;
+        case AOW_VICTORY_GOLD: snprintf(info,sizeof info,"Victory: Gold %d",m->victory_gold); break;
+        case AOW_VICTORY_MANA: snprintf(info,sizeof info,"Victory: Mana %d",m->victory_mana); break;
+        default: snprintf(info,sizeof info,"Victory: Defeat enemies"); break;
+        }
+        aow_ui_draw_label(p.ui,line,info,color);
+        const char *desc = m->description;
+        line.y += p.step;
+        for (int row=0; desc && *desc && row<3; ++row, line.y+=p.step) {
+            size_t n=0, last_space=0;
+            while (*desc == ' ' || *desc == '\n' || *desc == '\r') ++desc;
+            while (desc[n] && desc[n]!='\n' && desc[n]!='\r' && n+1<sizeof info) {
+                info[n]=desc[n]; info[n+1]='\0';
+                if (aow_ui_measure_text(p.ui,NULL,info)>line.w-2*aow_ui_scaled(p.ui,5)) break;
+                if (desc[n]==' ') last_space=n;
+                ++n;
+            }
+            if (desc[n] && desc[n]!=' ' && desc[n]!='\n' && desc[n]!='\r' && last_space) n=last_space;
+            if (!n && *desc) n=1;
+            memcpy(info,desc,n); info[n]='\0';
+            aow_ui_draw_label(p.ui,line,info,color);
+            desc+=n;
+        }
+    } else {
+        aow_ui_draw_label(p.ui,(aow_rect_t){card.x+8,card.y+p.step,card.w-16,p.step-3},
+                          b->files.count ? "Preview unavailable" : "No scenarios found",(aow_color_t){246,235,201,255});
+    }
     if (b->files.count && button(p,6,10,6,"Launch")) {
         if (!aow_ui_session_start_scenario_vfs(s,b->files.items[b->selected].path))
             notice(s,"Cannot launch scenario");

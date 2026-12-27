@@ -631,6 +631,7 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_DRAGMENU] = "Int/DragMenu.ILB",
         [AOW_UI_ASSET_MENUS] = "Int/Menus.ILB",
         [AOW_UI_ASSET_AUDIOIMG] = "Int/AudioImg.ILB",
+        [AOW_UI_ASSET_UGPASSG] = "Int/Scenes/UGPassg.ILB",
         [AOW_UI_ASSET_FONT_SMALL] = "Int/Fonts/Age8.ILB",
         [AOW_UI_ASSET_FONT_BOLD] = "Int/Fonts/Age10b.ILB",
         [AOW_UI_ASSET_FONT_GOLD] = "Int/Fonts/Age14G.ILB",

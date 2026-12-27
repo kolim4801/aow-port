@@ -57,6 +57,22 @@ static bool game(Session *s)
     return true;
 }
 
+static bool layer_switcher(Session *s)
+{
+    CHECK(game(s));
+    CHECK(screen(s, AOW_SCREEN_STRATEGIC));
+    for (uint8_t layers = 1; layers <= 3; ++layers) {
+        s->sim.map.level_count = layers;
+        s->sim.map.viewed_layer = 2;
+        aow_ui_strategic_update(s);
+        CHECK(s->sim.map.viewed_layer < layers);
+        CHECK(aow_ui_session_render(s));
+        CHECK(s->sim.map.viewed_layer < layers);
+    }
+    s->sim.map.level_count = 3;
+    return true;
+}
+
 static bool action(Session *s, aow_input_action_type_t type, aow_input_source_t source)
 {
     aow_input_action_t a = {.type = type, .mode = s->input.mode, .source = source,
@@ -260,6 +276,7 @@ static bool pause_menu(Session *s)
 
 static bool corpus(Session *s)
 {
+    CHECK(s->assets[AOW_UI_ASSET_UGPASSG].loaded && s->assets[AOW_UI_ASSET_UGPASSG].library.slot_count == 1);
     CHECK(s->assets[AOW_UI_ASSET_MENUS].loaded && s->assets[AOW_UI_ASSET_MENUS].library.slot_count==28);
     CHECK(s->assets[AOW_UI_ASSET_AUDIOIMG].loaded && s->assets[AOW_UI_ASSET_AUDIOIMG].library.slot_count==3);
     const aow_ui_asset_id_t scene_assets[] = { AOW_UI_ASSET_FSMAP, AOW_UI_ASSET_UCMAP,
@@ -402,6 +419,7 @@ static bool suite(const char *root, const char *capture)
     cfg.capture_internal_path = capture;
     cfg.ai_hook = (aow_ui_ai_hook_t){count_turn, count_turn, &calls};
     CHECK(run(&cfg, music_cues, NULL));
+    CHECK(run(&cfg, layer_switcher, NULL));
     CHECK(run(&cfg, flow, NULL));
     CHECK(remove(capture) == 0);
     cfg.capture_internal_enabled = false;
