@@ -136,13 +136,15 @@ typedef struct {
     aow_hex_fog_t fog;
     uint32_t variant, owner, flags;
     uint8_t elevation;
+    const char *terrain_sprite_key, *road_sprite_key, *overlay_sprite_key, *structure_sprite_key;
 } aow_hex_render_cell_t;
 typedef struct {
     int32_t col, row;
     aow_hex_layer_t layer;
     uint32_t owner, flags;
     const char *sprite_key;
-    bool selected;
+    bool selected, is_leader;
+    uint8_t race_id;
     uint8_t hp_pips, hp_max, mp_pips, mp_max, stack_count; /* Pips 0..8, stack 1..8. */
 } aow_hex_render_unit_t;
 typedef struct { int32_t col, row; aow_hex_layer_t layer; } aow_hex_path_step_t;
@@ -156,7 +158,7 @@ typedef struct {
     size_t path_count;
     int32_t selected_col, selected_row;
     uint32_t water_anim_frame, flags;
-    bool has_selection, show_grid, show_fog;
+    bool has_selection, show_grid, show_fog, parchment_shroud;
 } aow_hex_render_map_t;
 
 typedef struct { const char *label; uint32_t action; bool enabled; } aow_radial_item_t;
@@ -202,12 +204,12 @@ typedef struct {
     aow_renderer_t *renderer;
     aow_vfs_t *vfs;
     aow_ilb_t terrain[AOW_TERRAIN_LAVA + 1], features[7];
-    aow_ilb_t earth, water, city, flags, font;
+    aow_ilb_t earth, water, city, flags, font, shields;
     aow_ilb_t cities[4];
     struct aow_hex_extra_lib { char *path; aow_ilb_t lib; } *extra_libs;
     size_t extra_lib_count, extra_lib_cap;
     bool has_terrain[AOW_TERRAIN_LAVA + 1], has_features[7];
-    bool has_earth, has_water, has_city, has_flags, has_font, has_cities[4];
+    bool has_earth, has_water, has_city, has_flags, has_font, has_shields, has_cities[4];
 } aow_hex_renderer_t;
 
 bool aow_crt_mode_parse(const char *text, aow_crt_mode_t *out);
@@ -284,6 +286,8 @@ const aow_render_telemetry_t *aow_renderer_telemetry(const aow_renderer_t *rende
 bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, aow_vfs_t *vfs);
 void aow_hex_renderer_destroy(aow_hex_renderer_t *hex);
 const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *ilb_path, uint32_t slot_index);
+const char *aow_hex_renderer_ensure_inline_sprite(aow_hex_renderer_t *hex,
+    const char *cache_id, const uint8_t *ilb_bytes, size_t ilb_size, uint32_t slot_index);
 bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                            const aow_camera_t *camera);
 bool aow_hex_renderer_draw_minimap(const aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,

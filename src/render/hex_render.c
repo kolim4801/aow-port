@@ -75,6 +75,7 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
     for (i = 0; i < 4; ++i) hex->has_cities[i] = load_library(vfs, paths[i], &hex->cities[i]);
     hex->city = hex->cities[0]; /* Borrowed view of the first city library. */
     hex->has_city = hex->has_cities[0];
+    hex->has_shields = load_library(vfs, "Int/ShieldsM.ILB", &hex->shields);
     hex->has_flags = load_library(vfs, "Images/Flags.ilb", &hex->flags);
     hex->has_font = load_library(vfs, "Int/Fonts/Age10tb.ILB", &hex->font);
     return true;
@@ -87,7 +88,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
     aow_ilb_free(&hex->earth); aow_ilb_free(&hex->water);
     for (i = 0; i <= AOW_TERRAIN_LAVA; ++i) aow_ilb_free(&hex->terrain[i]);
     for (i = 0; i < 7; ++i) aow_ilb_free(&hex->features[i]);
-    aow_ilb_free(&hex->flags); aow_ilb_free(&hex->font);
+    aow_ilb_free(&hex->shields); aow_ilb_free(&hex->flags); aow_ilb_free(&hex->font);
     for (i = 0; i < 4; ++i) aow_ilb_free(&hex->cities[i]);
     for (i = 0; i < hex->extra_lib_count; ++i) {
         aow_free(hex->extra_libs[i].path);
@@ -97,9 +98,32 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
     memset(hex, 0, sizeof(*hex));
 }
 
+static aow_ilb_t *extra_lib_store(aow_hex_renderer_t *hex, const char *key, aow_ilb_t *tmp,
+                                  const char **cache_path)
+{
+    char *copy;
+    if (hex->extra_lib_count == hex->extra_lib_cap) {
+        size_t cap = hex->extra_lib_cap;
+        struct aow_hex_extra_lib *next;
+        if (cap > SIZE_MAX / 2) return NULL;
+        cap = cap ? cap * 2 : 32;
+        if (cap > SIZE_MAX / sizeof(*hex->extra_libs)) return NULL;
+        next = aow_realloc(hex->extra_libs, cap * sizeof(*hex->extra_libs));
+        if (!next) return NULL;
+        hex->extra_libs = next;
+        hex->extra_lib_cap = cap;
+    }
+    copy = aow_strdup(key);
+    if (!copy) return NULL;
+    hex->extra_libs[hex->extra_lib_count].path = copy;
+    hex->extra_libs[hex->extra_lib_count].lib = *tmp;
+    *cache_path = copy;
+    return &hex->extra_libs[hex->extra_lib_count++].lib;
+}
+
 const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *ilb_path, uint32_t slot_index)
 {
-    char norm[256], key_prefix[300];
+    char norm[256], key[260], key_prefix[300];
     const char *cache_path;
     size_t i, n;
     aow_ilb_t *lib = NULL;
@@ -108,15 +132,16 @@ const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *
     n = strlen(ilb_path);
     if (n >= sizeof norm) return NULL;
     for (i = 0; i <= n; ++i) norm[i] = ilb_path[i] == '\\' ? '/' : ilb_path[i];
+    memcpy(key, "vfs:", 4);
+    memcpy(key + 4, norm, n + 1);
     for (i = 0; i < hex->extra_lib_count; ++i) {
         const unsigned char *a = (const unsigned char *)hex->extra_libs[i].path;
-        const unsigned char *b = (const unsigned char *)norm;
+        const unsigned char *b = (const unsigned char *)key;
         while (*a && *b && tolower(*a) == tolower(*b)) { ++a; ++b; }
         if (!*a && !*b) { lib = &hex->extra_libs[i].lib; break; }
     }
     if (!lib) {
         aow_ilb_t tmp = {0};
-        char *copy;
         bool loaded = load_library(hex->vfs, norm, &tmp);
         if (!loaded) {
             char alt[320];
@@ -128,24 +153,8 @@ const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *
             }
         }
         if (!loaded || !tmp.slot_count) { aow_ilb_free(&tmp); return NULL; }
-        if (hex->extra_lib_count == hex->extra_lib_cap) {
-            size_t next_cap = hex->extra_lib_cap ? hex->extra_lib_cap * 2 : 32;
-            struct aow_hex_extra_lib *next;
-            if (next_cap <= hex->extra_lib_cap || next_cap > SIZE_MAX / sizeof(*hex->extra_libs)) {
-                aow_ilb_free(&tmp); return NULL;
-            }
-            next = aow_realloc(hex->extra_libs, next_cap * sizeof(*hex->extra_libs));
-            if (!next) { aow_ilb_free(&tmp); return NULL; }
-            hex->extra_libs = next;
-            hex->extra_lib_cap = next_cap;
-        }
-        copy = aow_strdup(norm);
-        if (!copy) { aow_ilb_free(&tmp); return NULL; }
-        hex->extra_libs[hex->extra_lib_count].path = copy;
-        hex->extra_libs[hex->extra_lib_count].lib = tmp;
-        lib = &hex->extra_libs[hex->extra_lib_count].lib;
-        cache_path = copy;
-        ++hex->extra_lib_count;
+        lib = extra_lib_store(hex, key, &tmp, &cache_path);
+        if (!lib) { aow_ilb_free(&tmp); return NULL; }
     } else {
         cache_path = hex->extra_libs[i].path;
     }
@@ -161,6 +170,35 @@ const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *
             if (lib->slots[s].image.class_id || lib->slots[s].alias_index != AOW_ILB_NO_ALIAS)
                 sp = aow_sprite_cache_load_ilb_slot(&hex->renderer->cache, lib, key_prefix, lib->slots[s].index);
     }
+    return sp ? sp->key : NULL;
+}
+
+const char *aow_hex_renderer_ensure_inline_sprite(aow_hex_renderer_t *hex, const char *cache_id,
+    const uint8_t *ilb_bytes, size_t ilb_size, uint32_t slot_index)
+{
+    const char *cache_path = NULL;
+    aow_ilb_t *lib = NULL;
+    aow_sprite_t *sp;
+    char key[296], prefix[300];
+    if (!hex || !hex->renderer || !cache_id || !*cache_id || !ilb_bytes || !ilb_size ||
+        strlen(cache_id) >= sizeof key - 4) return NULL;
+    (void)snprintf(key, sizeof key, "inl:%s", cache_id);
+    for (size_t i = 0; i < hex->extra_lib_count; ++i) {
+        if (strcmp(hex->extra_libs[i].path, key) == 0) { lib = &hex->extra_libs[i].lib; cache_path = hex->extra_libs[i].path; break; }
+    }
+    if (!lib) {
+        aow_ilb_t tmp = {0};
+        if (!aow_ilb_load(ilb_bytes, ilb_size, &tmp) || !tmp.slot_count) { aow_ilb_free(&tmp); return NULL; }
+        lib = extra_lib_store(hex, key, &tmp, &cache_path);
+        if (!lib) { aow_ilb_free(&tmp); return NULL; }
+    }
+    (void)snprintf(prefix, sizeof prefix, "ext:%s", cache_path);
+    sp = aow_sprite_cache_load_ilb_slot(&hex->renderer->cache, lib, prefix,
+                                        slot_index == UINT32_MAX ? 0 : slot_index);
+    if (slot_index == UINT32_MAX && !sp && lib->slots)
+        for (size_t i = 0; i < lib->slot_count && !sp; ++i)
+            if (lib->slots[i].image.class_id || lib->slots[i].alias_index != AOW_ILB_NO_ALIAS)
+                sp = aow_sprite_cache_load_ilb_slot(&hex->renderer->cache, lib, prefix, lib->slots[i].index);
     return sp ? sp->key : NULL;
 }
 
@@ -228,8 +266,10 @@ static void sprite_center(aow_renderer_t *r, aow_sprite_t *sprite, double x, dou
     aow_renderer_draw_sprite(r, sprite, dst, tint);
 }
 
+typedef enum { DRAW_TERRAIN, DRAW_ROADS, DRAW_OBJECTS } draw_cell_pass_t;
+
 static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
-                      const aow_camera_t *cam, int32_t col, int32_t row)
+                      const aow_camera_t *cam, int32_t col, int32_t row, draw_cell_pass_t pass)
 {
     aow_renderer_t *r = hex->renderer;
     aow_surface_t view = map_view(r), *s = &view;
@@ -240,15 +280,21 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     bool dim = map->show_fog && c->fog == AOW_FOG_EXPLORED;
     aow_color_t dark = {24, 28, 33, 255}, white = {255, 255, 255, 255};
     aow_color_t base = terrain_color(c->terrain, map->active_layer, c->elevation, dim);
+    aow_color_t tint = shade(white, dim ? 0.55 : 1.0);
     aow_sprite_t *sp = NULL;
     aow_camera_hex_to_screen(cam, col, row, &x, &y);
     x -= r->viewport.x; y -= r->viewport.y;
     if (shrouded(map, c)) {
         aow_color_t no_stroke = {0, 0, 0, 0}, opaque_black = {0, 0, 0, 255};
-        aow_soft_draw_hex(s, x, y, w, h, no_stroke, opaque_black);
+        if (pass == DRAW_TERRAIN) aow_soft_draw_hex(s, x, y, w, h, no_stroke, opaque_black);
         return;
     }
-    if ((unsigned)c->terrain <= AOW_TERRAIN_LAVA && hex->has_terrain[c->terrain] &&
+    if (map->active_layer == AOW_LAYER_UNDERGROUND) { tint.r = (uint8_t)(tint.r * 0.85); tint.g = (uint8_t)(tint.g * 0.88); }
+    if (map->active_layer == AOW_LAYER_DEEP_CAVES) { tint.r = (uint8_t)(tint.r * 0.75); tint.g = (uint8_t)(tint.g * 0.77); tint.b = (uint8_t)(tint.b * 0.88); }
+    if (pass == DRAW_OBJECTS) goto draw_objects;
+    if (pass == DRAW_ROADS) goto draw_roads;
+    sp = c->terrain_sprite_key ? aow_sprite_cache_get(&r->cache, c->terrain_sprite_key) : NULL;
+    if (!sp && (unsigned)c->terrain <= AOW_TERRAIN_LAVA && hex->has_terrain[c->terrain] &&
         hex->terrain[c->terrain].slot_count) {
         char tpfx[24];
         snprintf(tpfx, sizeof tpfx, "hex-terrain-%u", (unsigned)c->terrain);
@@ -259,9 +305,6 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     else if (!sp && hex->has_earth)
         sp = slot(r, &hex->earth, "hex-earth", c->variant);
     if (sp) {
-        aow_color_t tint = shade(white, dim ? 0.55 : 1.0);
-        if (map->active_layer == AOW_LAYER_UNDERGROUND) { tint.r = (uint8_t)(tint.r * 0.85); tint.g = (uint8_t)(tint.g * 0.88); }
-        if (map->active_layer == AOW_LAYER_DEEP_CAVES) { tint.r = (uint8_t)(tint.r * 0.75); tint.g = (uint8_t)(tint.g * 0.77); tint.b = (uint8_t)(tint.b * 0.88); }
         sprite_center(r, sp, x, y, w, h, tint);
     } else {
         aow_soft_draw_hex(s, x, y, w, h, shade(base, 0.8), base);
@@ -270,12 +313,33 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
             line(s, x - w * 0.22, y + offset, x + w * 0.13, y + offset, shade(base, 1.35));
         }
     }
+    return;
+draw_roads:
+    sp = c->road_sprite_key ? aow_sprite_cache_get(&r->cache, c->road_sprite_key) : NULL;
+    if (sp) sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint);
     if (c->flags & AOW_CELL_FLAG_RIVER) { aow_color_t river = shade((aow_color_t){48, 130, 195, 255}, dim ? 0.55 : 1); river.a = 180; line(s, x - w * 0.35, y - h * 0.15, x + w * 0.35, y + h * 0.15, river); }
-    if (c->flags & AOW_CELL_FLAG_ROAD) { aow_color_t road = shade((aow_color_t){195, 165, 115, 255}, dim ? 0.55 : 1); road.a = 180; line(s, x - w * 0.35, y + h * 0.15, x + w * 0.35, y - h * 0.15, road); }
+    if (!sp && (c->flags & AOW_CELL_FLAG_ROAD)) { aow_color_t road = shade((aow_color_t){195, 165, 115, 255}, dim ? 0.55 : 1); road.a = 180; line(s, x - w * 0.35, y + h * 0.15, x + w * 0.35, y - h * 0.15, road); }
     if (c->flags & AOW_CELL_FLAG_BRIDGE) { aow_color_t bridge = shade((aow_color_t){120, 75, 43, 255}, dim ? 0.55 : 1); bridge.a = 180; line(s, x - w * 0.12, y + h * 0.09, x + w * 0.12, y - h * 0.09, bridge); }
-    if (c->feature == AOW_FEATURE_CITY) {
+    if (map->show_grid) aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){20, 25, 20, 180}, (aow_color_t){0, 0, 0, 0});
+    return;
+draw_objects:;
+    aow_sprite_t *osp = c->overlay_sprite_key ? aow_sprite_cache_get(&r->cache, c->overlay_sprite_key) : NULL;
+    aow_sprite_t *ssp = c->structure_sprite_key ? aow_sprite_cache_get(&r->cache, c->structure_sprite_key) : NULL;
+    if (osp) {
+        double sw = osp->surface.width * cam->zoom, sh = osp->surface.height * cam->zoom;
+        sprite_center(r, osp, x, y + h * 0.45 - sh * 0.5, sw, sh, tint);
+    }
+    if (ssp) {
+        double sw = ssp->surface.width * cam->zoom, sh = ssp->surface.height * cam->zoom;
+        sprite_center(r, ssp, x, y + h * 0.48 - sh * 0.5, sw, sh, tint);
+        if (c->feature == AOW_FEATURE_CITY && c->owner != UINT32_MAX) {
+            sp = hex->has_flags ? slot(hex->renderer, &hex->flags, "hex-flags", c->owner) : NULL;
+            if (sp) sprite_center(r, sp, x + w * 0.12, y - h * 0.22, w * 0.22, h * 0.25, tint);
+            else aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x + w * 0.05), clamp_i32(y - h * 0.28), clamp_i32(fmax(1, w * 0.2)), clamp_i32(fmax(1, h * 0.12))}, shade(owners[c->owner % 8], dim ? 0.55 : 1));
+        }
+    }
+    if (!ssp && c->feature == AOW_FEATURE_CITY) {
         unsigned int n = c->variant % 4;
-        aow_color_t banner = shade(owners[c->owner % 8], dim ? 0.55 : 1);
         char prefix[24];
         snprintf(prefix, sizeof(prefix), "hex-city-%u", n);
         sp = hex->has_cities[n] ? slot(r, &hex->cities[n], prefix, c->variant) : NULL;
@@ -284,10 +348,14 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
             aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x - w * 0.22), clamp_i32(y - h * 0.13), clamp_i32(w * 0.44), clamp_i32(h * 0.28)}, shade((aow_color_t){185, 180, 160, 255}, dim ? 0.55 : 1));
             aow_soft_stroke_rect(s, (aow_rect_t){clamp_i32(x - w * 0.22), clamp_i32(y - h * 0.13), clamp_i32(w * 0.44), clamp_i32(h * 0.28)}, dark);
         }
-        sp = hex->has_flags ? slot(r, &hex->flags, "hex-flags", c->owner) : NULL;
-        if (sp) sprite_center(r, sp, x + w * 0.12, y - h * 0.22, w * 0.22, h * 0.25, banner);
-        else aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x + w * 0.05), clamp_i32(y - h * 0.28), clamp_i32(fmax(1, w * 0.2)), clamp_i32(fmax(1, h * 0.12))}, banner);
-    } else if (c->feature != AOW_FEATURE_NONE) {
+        if (c->owner != UINT32_MAX) {
+            aow_color_t banner = shade(owners[c->owner % 8], dim ? 0.55 : 1);
+            sp = hex->has_flags ? slot(r, &hex->flags, "hex-flags", c->owner) : NULL;
+            if (sp) sprite_center(r, sp, x + w * 0.12, y - h * 0.22, w * 0.22, h * 0.25, banner);
+            else aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x + w * 0.05), clamp_i32(y - h * 0.28), clamp_i32(fmax(1, w * 0.2)), clamp_i32(fmax(1, h * 0.12))}, banner);
+        }
+    } else if (!ssp && c->feature != AOW_FEATURE_NONE &&
+               (!osp || (c->feature != AOW_FEATURE_FOREST && c->feature != AOW_FEATURE_HILLS && c->feature != AOW_FEATURE_MOUNTAIN))) {
         if ((unsigned)c->feature < 7 && hex->has_features[c->feature]) {
             char fpfx[24];
             snprintf(fpfx, sizeof fpfx, "hex-feature-%u", (unsigned)c->feature);
@@ -315,9 +383,6 @@ feature_done:;
         line(s, x, y + d * h * 0.13, x - w * 0.08, y + d * h * 0.05, marker);
         line(s, x, y + d * h * 0.13, x + w * 0.08, y + d * h * 0.05, marker);
     }
-    if (map->show_grid) aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){20, 25, 20, 180}, (aow_color_t){0, 0, 0, 0});
-    if (map->has_selection && col == map->selected_col && row == map->selected_row)
-        aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){255, 225, 70, 255}, (aow_color_t){0, 0, 0, 0});
 }
 
 bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map, const aow_camera_t *camera)
@@ -325,13 +390,50 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
     aow_hex_bounds_t b;
     aow_surface_t view, *s;
     int32_t row, col;
-    size_t i;
+    size_t i, head_stack[64], next_stack[256], *head = NULL, *next = NULL;
+    int32_t vis_rows;
     if (!hex || !hex->renderer || !valid_map(map) || !camera || camera->zoom <= 0) return false;
     view = map_view(hex->renderer); s = &view;
     hex->renderer->sw_dirty = true;
     b = aow_camera_visible_hex_rect(camera, map->width, map->height);
+    if (b.max_row >= b.min_row && (int64_t)b.max_row - b.min_row + 1 > INT32_MAX) return false;
+    vis_rows = b.max_row >= b.min_row ? b.max_row - b.min_row + 1 : 0;
+    if (map->units && map->unit_count && vis_rows > 0) {
+        if (vis_rows <= 64 && map->unit_count <= 256) {
+            head = head_stack; next = next_stack;
+        } else {
+            if ((size_t)vis_rows > SIZE_MAX / sizeof(*head) ||
+                map->unit_count > SIZE_MAX / sizeof(*next)) return false;
+            head = malloc((size_t)vis_rows * sizeof(*head));
+            next = malloc(map->unit_count * sizeof(*next));
+            if (!head || !next) { free(head); free(next); return false; }
+        }
+        for (i = 0; i < (size_t)vis_rows; ++i) head[i] = SIZE_MAX;
+        for (i = map->unit_count; i-- > 0;) {
+            int32_t unit_row = map->units[i].row;
+            if (unit_row >= b.min_row && unit_row <= b.max_row) {
+                size_t r = (size_t)(unit_row - b.min_row);
+                next[i] = head[r]; head[r] = i;
+            }
+        }
+    }
     for (row = b.min_row; row <= b.max_row; ++row)
-        for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row);
+        for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_TERRAIN);
+    for (row = b.min_row; row <= b.max_row; ++row)
+        for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_ROADS);
+    for (row = b.min_row; row <= b.max_row; ++row)
+        for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_OBJECTS);
+    if (map->has_selection && map->selected_col >= b.min_col && map->selected_col <= b.max_col &&
+        map->selected_row >= b.min_row && map->selected_row <= b.max_row) {
+        const aow_hex_render_cell_t *c = cell_at(map, map->selected_col, map->selected_row);
+        if (c && !shrouded(map, c)) {
+            double x, y;
+            aow_camera_hex_to_screen(camera, map->selected_col, map->selected_row, &x, &y);
+            x -= hex->renderer->viewport.x; y -= hex->renderer->viewport.y;
+            aow_soft_draw_hex(s, x, y, camera->hex_w * camera->zoom, camera->hex_h * camera->zoom,
+                              (aow_color_t){255, 225, 70, 255}, (aow_color_t){0, 0, 0, 0});
+        }
+    }
     if (map->path) for (i = 1; i < map->path_count; ++i) {
         const aow_hex_path_step_t *a = &map->path[i - 1], *p = &map->path[i];
         const aow_hex_render_cell_t *ca = cell_at(map, a->col, a->row), *cb = cell_at(map, p->col, p->row);
@@ -349,7 +451,8 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         line(s, x2, y2, x2 - dx * z - dy * z * 0.6, y2 - dy * z + dx * z * 0.6, color);
         line(s, x2, y2, x2 - dx * z + dy * z * 0.6, y2 - dy * z - dx * z * 0.6, color);
     }
-    if (map->units) for (i = 0; i < map->unit_count; ++i) {
+    for (row = b.min_row; row <= b.max_row; ++row) {
+    if (head) for (i = head[(size_t)(row - b.min_row)]; i != SIZE_MAX; i = next[i]) {
         const aow_hex_render_unit_t *u = &map->units[i];
         const aow_hex_render_cell_t *c = cell_at(map, u->col, u->row);
         aow_sprite_t *sp;
@@ -357,7 +460,7 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         double x, y, w = camera->hex_w * camera->zoom, h = camera->hex_h * camera->zoom;
         unsigned int j;
         char count[4];
-        if (u->layer != map->active_layer || !c || shrouded(map, c) || u->col < b.min_col || u->col > b.max_col || u->row < b.min_row || u->row > b.max_row) continue;
+        if (u->layer != map->active_layer || u->row != row || !c || shrouded(map, c) || u->col < b.min_col || u->col > b.max_col) continue;
         aow_camera_hex_to_screen(camera, u->col, u->row, &x, &y);
         x -= hex->renderer->viewport.x; y -= hex->renderer->viewport.y;
         if (u->selected) aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55, (aow_color_t){255, 230, 80, 255}, (aow_color_t){0, 0, 0, 0});
@@ -365,21 +468,55 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         if (sp) {
             aow_color_t ring = banner; ring.a = 210;
             aow_soft_draw_hex(s, x, y, w * 0.54, h * 0.34, ring, (aow_color_t){0, 0, 0, 0});
-            sprite_center(hex->renderer, sp, x, y - h * 0.48, w * 1.40, h * 2.10, (aow_color_t){255, 255, 255, 255});
+            sprite_center(hex->renderer, sp, x, y - h * 0.52, w * 1.35, h * 2.0, (aow_color_t){255, 255, 255, 255});
         }
         else {
             aow_soft_draw_hex(s, x, y - h * 0.1, w * 0.48, h * 0.58, (aow_color_t){220, 220, 210, 255}, banner);
             line(s, x, y - h * 0.3, x, y + h * 0.08, (aow_color_t){235, 225, 180, 255});
         }
+        aow_sprite_t *shield_sp = hex->has_shields ? slot(hex->renderer, &hex->shields, "hex-shields", (uint32_t)(u->race_id % 13)) : NULL;
+        if (shield_sp) {
+            sprite_center(hex->renderer, shield_sp, x - w * 0.34, y - h * 0.58, 16 * camera->zoom, 19 * camera->zoom, (aow_color_t){255,255,255,255});
+            if (u->stack_count > 1 || u->is_leader) {
+                snprintf(count, sizeof(count), "%u", (unsigned int)u->stack_count);
+                int32_t tx = clamp_i32(x - w * 0.34 - strlen(count) * 3 * camera->zoom);
+                int32_t ty = clamp_i32(y - h * 0.58 - 4 * camera->zoom);
+                aow_soft_draw_text_builtin(s, count, tx + 1, ty + 1, 100, (aow_color_t){0,0,0,255});
+                aow_soft_draw_text_builtin(s, count, tx, ty, 100, (aow_color_t){255,255,255,255});
+            }
+        }
         for (j = 0; j < u->hp_max && j < 8; ++j)
             aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x - w * 0.3 + j * fmax(2, w * 0.07)), clamp_i32(y + h * 0.23), clamp_i32(fmax(1, w * 0.05)), clamp_i32(fmax(1, h * 0.04))}, j < u->hp_pips ? (aow_color_t){70, 225, 80, 255} : (aow_color_t){55, 55, 55, 255});
         for (j = 0; j < u->mp_max && j < 8; ++j)
             aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x - w * 0.3 + j * fmax(2, w * 0.07)), clamp_i32(y + h * 0.29), clamp_i32(fmax(1, w * 0.05)), clamp_i32(fmax(1, h * 0.04))}, j < u->mp_pips ? (aow_color_t){80, 160, 255, 255} : (aow_color_t){55, 55, 55, 255});
-        if (u->stack_count > 1) {
+        if (!shield_sp && u->stack_count > 1) {
             snprintf(count, sizeof(count), "%u", (unsigned int)u->stack_count);
             aow_soft_draw_text_builtin(s, count, clamp_i32(x + w * 0.2), clamp_i32(y - h * 0.25), 100, (aow_color_t){255, 255, 255, 255});
         }
     }
+    }
+    for (row = b.min_row; row <= b.max_row; ++row) for (col = b.min_col; col <= b.max_col; ++col) {
+        const aow_hex_render_cell_t *c = cell_at(map, col, row);
+        const int dx[] = {0, 0, 1, 1, -1, -1};
+        const int dy[] = {-1, 1, (col & 1) ? 0 : -1, (col & 1) ? 1 : 0,
+                          (col & 1) ? 0 : -1, (col & 1) ? 1 : 0};
+        double x, y;
+        if (!c || !shrouded(map, c)) continue;
+        aow_camera_hex_to_screen(camera, col, row, &x, &y);
+        x -= hex->renderer->viewport.x; y -= hex->renderer->viewport.y;
+        for (size_t n = 0; n < 6; ++n) {
+            const aow_hex_render_cell_t *neighbor = cell_at(map, col + dx[n], row + dy[n]);
+            if (neighbor && !shrouded(map, neighbor)) {
+                aow_soft_draw_hex(s, x, y, (camera->hex_w + 10) * camera->zoom,
+                                  (camera->hex_h + 10) * camera->zoom,
+                                  (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,105});
+                break;
+            }
+        }
+        aow_soft_draw_hex(s, x, y, camera->hex_w * camera->zoom, camera->hex_h * camera->zoom,
+                          (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,255});
+    }
+    if (head && head != head_stack) { free(head); free(next); }
     return true;
 }
 
@@ -391,25 +528,27 @@ bool aow_hex_renderer_draw_minimap(const aow_hex_renderer_t *hex, const aow_hex_
     size_t i;
     double sx, sy, wx1, wy1, wx2, wy2, world_w, world_h;
     aow_rect_t inner;
+    aow_color_t bg;
     if (!hex || !hex->renderer || !valid_map(map) || !camera || camera->zoom <= 0 || dst_rect.w < 3 || dst_rect.h < 3 || camera->hex_w <= 0 || camera->hex_row_step <= 0) return false;
     s = &hex->renderer->framebuffer;
+    bg = map->parchment_shroud ? (aow_color_t){156, 131, 96, 255} : (aow_color_t){0, 0, 0, 255};
     hex->renderer->sw_dirty = true;
-    aow_soft_fill_rect(s, dst_rect, (aow_color_t){0, 0, 0, 255});
+    aow_soft_fill_rect(s, dst_rect, bg);
     aow_soft_stroke_rect(s, dst_rect, (aow_color_t){190, 180, 145, 255});
     inner = (aow_rect_t){dst_rect.x + 1, dst_rect.y + 1, dst_rect.w - 2, dst_rect.h - 2};
     sx = (double)inner.w / map->width; sy = (double)inner.h / map->height;
     for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
         const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
-        aow_color_t color = shrouded(map, c) ? (aow_color_t){0, 0, 0, 255} : terrain_color(c->terrain, map->active_layer, c->elevation, map->show_fog && c->fog == AOW_FOG_EXPLORED);
+        aow_color_t color = shrouded(map, c) ? bg : terrain_color(c->terrain, map->active_layer, c->elevation, map->show_fog && c->fog == AOW_FOG_EXPLORED);
         aow_rect_t pixel = {inner.x + clamp_i32(x * sx), inner.y + clamp_i32(y * sy), (int32_t)fmax(1, ceil((x + 1) * sx) - floor(x * sx)), (int32_t)fmax(1, ceil((y + 1) * sy) - floor(y * sy))};
         aow_soft_fill_rect(s, pixel, color);
-        if (!shrouded(map, c) && c->feature == AOW_FEATURE_CITY) aow_soft_fill_rect(s, pixel, shade(owners[c->owner % 8], map->show_fog && c->fog == AOW_FOG_EXPLORED ? 0.55 : 1));
+        if (!shrouded(map, c) && c->feature == AOW_FEATURE_CITY) aow_soft_fill_rect(s, pixel, shade(c->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[c->owner % 8], map->show_fog && c->fog == AOW_FOG_EXPLORED ? 0.55 : 1));
     }
     if (map->units) for (i = 0; i < map->unit_count; ++i) {
         const aow_hex_render_unit_t *u = &map->units[i];
         const aow_hex_render_cell_t *c = cell_at(map, u->col, u->row);
         if (u->layer == map->active_layer && c && !shrouded(map, c))
-            aow_soft_fill_rect(s, (aow_rect_t){inner.x + clamp_i32(u->col * sx), inner.y + clamp_i32(u->row * sy), 2, 2}, owners[u->owner % 8]);
+            aow_soft_fill_rect(s, (aow_rect_t){inner.x + clamp_i32(u->col * sx), inner.y + clamp_i32(u->row * sy), 2, 2}, u->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[u->owner % 8]);
     }
     aow_camera_screen_to_world(camera, camera->viewport_x, camera->viewport_y, &wx1, &wy1);
     aow_camera_screen_to_world(camera, camera->viewport_x + camera->viewport_w, camera->viewport_y + camera->viewport_h, &wx2, &wy2);
