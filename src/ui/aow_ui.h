@@ -214,6 +214,7 @@ typedef struct {
     aow_rect_t minimap_rect;
     bool show_minimap, show_grid, pause_menu_open;
     bool inspect_open;
+    float modal_fade;
     aow_sim_pos_t inspect_pos;
     int32_t inspect_x, inspect_y;
 } aow_ui_strategic_state_t;
@@ -287,6 +288,7 @@ struct aow_ui_session {
     bool running, quit_requested;
     aow_tick_clock_t clock;
     uint64_t frame_count, sim_ticks;
+    float screen_fade;
     aow_input_script_t input_script;
     aow_replay_t replay;
     bool has_input_script, has_replay, capture_requested, capture_internal_done;

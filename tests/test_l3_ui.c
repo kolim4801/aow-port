@@ -362,6 +362,7 @@ static bool inspection(Session *s)
             aow_sim_stack_t saved=*enemy;
             aow_sim_unit_t *unit=&s->sim.units[enemy->unit_indices[0]], saved_unit=*unit;
             uint8_t shroud=p->shroud.bits[0]; uint32_t visibility=p->fog[0];
+            s->strategic.modal_fade = 1.0f;
             for (int hidden=0;hidden<2;hidden++) {
                 if (hidden==0) p->shroud.bits[0]|=1u; else p->shroud.bits[0]&=(uint8_t)~1u;
                 p->fog[0]=0;

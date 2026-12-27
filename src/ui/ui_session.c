@@ -212,6 +212,7 @@ void aow_ui_session_sync_music_cue(aow_ui_session_t *s)
 void aow_ui_session_set_screen(aow_ui_session_t *s, aow_ui_screen_t screen)
 {
     if (!s) return;
+    if (s->frame_count > 0 && s->screen != screen) s->screen_fade = 0.65f;
     s->prev_screen = s->screen;
     s->screen = screen;
     aow_input_set_mode(&s->input, screen_input_mode(screen));
@@ -225,6 +226,10 @@ bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
     aow_input_action_t action;
     uint64_t tick;
     if (!s || !s->running) return false;
+    if (s->screen_fade > 0.0f) {
+        s->screen_fade -= 0.08f;
+        if (s->screen_fade < 0.0f) s->screen_fade = 0.0f;
+    }
     aow_tick_clock_advance(&s->clock, now_ns);
     if (s->clock.accumulator_ns < s->clock.step_ns)
         aow_tick_clock_add_delta_ns(&s->clock, s->clock.step_ns);
@@ -288,6 +293,10 @@ bool aow_ui_session_render(aow_ui_session_t *s)
     dispatch_render(s);
     if (s->modal_message[0]) (void)aow_ui_modal(&s->ui, s->modal_message);
     else aow_ui_draw_tooltip(&s->ui);
+    if (s->screen_fade > 0.01f)
+        aow_renderer_fill_rect(&s->renderer,
+            (aow_rect_t){0, 0, (int)s->renderer.framebuffer.width, (int)s->renderer.framebuffer.height},
+            (aow_color_t){0, 0, 0, (uint8_t)(s->screen_fade * 255.0f)});
     ok = aow_renderer_end_frame(&s->renderer);
     if (s->capture_requested) {
         s->capture_requested = false;

@@ -232,6 +232,7 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
 void aow_ui_strategic_free(aow_ui_session_t *s)
 {
     if (!s) return;
+    s->strategic.modal_fade = 0.0f;
     for (size_t i = 0; i < AOW_LAYER_COUNT; ++i) {
         aow_free(s->strategic.map.layers[i]);
         s->strategic.map.layers[i] = NULL;
@@ -1033,6 +1034,11 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     }
     u->modal_open=saved_modal;
     if (st->inspect_open) {
+        if (draw) {
+            float fade = st->modal_fade < 0.0f ? 0.0f : st->modal_fade > 1.0f ? 1.0f : st->modal_fade;
+            aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},
+                              (aow_color_t){0,0,0,(uint8_t)(90.0f*fade)});
+        }
         aow_sim_pos_t pos=st->inspect_pos;
         const aow_map_level_t *level=&s->sim.map.levels[pos.level];
         const aow_map_hex_t *hex=&level->hexes[(size_t)pos.y*level->width+(size_t)pos.x];
@@ -1130,7 +1136,8 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (bh>(int)h-16) bh=(int)h-16;
         aow_rect_t box={((int)w-bw)/2,((int)h-bh)/2,bw,bh};
         aow_ui_asset_t *menus=&s->assets[AOW_UI_ASSET_MENUS];
-        aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},(aow_color_t){0,0,0,160});
+        float fade = st->modal_fade < 0.0f ? 0.0f : st->modal_fade > 1.0f ? 1.0f : st->modal_fade;
+        aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},(aow_color_t){0,0,0,(uint8_t)(160.0f*fade)});
         aow_ui_draw_panel(u,box,(aow_color_t){55,53,45,255});
         if (menus->loaded && menus->library.slot_count>=8) {
             aow_rect_t slices[8]={{box.x,box.y,10,16},{box.x+10,box.y,bw-20,16},
@@ -1165,6 +1172,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
         if (s->status_until_ms>aow_time_ms())
             aow_ui_draw_label(u,(aow_rect_t){box.x+12,box.y+bh-24,bw-24,18},s->status,(aow_color_t){255,220,140,255});
+    }
+    if (!draw) {
+        if (st->pause_menu_open || st->inspect_open) {
+            st->modal_fade += 0.20f;
+            if (st->modal_fade > 1.0f) st->modal_fade = 1.0f;
+        } else st->modal_fade = 0.0f;
     }
     if (draw && u->mouse_valid) {
         aow_ui_cursor_t cursor = AOW_CURSOR_DEFAULT;
