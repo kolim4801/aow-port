@@ -1,8 +1,10 @@
-# Age of Wonders (1999) Port — 60-Round Tracker
+# Age of Wonders (1999) Port — 100-Round Tracker
 
 - Track 1 (`M01`–`M20` Missing Parity Features): **Complete (20/20)**
 - Track 2 (`P01`–`P20` Performance Optimizations): **Complete (20/20)**
 - Track 3 (`S01`–`S20` Polish & Smoothness): **Complete (20/20)**
+- Track 4 (`V01`–`V20` Visual Fidelity to Original): **Complete (20/20)**
+- Track 5 (`L01`–`L20` Logic Differences & Fixes vs Original): **Complete (20/20)**
 
 ## Track 1 — Missing Parity Features
 
@@ -123,7 +125,7 @@ Strategic sync accounts for 84% of frame time; the headless frame rate is ~19.4 
 | S17 | `b591b21` | Hero stat upgrade cost display, affordability cues, and item bonus tooltips | Done |
 | S18 | `707607b` | Responsive 640x480-to-1440p layout polish and consistent Esc navigation | Done |
 | S19 | `52be8e0` | Final Track 3 regression tests and post-polish performance check | Done |
-| S20 | `(this commit)` | Final 60-round visual audit, pCloud comparison upload, and round tracker | Done |
+| S20 | `1c21fc9` | Final 60-round visual audit, pCloud comparison upload, and round tracker | Done |
 
 ## Track 3 Final Performance Check (S19)
 
@@ -157,3 +159,86 @@ Three headless Release captures were uploaded to `pcloud:AI Archive/aow-port-com
 Folder publink: https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
 
 Visually inspected: seamless feathered shroud edges (S03), crisp `GenericB` stone button text contrast (S04), the high-contrast 2-tone minimap viewport box and multilayer "World Map - Surface" header (S12), and authentic 1999 UI chrome across Title, Reign of Chaos, and Keepers Campaign.
+
+## Track 4 — Visual Fidelity to Original (1999)
+
+| Round | Commit | Title | Status |
+| --- | --- | --- | --- |
+| V01 | `aa96c33` | Render deep-blue H_Wa base water instead of opaque black WaterAnm overlay | Done |
+| V02 | `b3983dd` | Biome-matched hill and mountain sprites from MOUNTAIN.ILB | Done |
+| V03 | `8aa166d` | Tile GenericF Greek-key and stone borders at native aspect ratio | Done |
+| V04 | `c5c9606` | Tile TBWin stone bar natively and render beveled brass folder tabs | Done |
+| V05 | `8c65bc6` | Only show hover tooltips when mouse pointer is valid | Done |
+| V06 | `1e42c82` | Crisp solid dark ink text on brass headers and tabs without white halo | Done |
+| V07 | `02ccf0d` | Authentic 3-panel Events leader card, slate box, sunrise icon, green income | Done |
+| V08 | `a7a347d` | Flush beveled brass layer tabs, filter groove, and parchment shadow | Done |
+| V09 | `cdddeb3` | Ground units without neon banner ring and soften selection outline | Done |
+| V10 | `4419cc4` | Match all hill and mountain overlays to base terrain biome | Done |
+| V11 | `d7f5bcc` | Add toolbar player turn pips, hourglass icon, and day readout | Done |
+| V12 | `b0838a5` | Brass Events action buttons, header globe/crown icons, minimap toggle | Done |
+| V13 | `b9bf32b` | Square recessed Menu/Turn orbs and beveled Next Stack medallion | Done |
+| V14 | `3c6523e` | Scale starting strategic zoom to match original viewport framing | Done |
+| V15 | `f6c19d7` | Overlap base terrain hex sprites at non-1.0 zoom to eliminate edge seams | Done |
+| V16 | `200ec95` | Refine title screen utility chips and bottom-right version placement | Done |
+| V17 | `7a6d3e1` | Crisp upper-left unit shields and centered outlined stack counts | Done |
+| V18 | `dd3bc54` | Olive-brass beveled action buttons and sphere tabs on detail screens | Done |
+| V19 | `5882d39` | Smooth HEXTRANS shorelines, road rounding, and stone bridge arch | Done |
+| V20 | `(this commit)` | Visual comparison audit (title/roc/keepers v5-v20) uploaded to pCloud | Done |
+
+## Track 4 Final Visual Verification (V20)
+
+Three headless Release captures uploaded to `pcloud:AI Archive/aow-port-comparison/`:
+
+- `port-title-v5-v20.png` (532,265 bytes, frame 10 hash `0d7caa2357e720b3`, RSS 46.9 MB)
+- `port-roc-v5-v20.png` (441,478 bytes, frame 10 hash `5e7a4a1a5b222713`, RSS 59.8 MB)
+- `port-keepers-v5-v20.png` (286,009 bytes, frame 10 hash `c0070208e1bec4b0`, RSS 53.9 MB)
+
+Originals in same folder: `orig-title.png`, `orig-roc.png`, `orig-keepers.png`.
+
+Folder publink: https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
+
+## Track 5 — Logic Differences & Fixes vs Original (1999)
+
+| Round | Commit | Title | Status |
+| --- | --- | --- | --- |
+| L01 | `ce55b1b` | Compute Day 1 player income and race-relation city morale on init | Done |
+| L02 | `796de2e` | Stop awarding hard-coded Power Node mana to ordinary cities | Done |
+| L03 | `ec6f546` | Compute real city race-relation tier and gate leader power on spheres | Done |
+| L04 | `c278af0` | Use city_size for fortify cost and recalculate morale on upgrade/pillage | Done |
+| L05 | `7c3dbd5` | Compute real nearest same-race city distance for migration turns | Done |
+| L06 | `9cbc828` | Inclusive rebellion thresholds and anarchy pause/recovery lifecycle | Done |
+| L07 | `a582b92` | Clear city state and ownership cleanly when razing a city | Done |
+| L08 | `9472ae8` | Honor global Power Leak enchantment in income and end-round allocation | Done |
+| L09 | `baf96cd` | Add overflow-safe DMDCtoDV and verify hit/damage roll table edge cases | Done |
+| L10 | `6f30622` | Apply Dragon Slaying, Holy/Unholy Champion, and non-machine Life Steal in melee | Done |
+| L11 | `d25fa29` | Centralize unit rank XP thresholds and combat stat bonuses | Done |
+| L12 | `001628c` | Share hero XP level-up and max-level cap helper across exploration and combat | Done |
+| L13 | `54a8bb8` | Remove fake unknown-item bonus and validate hero equipment slots | Done |
+| L14 | `558a991` | Check base hero stats excluding equipped item bonuses against upgrade caps | Done |
+| L15 | `a76bb49` | Add Marksmanship ranged bonuses and range category limits | Done |
+| L16 | `14f0f3e` | Clamp Slow movement cost below 0xFF and mark Border terrain impassable | Done |
+| L17 | `31e1805` | Copy unit abilities on spawn and derive Dark Vision / True Sight flags | Done |
+| L18 | `13973a0` | Require active category-scoped enchantment on dispel and preserve 0-upkeep spells on shortfall | Done |
+| L19 | `9797198` | Recalculate city morale on combat capture and saturate end-round gold/mana | Done |
+| L20 | `(this commit)` | Final 100-round tracker, verification build, CTest suite, and benchmark snapshot | Done |
+
+## Track 5 Final Benchmark & Test Verification (L20)
+
+Exact `./build-rel/aow-bench --data-dir /srv/storage/games/aow-port` snapshot:
+
+```text
+soft_blit_1to1_mpix_s=523.733
+soft_blit_scaled_mpix_s=266.550
+soft_blit_bilinear_mpix_s=44.100
+soft_fill_opaque_mpix_s=19734.474
+soft_fill_alpha_mpix_s=602.492
+workload=scenario
+soft_text_ilb_us=1.845
+strategic_sync_us=369.886
+strategic_frame_us=6210.666
+pathfind_us=3.263
+vision_us=28.455
+rss_mb=60.438
+```
+
+Summary: ~161.0 FPS headless (8.3x faster than P01), `strategic_sync_us` 116.5x faster than P01, `vision_us` 135.0x faster, `pathfind_us` 24.2x faster, `soft_text_ilb_us` 10.0x faster, `rss_mb` 60.44 MB; Debug + Release 0 warnings; `check-clean: clean`; 14/14 CTests passing.
