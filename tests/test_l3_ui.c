@@ -206,6 +206,9 @@ static bool corpus(Session *s)
         AOW_UI_ASSET_PRODWIN, AOW_UI_ASSET_PRODICON };
     for (size_t i = 0; i < sizeof city_assets / sizeof city_assets[0]; ++i)
         CHECK(s->assets[city_assets[i]].loaded && s->assets[city_assets[i]].library.slot_count > 0);
+    const aow_ui_asset_id_t book_assets[] = { AOW_UI_ASSET_BOOKWIN, AOW_UI_ASSET_SPELLICN, AOW_UI_ASSET_GEMPILE };
+    for (size_t i = 0; i < sizeof book_assets / sizeof book_assets[0]; ++i)
+        CHECK(s->assets[book_assets[i]].loaded && s->assets[book_assets[i]].library.slot_count > 0);
     for (int i = AOW_UI_ASSET_FONT_SMALL; i <= AOW_UI_ASSET_FONT_HEADER; ++i)
         CHECK(s->assets[i].loaded && s->assets[i].library.slot_count > 0);
     const aow_ilb_t *bold = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
@@ -255,6 +258,7 @@ static bool corpus(Session *s)
     CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Campaign/Elf1.csm"));
     CHECK(screen(s, AOW_SCREEN_STRATEGIC));
     CHECK(screen(s, AOW_SCREEN_CITY));
+    CHECK(screen(s, AOW_SCREEN_SPELLBOOK));
     if (battle(s)) {
         CHECK(screen(s, AOW_SCREEN_TACTICAL));
     } else {

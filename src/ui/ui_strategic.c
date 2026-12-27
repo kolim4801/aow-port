@@ -932,20 +932,45 @@ void aow_ui_city_render(aow_ui_session_t *s) { do_city(s,true); }
 static void do_spellbook(aow_ui_session_t *s, bool draw)
 {
     if (!s || !s->has_sim) return;
-    detail_page_t page=detail_begin(s,draw,AOW_UI_ASSET_BOOKWIN);
+    aow_ui_ctx_t *u=&s->ui;
+    u->drawing=draw; u->interactive=!draw; u->item_count=0;
+    int w=(int)s->renderer.framebuffer.width, h=(int)s->renderer.framebuffer.height;
+    if (!w) w=s->config.width?(int)s->config.width:800;
+    if (!h) h=s->config.height?(int)s->config.height:600;
+    aow_rect_t full={0,0,w,h};
+    if (draw) aow_renderer_fill_rect(&s->renderer,full,(aow_color_t){0,0,0,255});
+    aow_ui_draw_backdrop(u,&s->assets[AOW_UI_ASSET_WMBACKG],full);
     aow_sim_player_t *p=strategic_player(s);
-    if (!p) { detail_back(s,page); return; }
-    char buf[192];
-    snprintf(buf,sizeof buf,"Mana %d   Casting points %d   Research remaining %d",
-             p->mana,p->casting_points,p->research_remaining);
-    detail_label(page,0,buf);
-    snprintf(buf,sizeof buf,"Active enchantments 0x%016" PRIx64,p->enchantments);
-    detail_label(page,1,buf);
+    if (!p) {
+        if (aow_ui_button(u,(aow_rect_t){10,h-40,100,30},"Back") || (u->interactive && u->cancel))
+            aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
+        return;
+    }
+    char buf[256];
+    aow_color_t ink={255,240,200,255};
+    snprintf(buf,sizeof buf,"Mana %d   Casting Points %d/%d   Research Remaining %d   Active Enchantments 0x%016" PRIx64,
+             p->mana,p->casting_points,p->casting_limit,p->research_remaining,p->enchantments);
+    aow_ui_draw_panel(u,(aow_rect_t){0,0,w,28},(aow_color_t){12,16,24,220});
+    aow_ui_draw_label(u,(aow_rect_t){4,0,w-8,28},buf,ink);
     static const char *const spheres[]={"Cosmos","Life","Death","Earth","Air","Fire","Water"};
     aow_ui_detail_state_t *book=&s->spellbook;
+    if (book->tab<0 || book->tab>=7) book->tab=0;
     for (int i=0;i<7;i++) {
         snprintf(buf,sizeof buf,"%s%s",i==book->tab?"* ":"",spheres[i]);
-        if (detail_button(page,2,i,7,buf)) { book->tab=i; book->scroll=0; }
+        if (aow_ui_button(u,(aow_rect_t){i*w/7,30,(i+1)*w/7-i*w/7-2,26},buf)) {
+            book->tab=i; book->scroll=0;
+        }
+    }
+    int bw=w, bh=(int)((int64_t)bw*384/581);
+    if (bh>h-60) { bh=h-60; bw=(int)((int64_t)bh*581/384); }
+    if (bw<1 || bh<1) {
+        detail_back(s,(detail_page_t){u,w,h});
+        return;
+    }
+    aow_rect_t br={(w-bw)/2,60+(h-60-bh)/2,bw,bh};
+    if (draw && !aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],0,br)) {
+        aow_ui_draw_panel(u,br,(aow_color_t){65,48,32,255});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],br,false);
     }
     int count=0;
     size_t selected=s->rules.spell_count;
@@ -954,27 +979,57 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
         if (!count || i==book->index) selected=i;
         count++;
     }
-    aow_ui_list_begin(page.ui,detail_area(page,3,7,0,1),count,&book->scroll);
-    int row=0;
+    aow_rect_t list={br.x+bw*7/100,br.y+bh*17/100,bw*39/100,bh*66/100};
+    aow_ui_list_begin(u,list,count,&book->scroll);
+    int row=0, row_h=aow_ui_scaled(u,24);
+    aow_ui_asset_t *icons=&s->assets[AOW_UI_ASSET_SPELLICN];
     for (size_t i=0;i<s->rules.spell_count;i++) {
         const aow_spell_def_t *d=&s->rules.spells[i];
         if (d->sphere!=book->tab) continue;
-        snprintf(buf,sizeof buf,"#%d   Research %d   Cast %d   %s",d->id,d->research_cost,
-                 d->cast_cost,d->description?d->description:"");
-        if (aow_ui_list_item(page.ui,row++,buf,i==selected)) selected=i;
+        snprintf(buf,sizeof buf,"      %s  (%d mana)",d->description?d->description:"Spell",d->cast_cost);
+        if (aow_ui_list_item(u,row,buf,i==selected)) selected=i;
+        if (row>=u->list_first && row-u->list_first<u->list_rows && icons->loaded && icons->library.slot_count) {
+            uint32_t slot=(uint32_t)d->id%icons->library.slot_count;
+            (void)aow_ui_draw_asset_slot(u,icons,slot,(aow_rect_t){list.x+2,list.y+(row-u->list_first)*row_h+1,row_h,row_h-2});
+        }
+        row++;
     }
     if (!draw) book->index=selected;
+    int rx=br.x+bw*54/100, rw=bw*38/100, top=br.y+bh*15/100;
     if (count) {
         const aow_spell_def_t *d=&s->rules.spells[selected];
-        if (detail_button(page,10,0,2,"Research")) detail_command(s,AOW_CMD_SET_RESEARCH,0,0,d->id,0);
-        if (detail_button(page,10,1,2,"Cast")) {
+        if (icons->loaded && icons->library.slot_count)
+            (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)d->id%icons->library.slot_count,
+                (aow_rect_t){rx,top,bw*10/100,bh*15/100});
+        aow_ui_asset_t *gems=&s->assets[AOW_UI_ASSET_GEMPILE];
+        if (gems->loaded && gems->library.slot_count)
+            (void)aow_ui_draw_asset_slot(u,gems,(uint32_t)book->tab%gems->library.slot_count,
+                (aow_rect_t){rx+rw*55/100,top,rw*45/100,bh*17/100});
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],36,
+            (aow_rect_t){rx,top+bh*18/100,rw,bh*3/100});
+        snprintf(buf,sizeof buf,"%s  Tier %d",spheres[book->tab],d->tier);
+        aow_ui_draw_label(u,(aow_rect_t){rx,top+bh*22/100,rw,bh*7/100},buf,ink);
+        snprintf(buf,sizeof buf,"Mana %d   Research %d",d->cast_cost,d->research_cost);
+        aow_ui_draw_label(u,(aow_rect_t){rx,top+bh*30/100,rw,bh*7/100},buf,ink);
+        aow_ui_draw_label(u,(aow_rect_t){rx,top+bh*39/100,rw,bh*9/100},d->description?d->description:"Spell",ink);
+        int ay=br.y+bh*72/100, ah=bh*8/100;
+        if (aow_ui_button(u,(aow_rect_t){rx,ay,rw/2-2,ah},"Research"))
+            detail_command(s,AOW_CMD_SET_RESEARCH,0,0,d->id,0);
+        if (aow_ui_button(u,(aow_rect_t){rx+rw/2,ay,rw/2,ah},"Cast")) {
             aow_sim_unit_t *lead=strategic_lead(s,strategic_stack(s,s->strategic.stack_id));
             uint32_t target=lead && lead->owner==p->id?lead->id:p->leader_unit_id;
             if (d->category==AOW_SPELL_CITY) target=(uint32_t)owned_city(s);
             detail_command(s,AOW_CMD_CAST_STRATEGIC_SPELL,0,target,d->id,0);
         }
-    } else detail_label(page,10,"No spells in this sphere");
-    detail_back(s,page);
+    } else aow_ui_draw_label(u,(aow_rect_t){rx,top,rw,bh/10},"No spells in this sphere",ink);
+    int py=br.y+bh*85/100, pw=bw*8/100, ph=bh*9/100;
+    aow_rect_t prev={br.x+bw*6/100,py,pw,ph}, next={br.x+bw*86/100,py,pw,ph};
+    if (aow_ui_button(u,prev,"<") && book->scroll>0) book->scroll--;
+    if (aow_ui_button(u,next,">") && book->scroll<count-u->list_rows) book->scroll++;
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],1,prev);
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],4,next);
+    if (aow_ui_button(u,(aow_rect_t){br.x+bw*42/100,py,bw*16/100,ph},"Back") || (u->interactive && u->cancel))
+        aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
 }
 
 void aow_ui_spellbook_update(aow_ui_session_t *s) { do_spellbook(s,false); }

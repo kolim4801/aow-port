@@ -636,7 +636,9 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_CURSORS] = "Images/Cursors.ilb",
         [AOW_UI_ASSET_GENERICB] = "Int/GenericB.ILB",
         [AOW_UI_ASSET_PRODWIN] = "Int/ProdWin.ILB",
-        [AOW_UI_ASSET_PRODICON] = "Int/ProdIcon.ILB"
+        [AOW_UI_ASSET_PRODICON] = "Int/ProdIcon.ILB",
+        [AOW_UI_ASSET_SPELLICN] = "Images/SpellIcn.ILB",
+        [AOW_UI_ASSET_GEMPILE] = "Int/GemPile.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);
@@ -654,7 +656,7 @@ void aow_ui_assets_load(aow_ui_session_t *s)
             const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&a->library, j);
             if (!slot || !slot->image.width || !slot->image.height ||
                 (slot->image.class_id == AOW_ILB_CLASS_NODE &&
-                 i != AOW_UI_ASSET_AGE10TB &&
+                 i != AOW_UI_ASSET_AGE10TB && i != AOW_UI_ASSET_SPELLICN &&
                  (i < AOW_UI_ASSET_FONT_SMALL || i > AOW_UI_ASSET_FONT_HEADER))) continue;
             a->slot = j;
             a->loaded = true;
