@@ -1869,10 +1869,89 @@ static void test_hero_abilities_offers_and_capture_victory(void)
     aow_map_free(&map);
 }
 
+static void test_deeper_diplomacy_and_allies(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.player_count = 3;
+    aow_free(map.players);
+    map.players = aow_calloc(3, sizeof(*map.players));
+    CHECK(map.players);
+    for (int i = 0; i < 3; ++i) { map.players[i].player_id = i; map.players[i].gold = 200; map.players[i].mana = 100; }
+    map.structure_count = 2;
+    map.structures = aow_calloc(2, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY; map.structures[0].name = aow_strdup("P0City");
+    map.structures[0].x = 0; map.structures[0].y = 0; map.structures[0].owner_player = 0;
+    map.structures[1].kind = AOW_STRUCTURE_CITY; map.structures[1].name = aow_strdup("P1City");
+    map.structures[1].x = 9; map.structures[1].y = 9; map.structures[1].owner_player = 1;
+    map.unit_count = 3;
+    aow_free(map.units);
+    map.units = aow_calloc(3, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 15, .mp = 20, .is_leader = true, .is_hero = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 1, .x = 1, .y = 0, .hp = 15, .mp = 20, .is_leader = true, .is_hero = true};
+    map.units[2] = (aow_map_unit_t){.owner_player = 2, .x = 0, .y = 1, .hp = 15, .mp = 20, .is_leader = true};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 53, false));
+    /* Mutual alliance between p0 and p1 -> shared vision + ally reinforcements vs p2 */
+    sim.players[0].diplomacy[1] = sim.players[1].diplomacy[0] = AOW_DIPLOMACY_ALLIANCE;
+    sim.players[0].diplomacy[2] = sim.players[2].diplomacy[0] = AOW_DIPLOMACY_WAR;
+    sim.players[1].diplomacy[2] = sim.players[2].diplomacy[1] = AOW_DIPLOMACY_WAR;
+    aow_sim_update_vision(&sim);
+    CHECK(sim.players[0].fog[9 * 10 + 9] > 0 && sim.players[1].fog[0] > 0);
+    /* Demand 50g from p1 */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_DEMAND_GOLD, .argument = 50}));
+    uint32_t oid = sim.diplo_offers[sim.diplo_offer_count - 1].id;
+    sim.active_player = 1;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_RESPOND, .player = 1,
+        .target_id = oid, .argument = 1}));
+    CHECK(sim.players[0].gold == 250 && sim.players[1].gold == 150);
+    /* Trade city 0 from p0 to p1, trade spell 0, trade item 42 */
+    sim.active_player = 0;
+    sim.players[0].unlocked_spells.bits[0] |= 1u;
+    sim.players[1].unlocked_spells.bits[0] &= (uint8_t)~1u;
+    sim.heroes[0].backpack[0] = rules.items[0].id;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_TRADE_CITY, .argument = 0}));
+    uint32_t city_oid = sim.diplo_offers[sim.diplo_offer_count - 1].id;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_TRADE_SPELL, .argument = rules.spells[0].id}));
+    uint32_t sp_oid = sim.diplo_offers[sim.diplo_offer_count - 1].id;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_TRADE_ITEM, .argument = rules.items[0].id}));
+    uint32_t it_oid = sim.diplo_offers[sim.diplo_offer_count - 1].id;
+    sim.active_player = 1;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_RESPOND, .player = 1, .target_id = city_oid, .argument = 1}));
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_RESPOND, .player = 1, .target_id = sp_oid, .argument = 1}));
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_RESPOND, .player = 1, .target_id = it_oid, .argument = 1}));
+    CHECK(sim.cities[0].owner == 1 && (sim.players[1].unlocked_spells.bits[0] & 1u) &&
+          sim.heroes[0].backpack[0] == -1 && sim.heroes[1].backpack[0] == rules.items[0].id);
+    /* Ally reinforcement joins combat between p0 and p2 */
+    CHECK(aow_sim_combat_begin(&sim, 0, 2, NULL));
+    CHECK(sim.battle.attacker_reinforcement_count == 1 && sim.battle.attacker_reinforcements[0].stack_id == 1);
+    CHECK(aow_sim_combat_end(&sim, AOW_COMBAT_DRAW));
+    /* Surrender p1 -> p0 */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 1,
+        .target_id = 0, .value = AOW_DIPLO_OFFER_SURRENDER, .argument = 0}));
+    uint32_t sur_oid = sim.diplo_offers[sim.diplo_offer_count - 1].id;
+    sim.active_player = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_RESPOND, .player = 0,
+        .target_id = sur_oid, .argument = 1}));
+    CHECK(!sim.players[1].alive && sim.players[1].defeated && sim.cities[0].owner == 0 && sim.cities[1].owner == 0);
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_deeper_diplomacy_and_allies();
     test_hero_abilities_offers_and_capture_victory();
     test_city_actions_parley_and_sites();
     test_embark_disembark_and_split_merge();

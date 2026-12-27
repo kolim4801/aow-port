@@ -441,15 +441,41 @@ static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t le
     }
 }
 
+static void reveal_allied(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level,
+                          int32_t radius, const int32_t *owner_idx,
+                          const uint32_t *ally_mask)
+{
+    reveal(s, owner, x, y, level, radius, owner_idx);
+    if (ally_mask && owner >= 0 && owner < AOW_MAP_DIPLOMACY_SLOTS && ally_mask[owner]) {
+        uint32_t mask = ally_mask[owner];
+        for (int32_t other = 0; other < AOW_MAP_DIPLOMACY_SLOTS; ++other)
+            if (mask & (1u << (unsigned)other))
+                reveal(s, other, x, y, level, radius, owner_idx);
+    }
+}
+
 void aow_sim_update_vision(aow_sim_t *s)
 {
     size_t i; bool darkness; int32_t owner_idx[AOW_MAP_DIPLOMACY_SLOTS];
+    uint32_t ally_mask[AOW_MAP_DIPLOMACY_SLOTS] = {0};
     if (!s) return;
     for (i = 0; i < AOW_MAP_DIPLOMACY_SLOTS; ++i) owner_idx[i] = -1;
     for (i = 0; i < s->player_count; ++i) {
         int32_t id = s->players[i].id;
         if (id >= 0 && id < AOW_MAP_DIPLOMACY_SLOTS && owner_idx[id] < 0 && i <= INT32_MAX)
             owner_idx[id] = (int32_t)i;
+    }
+    for (i = 0; i < s->player_count; ++i) {
+        const aow_sim_player_t *pa = &s->players[i];
+        if (!pa->alive || pa->is_independent || pa->id < 0 || pa->id >= AOW_MAP_DIPLOMACY_SLOTS) continue;
+        for (size_t j = 0; j < s->player_count; ++j) {
+            if (j == i) continue;
+            const aow_sim_player_t *pb = &s->players[j];
+            if (!pb->alive || pb->is_independent || pb->id < 0 || pb->id >= AOW_MAP_DIPLOMACY_SLOTS) continue;
+            if (pa->diplomacy[pb->id] == AOW_DIPLOMACY_ALLIANCE &&
+                pb->diplomacy[pa->id] == AOW_DIPLOMACY_ALLIANCE)
+                ally_mask[pa->id] |= (1u << (unsigned)pb->id);
+        }
     }
     darkness = (s->ngplus.modifiers & AOW_NGPLUS_ETERNAL_NIGHT) != 0;
     for (i = 0; i < s->player_count; ++i) if (s->players[i].fog)
@@ -459,15 +485,15 @@ void aow_sim_update_vision(aow_sim_t *s)
         if (u->hp > 0) {
             int32_t v_lvl = u->vision > 4 ? (u->vision - 4) / 2 : 0;
             aow_vision_radius_t v = aow_unit_vision(v_lvl, u->level != 0, u->dark_vision, darkness, u->true_sight);
-            reveal(s, u->owner, u->x, u->y, u->level, v.main, owner_idx);
+            reveal_allied(s, u->owner, u->x, u->y, u->level, v.main, owner_idx, ally_mask);
         }
     }
     for (i = 0; i < s->city_count; ++i) {
         const aow_sim_city_t *c = &s->cities[i];
         if (c->kind == AOW_STRUCTURE_CITY && !c->razed)
-            reveal(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness), owner_idx);
+            reveal_allied(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness), owner_idx, ally_mask);
         else if (!c->razed && c->kind == AOW_STRUCTURE_OTHER && c->name && strstr(c->name, "Watchtower"))
-            reveal(s, c->owner, c->x, c->y, c->level, 5, owner_idx);
+            reveal_allied(s, c->owner, c->x, c->y, c->level, 5, owner_idx, ally_mask);
     }
 }
 
@@ -1185,7 +1211,7 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
         aow_diplo_offer_t *offer = &s->diplo_offers[i];
         U32(offer->id); U32(offer->turn_sent); I32(offer->from_player); I32(offer->to_player);
         I32(offer->amount); ENUM(offer->kind);
-        REQUIRE((uint32_t)offer->kind <= AOW_DIPLO_OFFER_TRIBUTE_MANA);
+        REQUIRE((uint32_t)offer->kind <= AOW_DIPLO_OFFER_SURRENDER);
         BOOL(offer->pending);
     }
     } else if (io->r) { s->diplo_offer_count = 0; s->next_offer_id = 1; }

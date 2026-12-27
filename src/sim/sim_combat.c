@@ -24,6 +24,20 @@ static size_t unit_index(const aow_sim_t *s, uint32_t id)
     return s->unit_count;
 }
 
+static bool players_allied(const aow_sim_t *s, int32_t id_a, int32_t id_b)
+{
+    if (id_a < 0 || id_b < 0 || id_a >= AOW_MAP_DIPLOMACY_SLOTS || id_b >= AOW_MAP_DIPLOMACY_SLOTS)
+        return false;
+    const aow_sim_player_t *pa = NULL, *pb = NULL;
+    for (size_t i = 0; i < s->player_count; ++i) {
+        if (s->players[i].id == id_a) pa = &s->players[i];
+        if (s->players[i].id == id_b) pb = &s->players[i];
+    }
+    return pa && pb && pa->alive && pb->alive &&
+           pa->diplomacy[id_b] == AOW_DIPLOMACY_ALLIANCE &&
+           pb->diplomacy[id_a] == AOW_DIPLOMACY_ALLIANCE;
+}
+
 static aow_sim_unit_t *unit(aow_sim_t *s, uint32_t id)
 {
     size_t i = unit_index(s, id);
@@ -901,9 +915,11 @@ static bool combat_begin_internal(aow_sim_t *s, uint32_t attacker_stack, uint32_
     bool occupied[TILE_COUNT] = {false};
     fill_stack(s,&b->attacker,a,3,4); fill_stack(s,&b->defender,d,0,0);
     for (size_t i=0;i<s->stack_count;++i) { aow_sim_stack_t *r=&s->stacks[i];
-        if (r==a || r==d || r->level!=d->level || aow_hex_distance((aow_hex_t){r->x,r->y},(aow_hex_t){d->x,d->y})!=1) continue;
-        if (r->owner==a->owner && b->attacker_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { unsigned n=b->attacker_reinforcement_count++; fill_stack(s,&b->attacker_reinforcements[n],r,(n+1)%6,6+(int)n*2); }
-        else if (r->owner==d->owner && b->defender_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { unsigned n=b->defender_reinforcement_count++; fill_stack(s,&b->defender_reinforcements[n],r,(n+1)%6,-4-(int)n*2); }
+        if (r==a || r==d || !r->unit_count || r->level!=d->level || aow_hex_distance((aow_hex_t){r->x,r->y},(aow_hex_t){d->x,d->y})!=1) continue;
+        bool atk_side = r->owner==a->owner || (players_allied(s,a->owner,r->owner) && !players_allied(s,d->owner,r->owner));
+        bool def_side = !atk_side && (r->owner==d->owner || (players_allied(s,d->owner,r->owner) && !players_allied(s,a->owner,r->owner)));
+        if (atk_side && b->attacker_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { unsigned n=b->attacker_reinforcement_count++; fill_stack(s,&b->attacker_reinforcements[n],r,(n+1)%6,6+(int)n*2); }
+        else if (def_side && b->defender_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { unsigned n=b->defender_reinforcement_count++; fill_stack(s,&b->defender_reinforcements[n],r,(n+1)%6,-4-(int)n*2); }
     }
     if (!map || !map->level_count || !map->levels[0].hexes) {
         bool has_water = false, has_land_unit = false, has_swim_only = false;
@@ -1082,16 +1098,18 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
     if(!s || !cmd || !s->battle.active || s->battle.result!=AOW_COMBAT_ONGOING) return false;
     aow_tactical_battle_t *b=&s->battle; unsigned as=0,ds=0; aow_sim_pos_t *ap=NULL,*dp=NULL;
     aow_sim_unit_t *a=participant(s,cmd->actor_id,&as,&ap), *d=participant(s,cmd->target_id,&ds,&dp); int value=0;
+    int32_t active_owner = b->active_side == 0 ? b->attacker_player : b->defender_player;
     if (cmd->kind == AOW_CMD_TACTICAL_RETREAT) {
-        int32_t active_owner = b->active_side == 0 ? b->attacker_player : b->defender_player;
         if (cmd->player != active_owner) return false;
         if (cmd->actor_id != AOW_SIM_NO_ID &&
-            (!a || a->hp <= 0 || as != b->active_side || a->owner != cmd->player))
+            (!a || a->hp <= 0 || as != b->active_side ||
+             (a->owner != cmd->player && !players_allied(s, cmd->player, a->owner))))
             return false;
         log_event(b, cmd, 0);
         return aow_sim_combat_end(s, AOW_COMBAT_FLED);
     }
-    if(!a || a->hp<=0 || as!=b->active_side || a->acted || cmd->player!=a->owner) return false;
+    if(!a || a->hp<=0 || as!=b->active_side || a->acted ||
+       (cmd->player!=a->owner && !(cmd->player==active_owner && players_allied(s,active_owner,a->owner)))) return false;
     switch(cmd->kind) {
     case AOW_CMD_TACTICAL_MOVE: {
         aow_sim_pos_t to=cmd->destination;

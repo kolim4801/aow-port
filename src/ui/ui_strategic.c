@@ -2881,13 +2881,42 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         for (int i=0;i<2;i++)
             if (detail_button(page,10,i,2,labels[i]))
                 detail_command(s,AOW_CMD_DIPLO_SET_STATE,0,(uint32_t)s->sim.players[selected].id,states[i],0);
+        aow_rect_t r6=detail_area(page,6,1,0,1);
+        int rh=r6.h/2;
+        if (rh<12) rh=12;
+        int w4=r6.w/4, w5=r6.w/5;
         static const char *const offers[]={"Offer Peace","Offer Alliance","Send 50g","Send 25m"};
         static const aow_diplo_offer_kind_t kinds[]={AOW_DIPLO_OFFER_PEACE,AOW_DIPLO_OFFER_ALLIANCE,
             AOW_DIPLO_OFFER_TRIBUTE_GOLD,AOW_DIPLO_OFFER_TRIBUTE_MANA};
         static const int amounts[]={0,0,50,25};
         for (int i=0;i<4;i++)
-            if (detail_button(page,6,i,4,offers[i]))
+            if (aow_ui_button(page.ui,(aow_rect_t){r6.x+i*w4,r6.y,w4-4,rh-2},offers[i]))
                 detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,kinds[i],amounts[i]);
+        int first_city=-1, first_spell=-1, first_item=-1;
+        for (size_t ci=0;ci<s->sim.city_count;ci++)
+            if (s->sim.cities[ci].kind==AOW_STRUCTURE_CITY && !s->sim.cities[ci].razed && s->sim.cities[ci].owner==p->id)
+                { first_city=(int)ci; break; }
+        if (s->sim.rules && p->unlocked_spells.bits)
+            for (size_t si=0;si<s->sim.rules->spell_count && si<p->unlocked_spells.bit_count;si++)
+                if (p->unlocked_spells.bits[si/8u] & (1u<<(si%8u))) { first_spell=s->sim.rules->spells[si].id; break; }
+        for (size_t hi=0;hi<s->sim.hero_count && first_item<0;hi++) {
+            for (size_t ui=0;ui<s->sim.unit_count;ui++) {
+                if (s->sim.units[ui].id!=s->sim.heroes[hi].unit_id || s->sim.units[ui].owner!=p->id) continue;
+                for (size_t bk=0;bk<AOW_SIM_BACKPACK_SLOTS;bk++)
+                    if (s->sim.heroes[hi].backpack[bk]>=0) { first_item=s->sim.heroes[hi].backpack[bk]; break; }
+                break;
+            }
+        }
+        if (aow_ui_button(page.ui,(aow_rect_t){r6.x,r6.y+rh,w5-4,rh-2},"Demand 50g"))
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_DEMAND_GOLD,50);
+        if (aow_ui_button(page.ui,(aow_rect_t){r6.x+w5,r6.y+rh,w5-4,rh-2},"Give City") && first_city>=0)
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_TRADE_CITY,first_city);
+        if (aow_ui_button(page.ui,(aow_rect_t){r6.x+2*w5,r6.y+rh,w5-4,rh-2},"Share Spell") && first_spell>=0)
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_TRADE_SPELL,first_spell);
+        if (aow_ui_button(page.ui,(aow_rect_t){r6.x+3*w5,r6.y+rh,w5-4,rh-2},"Give Item") && first_item>=0)
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_TRADE_ITEM,first_item);
+        if (aow_ui_button(page.ui,(aow_rect_t){r6.x+4*w5,r6.y+rh,w5-4,rh-2},"Surrender"))
+            detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_SURRENDER,0);
     }
     detail_label(page,7,"Incoming Proposals");
     size_t incoming=0;
@@ -2902,7 +2931,8 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         int bottom=area.y+(int)((row+1)*(size_t)area.h/incoming);
         int width=area.w/4;
         char text[96];
-        static const char *const names[]={"Unknown","Peace","Alliance","Gold","Mana","Vassal"};
+        static const char *const names[]={"Unknown","Peace","Alliance","Gold","Mana",
+            "Demand Gold","Demand Mana","Trade City","Trade Spell","Trade Item","Surrender"};
         unsigned kind=(unsigned)offer->kind;
         snprintf(text,sizeof text,"Player %d: %s (%d)",offer->from_player,
                  kind<sizeof names/sizeof names[0]?names[kind]:names[0],offer->amount);

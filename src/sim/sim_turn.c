@@ -915,10 +915,31 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         p->mana-=cost; p->casting_points-=cost; return true; }
     case AOW_CMD_DIPLO_OFFER: {
         if(p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS || cmd->target_id>=AOW_MAP_DIPLOMACY_SLOTS ||
-           cmd->value<AOW_DIPLO_OFFER_PEACE || cmd->value>AOW_DIPLO_OFFER_TRIBUTE_MANA) return false;
+           cmd->value<AOW_DIPLO_OFFER_PEACE || cmd->value>AOW_DIPLO_OFFER_SURRENDER) return false;
         aow_sim_player_t *other=player(s,(int32_t)cmd->target_id);
         if(!other || !other->alive || other==p) return false;
         if(cmd->value==AOW_DIPLO_OFFER_ALLIANCE && cmd->argument>=0 && (p->diplomacy[other->id]==AOW_DIPLOMACY_WAR || other->diplomacy[p->id]==AOW_DIPLOMACY_WAR)) return false;
+        if(cmd->argument>=0) {
+            if((cmd->value==AOW_DIPLO_OFFER_DEMAND_GOLD || cmd->value==AOW_DIPLO_OFFER_DEMAND_MANA) && cmd->argument<=0) return false;
+            if(cmd->value==AOW_DIPLO_OFFER_TRADE_CITY) {
+                const aow_sim_city_t *tc=city(s,(uint32_t)cmd->argument);
+                if(!tc || tc->kind!=AOW_STRUCTURE_CITY || tc->razed || tc->owner!=p->id) return false;
+            }
+            if(cmd->value==AOW_DIPLO_OFFER_TRADE_SPELL) {
+                size_t six=0;
+                if(!spell(s,cmd->argument,&six) || !bit_get(&p->unlocked_spells,six)) return false;
+            }
+            if(cmd->value==AOW_DIPLO_OFFER_TRADE_ITEM) {
+                bool has_item=false;
+                for(size_t hi=0;hi<s->hero_count && !has_item;hi++) {
+                    const aow_sim_unit_t *hu=unit(s,s->heroes[hi].unit_id);
+                    if(!hu || hu->owner!=p->id) continue;
+                    for(size_t bk=0;bk<AOW_SIM_BACKPACK_SLOTS;bk++)
+                        if(s->heroes[hi].backpack[bk]==cmd->argument) { has_item=true; break; }
+                }
+                if(!has_item) return false;
+            }
+        }
         for(size_t i=0;i<s->diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++) {
             aow_diplo_offer_t *offer=&s->diplo_offers[i];
             if(offer->pending && offer->from_player==p->id && offer->to_player==other->id && offer->kind==(aow_diplo_offer_kind_t)cmd->value) {
@@ -970,9 +991,60 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
                 *source-=amount; *dest+=amount;
                 if(amount>0 && (p->diplomacy[from->id]==AOW_DIPLOMACY_WAR || from->diplomacy[p->id]==AOW_DIPLOMACY_WAR))
                     p->diplomacy[from->id]=from->diplomacy[p->id]=AOW_DIPLOMACY_PEACE;
+            } else if(offer->kind==AOW_DIPLO_OFFER_DEMAND_GOLD || offer->kind==AOW_DIPLO_OFFER_DEMAND_MANA) {
+                int32_t *source=offer->kind==AOW_DIPLO_OFFER_DEMAND_GOLD?&p->gold:&p->mana;
+                int32_t *dest=offer->kind==AOW_DIPLO_OFFER_DEMAND_GOLD?&from->gold:&from->mana;
+                int32_t amount=offer->amount>0?offer->amount:0;
+                if(amount<=0 || *source<amount || *dest>INT32_MAX-amount) return false;
+                *source-=amount; *dest+=amount;
+                if(p->diplomacy[from->id]==AOW_DIPLOMACY_WAR || from->diplomacy[p->id]==AOW_DIPLOMACY_WAR)
+                    p->diplomacy[from->id]=from->diplomacy[p->id]=AOW_DIPLOMACY_PEACE;
+            } else if(offer->kind==AOW_DIPLO_OFFER_TRADE_CITY) {
+                aow_sim_city_t *tc=city(s,(uint32_t)offer->amount);
+                if(!tc || tc->kind!=AOW_STRUCTURE_CITY || tc->razed || tc->owner!=from->id) return false;
+                owner(s,tc,p->id);
+                aow_sim_update_city_morale(s,tc);
+                aow_sim_update_vision(s);
+            } else if(offer->kind==AOW_DIPLO_OFFER_TRADE_SPELL) {
+                size_t six=0;
+                if(!spell(s,offer->amount,&six)) return false;
+                bit_set(&p->unlocked_spells,six);
+            } else if(offer->kind==AOW_DIPLO_OFFER_TRADE_ITEM) {
+                aow_sim_hero_t *src_h=NULL, *dst_h=NULL;
+                size_t src_slot=AOW_SIM_BACKPACK_SLOTS, dst_slot=AOW_SIM_BACKPACK_SLOTS;
+                for(size_t hi=0;hi<s->hero_count;hi++) {
+                    aow_sim_unit_t *hu=unit(s,s->heroes[hi].unit_id);
+                    if(!hu) continue;
+                    if(!src_h && hu->owner==from->id) {
+                        for(size_t bk=0;bk<AOW_SIM_BACKPACK_SLOTS;bk++)
+                            if(s->heroes[hi].backpack[bk]==offer->amount) { src_h=&s->heroes[hi]; src_slot=bk; break; }
+                    }
+                    if(!dst_h && hu->owner==p->id) {
+                        for(size_t bk=0;bk<AOW_SIM_BACKPACK_SLOTS;bk++)
+                            if(s->heroes[hi].backpack[bk]<0) { dst_h=&s->heroes[hi]; dst_slot=bk; break; }
+                    }
+                }
+                if(!src_h || !dst_h) return false;
+                src_h->backpack[src_slot]=-1;
+                dst_h->backpack[dst_slot]=offer->amount;
+            } else if(offer->kind==AOW_DIPLO_OFFER_SURRENDER) {
+                for(size_t ci=0;ci<s->city_count;ci++)
+                    if(!s->cities[ci].razed && s->cities[ci].owner==from->id) {
+                        owner(s,&s->cities[ci],p->id);
+                        if(s->cities[ci].kind==AOW_STRUCTURE_CITY) aow_sim_update_city_morale(s,&s->cities[ci]);
+                    }
+                for(size_t si=0;si<s->stack_count;si++)
+                    if(s->stacks[si].unit_count && s->stacks[si].owner==from->id)
+                        s->stacks[si].owner=p->id;
+                for(size_t ui=0;ui<s->unit_count;ui++)
+                    if(s->units[ui].hp>0 && s->units[ui].owner==from->id)
+                        s->units[ui].owner=p->id;
+                from->alive=false; from->defeated=true;
+                aow_sim_update_vision(s);
             }
             if (offer->kind == AOW_DIPLO_OFFER_PEACE ||
-                ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA) && offer->amount > 0)) {
+                ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA ||
+                  offer->kind == AOW_DIPLO_OFFER_DEMAND_GOLD || offer->kind == AOW_DIPLO_OFFER_DEMAND_MANA) && offer->amount > 0)) {
                 uint32_t truce_end = s->turn <= UINT32_MAX - 5u ? s->turn + 5u : UINT32_MAX;
                 if (p->truce_until_turn[from->id] < truce_end) p->truce_until_turn[from->id] = truce_end;
                 if (from->truce_until_turn[p->id] < truce_end) from->truce_until_turn[p->id] = truce_end;
