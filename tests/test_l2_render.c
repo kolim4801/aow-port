@@ -322,7 +322,7 @@ static bool test_owner_corpus_1080p(void)
 {
     const char *dir = getenv("AOW_DATA_DIR"); char png[1024]; bool ok = false;
     aow_renderer_t r = {0}; aow_hex_renderer_t hex = {0}; aow_hex_render_map_t map; aow_hex_render_cell_t cells[3][32 * 24];
-    aow_render_config_t cfg; struct timespec start, end; aow_vfs_t *vfs = NULL; double ms; size_t rss;
+    aow_render_config_t cfg; struct timespec start, end; aow_vfs_t *vfs = NULL; double ms; size_t rss; uint64_t frame0;
     if (!dir) { puts("SKIP owner corpus (AOW_DATA_DIR unset)"); return true; }
     CHECK_CLEAN(snprintf(png, sizeof(png), "%s/owner_1080p.png", temp_dir) < (int)sizeof(png));
     vfs = aow_vfs_create(); CHECK_CLEAN(vfs && aow_vfs_mount_dir(vfs, 0, "owner", dir));
@@ -332,12 +332,16 @@ static bool test_owner_corpus_1080p(void)
     cfg.screenshot_dir = temp_dir; cfg.vsync = false;
     CHECK_CLEAN(aow_renderer_init(&r, &cfg) && aow_hex_renderer_init(&hex, &r, vfs));
     CHECK_CLEAN(hex.earth.slot_count > 0 && hex.water.slot_count > 0 && hex.city.slot_count > 0 && hex.flags.slot_count > 0 && hex.font.slot_count > 0 && hex.hextrans.slot_count > 0);
+    CHECK_CLEAN(hex.water_anim.slot_count > 0 && hex.unit_shadow.slot_count > 0);
     make_map(&map, cells, 32, 24); aow_camera_pan_to(&r.camera, -40, -40, true);
     cells[0][2 + 2 * 32].terrain = AOW_TERRAIN_WATER;
     cells[0][2 + 2 * 32].fog = AOW_FOG_VISIBLE;
     cells[0][2 + 1 * 32].terrain = AOW_TERRAIN_GRASS;
     cells[0][2 + 1 * 32].fog = AOW_FOG_VISIBLE;
     CHECK_CLEAN(clock_gettime(CLOCK_MONOTONIC, &start) == 0 && draw_map(&r, &hex, &map) && clock_gettime(CLOCK_MONOTONIC, &end) == 0);
+    frame0 = aow_renderer_framebuffer_hash(&r);
+    map.water_anim_frame = 5;
+    CHECK_CLEAN(draw_map(&r, &hex, &map) && aow_renderer_framebuffer_hash(&r) != frame0);
     ms = (end.tv_sec - start.tv_sec) * 1000.0 + (end.tv_nsec - start.tv_nsec) / 1000000.0;
     rss = aow_render_current_rss_bytes(); CHECK_CLEAN(rss > 0 && rss < 128u * 1024u * 1024u);
     CHECK_CLEAN(aow_renderer_capture_internal(&r, png, 1) && png_valid(png, 10u * 1024u));

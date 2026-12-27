@@ -206,12 +206,14 @@ typedef struct {
     aow_vfs_t *vfs;
     aow_ilb_t terrain[AOW_TERRAIN_LAVA + 1], features[7];
     aow_ilb_t earth, water, city, flags, font, shields, hextrans;
+    aow_ilb_t water_anim, unit_shadow;
     aow_ilb_t cities[4];
     struct aow_hex_extra_lib { char *path; aow_ilb_t lib; } *extra_libs;
     size_t extra_lib_count, extra_lib_cap;
     bool has_terrain[AOW_TERRAIN_LAVA + 1], has_features[7];
     bool has_earth, has_water, has_city, has_flags, has_font, has_shields, has_cities[4];
     bool has_hextrans;
+    bool has_water_anim, has_unit_shadow;
 } aow_hex_renderer_t;
 
 bool aow_crt_mode_parse(const char *text, aow_crt_mode_t *out);

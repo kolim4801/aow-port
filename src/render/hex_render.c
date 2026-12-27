@@ -81,6 +81,8 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
         hex->has_terrain[i] = load_library(vfs, terrain_paths[i], &hex->terrain[i]);
     hex->has_earth = load_library(vfs, "Images/EARTHHEX.ILB", &hex->earth);
     hex->has_water = load_library(vfs, "Images/Waterhex.ILB", &hex->water);
+    hex->has_water_anim = load_library(vfs, "Images/WaterAnm.ILB", &hex->water_anim);
+    hex->has_unit_shadow = load_library(vfs, "Images/UShadow.ILB", &hex->unit_shadow);
     hex->has_hextrans = load_library(vfs, "Images/HEXTRANS.ILB", &hex->hextrans);
     for (i = 0; i < sizeof feature_paths / sizeof feature_paths[0]; ++i)
         if (feature_paths[i]) hex->has_features[i] = load_library(vfs, feature_paths[i], &hex->features[i]);
@@ -98,6 +100,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
     size_t i;
     if (!hex) return;
     aow_ilb_free(&hex->earth); aow_ilb_free(&hex->water);
+    aow_ilb_free(&hex->water_anim); aow_ilb_free(&hex->unit_shadow);
     aow_ilb_free(&hex->hextrans);
     for (i = 0; i <= AOW_TERRAIN_LAVA; ++i) aow_ilb_free(&hex->terrain[i]);
     for (i = 0; i < 7; ++i) aow_ilb_free(&hex->features[i]);
@@ -330,6 +333,18 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                 }
             }
         }
+        if (col == 0 || row == 0 || (uint32_t)col == map->width - 1 || (uint32_t)row == map->height - 1) {
+            static const double vx[] = {-0.375, 0.375, 1.0, 0.375, -0.375, -1.0};
+            static const double vy[] = {-1.0, -1.0, 0.0, 1.0, 1.0, 0.0};
+            for (unsigned d = 0; d < 6; ++d) {
+                int32_t nx, ny;
+                aow_render_hex_neighbor(col, row, d, &nx, &ny);
+                if (!cell_at(map, nx, ny))
+                    line(s, x + w * 0.5 * vx[d], y + h * 0.5 * vy[d],
+                         x + w * 0.5 * vx[(d + 1) % 6], y + h * 0.5 * vy[(d + 1) % 6],
+                         (aow_color_t){0, 0, 0, 110});
+            }
+        }
         return;
     }
     sp = c->terrain_sprite_key ? aow_sprite_cache_get(&r->cache, c->terrain_sprite_key) : NULL;
@@ -351,6 +366,11 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
             double offset = (double)(map->water_anim_frame % 4) * h / 32.0;
             line(s, x - w * 0.22, y + offset, x + w * 0.13, y + offset, shade(base, 1.35));
         }
+    }
+    if (c->terrain == AOW_TERRAIN_WATER && hex->has_water_anim) {
+        uint32_t frame = (map->water_anim_frame + (uint32_t)col * 7u + (uint32_t)row * 13u) % 67u;
+        sp = slot(r, &hex->water_anim, "hex-water-anim", frame);
+        if (sp) sprite_center(r, sp, x, y, w, h * 34.0 / 32.0, tint);
     }
     return;
 draw_roads:
@@ -377,8 +397,11 @@ draw_objects:;
         double sw = ssp->surface.width * cam->zoom, sh = ssp->surface.height * cam->zoom;
         sprite_center(r, ssp, x, y + h * 0.48 - sh * 0.5, sw, sh, tint);
         if (c->feature == AOW_FEATURE_CITY && c->owner != UINT32_MAX) {
-            sp = hex->has_flags ? slot(hex->renderer, &hex->flags, "hex-flags", c->owner) : NULL;
-            if (sp) sprite_center(r, sp, x + w * 0.12, y - h * 0.22, w * 0.22, h * 0.25, tint);
+            aow_color_t banner = shade(owners[c->owner % 8], dim ? 0.55 : 1.0);
+            uint32_t frame = 22u + ((map->water_anim_frame + (uint32_t)col + (uint32_t)row) % 12u);
+            sp = hex->has_flags ? aow_sprite_cache_load_ilb_slot(&r->cache, &hex->flags, "hex-flags", frame) : NULL;
+            if (!sp && hex->has_flags) sp = aow_sprite_cache_load_ilb_slot(&r->cache, &hex->flags, "hex-flags", c->owner);
+            if (sp) sprite_center(r, sp, x + w * 0.12, y - h * 0.22, w * 0.22, h * 0.25, banner);
             else aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x + w * 0.05), clamp_i32(y - h * 0.28), clamp_i32(fmax(1, w * 0.2)), clamp_i32(fmax(1, h * 0.12))}, shade(owners[c->owner % 8], dim ? 0.55 : 1));
         }
     }
@@ -394,7 +417,9 @@ draw_objects:;
         }
         if (c->owner != UINT32_MAX) {
             aow_color_t banner = shade(owners[c->owner % 8], dim ? 0.55 : 1);
-            sp = hex->has_flags ? slot(r, &hex->flags, "hex-flags", c->owner) : NULL;
+            uint32_t frame = 22u + ((map->water_anim_frame + (uint32_t)col + (uint32_t)row) % 12u);
+            sp = hex->has_flags ? aow_sprite_cache_load_ilb_slot(&r->cache, &hex->flags, "hex-flags", frame) : NULL;
+            if (!sp && hex->has_flags) sp = aow_sprite_cache_load_ilb_slot(&r->cache, &hex->flags, "hex-flags", c->owner);
             if (sp) sprite_center(r, sp, x + w * 0.12, y - h * 0.22, w * 0.22, h * 0.25, banner);
             else aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x + w * 0.05), clamp_i32(y - h * 0.28), clamp_i32(fmax(1, w * 0.2)), clamp_i32(fmax(1, h * 0.12))}, banner);
         }
@@ -510,6 +535,10 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         aow_camera_hex_to_screen(camera, u->col, u->row, &x, &y);
         x -= hex->renderer->viewport.x; y -= hex->renderer->viewport.y;
         if (u->selected) aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55, (aow_color_t){255, 230, 80, 255}, (aow_color_t){0, 0, 0, 0});
+        if (hex->has_unit_shadow) {
+            sp = slot(hex->renderer, &hex->unit_shadow, "hex-unit-shadow", 0);
+            if (sp) sprite_center(hex->renderer, sp, x, y - h * 0.18, w * 1.1, h * 1.35, (aow_color_t){255, 255, 255, 255});
+        }
         sp = u->sprite_key ? aow_sprite_cache_get(&hex->renderer->cache, u->sprite_key) : NULL;
         if (sp) {
             aow_color_t ring = banner; ring.a = 210;
