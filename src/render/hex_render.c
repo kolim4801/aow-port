@@ -118,6 +118,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
         aow_ilb_free(&hex->extra_libs[i].lib);
     }
     aow_free(hex->extra_libs);
+    free(hex->unit_head); free(hex->unit_next);
     memset(hex, 0, sizeof(*hex));
 }
 
@@ -308,6 +309,18 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     r->sw_dirty = true;
     const aow_hex_render_cell_t *c = cell_at(map, col, row);
     if (!c) return;
+    bool hidden = shrouded(map, c);
+    if (pass != DRAW_TERRAIN && hidden) return;
+    if (pass == DRAW_TRANSITIONS && c->terrain != AOW_TERRAIN_WATER &&
+        c->terrain != AOW_TERRAIN_LAVA && col != 0 && row != 0 &&
+        (uint32_t)col != map->width - 1 && (uint32_t)row != map->height - 1) return;
+    if (pass == DRAW_ROADS && !map->show_grid && !c->road_sprite_key &&
+        !(c->flags & (AOW_CELL_FLAG_ROAD | AOW_CELL_FLAG_BRIDGE | AOW_CELL_FLAG_RIVER)) &&
+        !c->road_arm_keys[0] && !c->road_arm_keys[1] && !c->road_arm_keys[2] &&
+        !c->road_arm_keys[3] && !c->road_arm_keys[4] && !c->road_arm_keys[5]) return;
+    if (pass == DRAW_OBJECTS && !c->overlay_sprite_key && !c->structure_sprite_key &&
+        c->feature == AOW_FEATURE_NONE &&
+        !(c->flags & (AOW_CELL_FLAG_GATEWAY_UP | AOW_CELL_FLAG_GATEWAY_DOWN))) return;
     double x, y, w = cam->hex_w * cam->zoom, h = cam->hex_h * cam->zoom;
     bool dim = map->show_fog && c->fog == AOW_FOG_EXPLORED;
     aow_color_t dark = {24, 28, 33, 255}, white = {255, 255, 255, 255};
@@ -316,7 +329,7 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     aow_sprite_t *sp = NULL;
     aow_camera_hex_to_screen(cam, col, row, &x, &y);
     x -= r->viewport.x; y -= r->viewport.y;
-    if (shrouded(map, c)) {
+    if (hidden) {
         aow_color_t no_stroke = {0, 0, 0, 0}, opaque_black = {0, 0, 0, 255};
         if (pass == DRAW_TERRAIN) aow_soft_draw_hex(s, x, y, w, h, no_stroke, opaque_black);
         return;
@@ -485,15 +498,21 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
     if (b.max_row >= b.min_row && (int64_t)b.max_row - b.min_row + 1 > INT32_MAX) return false;
     vis_rows = b.max_row >= b.min_row ? b.max_row - b.min_row + 1 : 0;
     if (map->units && map->unit_count && vis_rows > 0) {
-        if (vis_rows <= 64 && map->unit_count <= 256) {
-            head = head_stack; next = next_stack;
-        } else {
-            if ((size_t)vis_rows > SIZE_MAX / sizeof(*head) ||
-                map->unit_count > SIZE_MAX / sizeof(*next)) return false;
-            head = malloc((size_t)vis_rows * sizeof(*head));
-            next = malloc(map->unit_count * sizeof(*next));
-            if (!head || !next) { free(head); free(next); return false; }
+        if ((size_t)vis_rows > SIZE_MAX / sizeof(*head) ||
+            map->unit_count > SIZE_MAX / sizeof(*next)) return false;
+        if ((size_t)vis_rows > hex->unit_head_cap) {
+            size_t *p = realloc(hex->unit_head, (size_t)vis_rows * sizeof(*p));
+            if (p) { hex->unit_head = p; hex->unit_head_cap = (size_t)vis_rows; }
         }
+        if (map->unit_count > hex->unit_next_cap) {
+            size_t *p = realloc(hex->unit_next, map->unit_count * sizeof(*p));
+            if (p) { hex->unit_next = p; hex->unit_next_cap = map->unit_count; }
+        }
+        head = (size_t)vis_rows <= hex->unit_head_cap ? hex->unit_head :
+               vis_rows <= 64 ? head_stack : NULL;
+        next = map->unit_count <= hex->unit_next_cap ? hex->unit_next :
+               map->unit_count <= 256 ? next_stack : NULL;
+        if (!head || !next) return false;
         for (i = 0; i < (size_t)vis_rows; ++i) head[i] = SIZE_MAX;
         for (i = map->unit_count; i-- > 0;) {
             int32_t unit_row = map->units[i].row;
@@ -502,6 +521,9 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
                 next[i] = head[r]; head[r] = i;
             }
         }
+    }
+    if (head && hex->has_unit_shadow) {
+        (void)slot(hex->renderer, &hex->unit_shadow, "hex-unit-shadow", 0);
     }
     for (row = b.min_row; row <= b.max_row; ++row)
         for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_TERRAIN);
@@ -570,7 +592,8 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         x -= hex->renderer->viewport.x; y -= hex->renderer->viewport.y;
         if (u->selected) aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55, (aow_color_t){255, 230, 80, 255}, (aow_color_t){0, 0, 0, 0});
         if (hex->has_unit_shadow) {
-            sp = slot(hex->renderer, &hex->unit_shadow, "hex-unit-shadow", 0);
+            sp = aow_sprite_cache_get(&hex->renderer->cache, "hex-unit-shadow#0");
+            if (!sp) sp = slot(hex->renderer, &hex->unit_shadow, "hex-unit-shadow", 0);
             if (sp) sprite_center(hex->renderer, sp, x, y - h * 0.18, w * 1.1, h * 1.35, (aow_color_t){255, 255, 255, 255});
         }
         sp = u->sprite_key ? aow_sprite_cache_get(&hex->renderer->cache, u->sprite_key) : NULL;
@@ -625,7 +648,6 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         aow_soft_draw_hex(s, x, y, camera->hex_w * camera->zoom, camera->hex_h * camera->zoom,
                           (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,255});
     }
-    if (head && head != head_stack) { free(head); free(next); }
     return true;
 }
 

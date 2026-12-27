@@ -215,6 +215,8 @@ typedef struct {
     aow_ilb_t cities[4];
     struct aow_hex_extra_lib { char *path; aow_ilb_t lib; } *extra_libs;
     size_t extra_lib_count, extra_lib_cap;
+    size_t *unit_head, *unit_next;
+    size_t unit_head_cap, unit_next_cap;
     bool has_terrain[AOW_TERRAIN_LAVA + 1], has_features[7];
     bool has_earth, has_water, has_city, has_flags, has_font, has_shields, has_cities[4];
     bool has_hextrans;
