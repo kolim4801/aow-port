@@ -509,6 +509,29 @@ static void test_capture_morale_and_income_saturation(void)
     aow_map_free(&map);
 }
 
+static void test_leader_spellcasting_income(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    uint8_t bits[] = {1};
+    aow_ability_def_t ability = {.id = 0, .description = "  sPeLlCaStInG\t", .value = 2};
+    aow_unit_def_t unit = {0};
+    aow_ruleset_t rules = {.abilities = &ability, .ability_count = 1,
+                           .units = &unit, .unit_count = 1};
+    unit.resource.id = 42;
+    unit.abilities.bits = bits; unit.abilities.bit_count = 8;
+    make_map(&map, 1);
+    map.units[0].resource_id = 42;
+    map.units[0].sphere_count = 7;
+    map.players[0].mana = 0;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1, false));
+    CHECK(sim.players[0].power_income == 15 && sim.players[0].mana_income == 7);
+    CHECK(sim.players[0].mana == 15);
+    ability.description = "Anti-Spellcasting"; { int32_t gold, power, mana; aow_sim_calc_player_income(&sim, &sim.players[0], &gold, &power, &mana); CHECK(power == 40); }
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 static void test_power_leak_income(void)
 {
     aow_spell_def_t spell = {.id = 65, .category = AOW_SPELL_GLOBAL,
@@ -1093,6 +1116,7 @@ int main(void)
     test_snapshot_and_replay_parity();
     test_campaign_and_ngplus_carryover();
     test_capture_morale_and_income_saturation();
+    test_leader_spellcasting_income();
     test_power_leak_income();
     test_economy_magic_rebellion_autosave();
     test_disjunction_and_upkeep();

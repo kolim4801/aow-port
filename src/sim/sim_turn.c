@@ -39,6 +39,23 @@ static const aow_unit_def_t *unit_def(const aow_sim_t *s, int32_t id)
 { if(s->rules) for(size_t i=0;i<s->rules->unit_count;i++) if(s->rules->units[i].resource.id==id) return &s->rules->units[i]; return NULL; }
 static bool bit_get(const aow_sim_bitset_t *b, size_t n)
 { return b->bits && n<b->bit_count && (b->bits[n/8] & (1u<<(n%8)))!=0; }
+static int32_t leader_spellcasting_level(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    int32_t level = 0;
+    if (!s->rules || !u) return 0;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0 || !bit_get(&u->abilities, (size_t)a->id) || !a->description) continue;
+        const char *x = a->description, *y = "spellcasting";
+        while (isspace((unsigned char)*x)) ++x;
+        while (*x && *y && tolower((unsigned char)*x) == tolower((unsigned char)*y)) { ++x; ++y; }
+        while (isspace((unsigned char)*x)) ++x;
+        if (*x || *y) continue;
+        int32_t value = a->value > 0 ? a->value : 1;
+        if (value > level) level = value;
+    }
+    return level;
+}
 static void bit_set(aow_sim_bitset_t *b, size_t n)
 { if(b->bits && n<b->bit_count) b->bits[n/8] |= (uint8_t)(1u<<(n%8)); }
 static bool at(int32_t x,int32_t y,int32_t z,aow_sim_pos_t p)
@@ -106,10 +123,19 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
         else if (p->ai_difficulty == 5) *gold = *gold * 3 + 100;
     }
     if (p->leader_alive) {
+        const aow_sim_unit_t *leader = NULL;
+        for (size_t i = 0; i < s->unit_count; ++i)
+            if (s->units[i].id == p->leader_unit_id) { leader = &s->units[i]; break; }
+        int32_t sc_lvl = leader_spellcasting_level(s, leader);
         int32_t spheres = 0;
         for (size_t j = 0; j < s->hero_count; ++j)
             if (s->heroes[j].unit_id == p->leader_unit_id) { spheres = s->heroes[j].sphere_count; break; }
-        if (spheres > 0) *power += 5 * spheres + 5;
+        if (sc_lvl > 0) {
+            int64_t bonus = 5 * (int64_t)sc_lvl + 5;
+            int64_t total = (int64_t)(*power) + bonus;
+            *power = total > INT32_MAX ? INT32_MAX : (int32_t)total;
+        }
+        else if (spheres > 0) *power += 5 * spheres + 5;
     }
     *mana = aow_spell_allocate_power(*power, p->research_percent,
                                      p->is_ai ? p->ai_difficulty : 0, power_leak_active(s)).mana;

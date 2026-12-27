@@ -292,6 +292,8 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
     for (i = 0; i < t.player_count; ++i) if (t.players[i].alive) {
         aow_sim_player_t *p = &t.players[i];
         aow_sim_calc_player_income(&t, p, &p->gold_income, &p->power_income, &p->mana_income);
+        if (t.turn == 1 && !p->is_independent && p->mana == 0 && p->leader_alive && p->power_income > 0)
+            p->mana = p->power_income;
     }
     aow_sim_update_vision(&t); aow_sim_free(out); *out = t; return true;
 fail:
