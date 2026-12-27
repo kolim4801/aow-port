@@ -500,11 +500,17 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
     s->sim.map.viewed_layer = (uint8_t)start.level;
     s->strategic.map.active_layer = (aow_hex_layer_t)start.level;
     aow_camera_t *camera = &s->renderer.camera;
+    int w = (int)s->renderer.framebuffer.width, h = (int)s->renderer.framebuffer.height;
+    if (!w) w = s->config.width ? (int)s->config.width : 800;
+    if (!h) h = s->config.height ? (int)s->config.height : 600;
+    int map_w = (w > 214 + 64 ? w - 214 : w) - 12;
+    int map_h = (h > 48 + 64 ? h - 48 : h) - 12;
+    aow_camera_set_viewport(camera, (aow_rect_t){6, 6, map_w, map_h});
+    double auto_zoom = fmin((double)map_w / 426.0, (double)map_h / 432.0);
+    auto_zoom = fmin(2.0, fmax(1.0, auto_zoom));
+    aow_camera_zoom_at(camera, auto_zoom, 6.0, 6.0, true);
     double x, y;
     aow_camera_hex_to_world(camera, start.x, start.y, &x, &y);
-    camera->prev_zoom = camera->target_zoom = camera->zoom;
-    double map_w = camera->viewport_w > 214 ? camera->viewport_w - 214 : camera->viewport_w;
-    double map_h = camera->viewport_h > 48 ? camera->viewport_h - 48 : camera->viewport_h;
     aow_camera_pan_to(camera, x - map_w / (2 * camera->zoom),
                       y - map_h / (2 * camera->zoom), true);
     (void)aow_ui_session_autosave(s);

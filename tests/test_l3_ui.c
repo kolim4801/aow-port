@@ -59,6 +59,33 @@ static bool game(Session *s)
     return true;
 }
 
+static bool starting_zoom(Session *s)
+{
+    CHECK(game(s));
+    aow_camera_t *cam = &s->renderer.camera;
+    double expected = fmin(2.0, fmax(1.0, fmin(cam->viewport_w / 426.0,
+                                               cam->viewport_h / 432.0)));
+    CHECK(fabs(cam->zoom - expected) < 1e-9 && cam->prev_zoom == cam->zoom &&
+          cam->target_zoom == cam->zoom);
+    CHECK(cam->zoom >= cam->min_zoom && cam->zoom <= cam->max_zoom);
+    int32_t col, row;
+    aow_camera_screen_to_hex(cam, cam->viewport_x + cam->viewport_w / 2.0,
+                             cam->viewport_y + cam->viewport_h / 2.0, &col, &row);
+    bool found = false;
+    for (size_t i = 0; i < s->sim.stack_count; ++i) {
+        const aow_sim_stack_t *stack = &s->sim.stacks[i];
+        if (stack->owner != s->sim.active_player || stack->x != col || stack->y != row ||
+            stack->level != s->sim.map.viewed_layer) continue;
+        for (size_t j = 0; j < stack->unit_count; ++j)
+            if (s->sim.units[stack->unit_indices[j]].is_leader) found = true;
+    }
+    CHECK(found);
+    aow_camera_zoom_at(cam, 1.25, 6, 6, true);
+    aow_ui_strategic_update(s);
+    CHECK(cam->zoom == 1.25 && cam->target_zoom == 1.25);
+    return true;
+}
+
 static bool layer_switcher(Session *s)
 {
     CHECK(game(s));
@@ -683,6 +710,7 @@ static bool suite(const char *root, const char *capture)
     cfg.capture_internal_frame = 2;
     cfg.capture_internal_path = capture;
     cfg.ai_hook = (aow_ui_ai_hook_t){count_turn, count_turn, &calls};
+    CHECK(run(&cfg, starting_zoom, NULL));
     CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, layer_switcher, NULL));
     CHECK(run(&cfg, wheel_zoom, NULL));
@@ -699,12 +727,19 @@ static bool suite(const char *root, const char *capture)
     cfg.capture_internal_enabled = false;
     cfg.width = 640;
     cfg.height = 480;
+    CHECK(run(&cfg, starting_zoom, NULL));
     CHECK(run(&cfg, pause_menu, NULL));
     CHECK(run(&cfg, detail_cancel, NULL));
     CHECK(run(&cfg, inspection, NULL));
     Hashes a = {0}, b = {0};
     CHECK(run(&cfg, NULL, &a) && run(&cfg, NULL, &b));
     CHECK(a.title && a.title == b.title && a.strategic && a.strategic == b.strategic);
+    cfg.width = 1280;
+    cfg.height = 720;
+    CHECK(run(&cfg, starting_zoom, NULL));
+    cfg.width = 1920;
+    cfg.height = 1080;
+    CHECK(run(&cfg, starting_zoom, NULL));
     cfg.data_dir = getenv("AOW_DATA_DIR");
     if (!cfg.data_dir || !aow_path_is_dir(cfg.data_dir)) {
         puts("[SKIP] owner-corpus test (AOW_DATA_DIR not set)");
