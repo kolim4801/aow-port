@@ -86,7 +86,7 @@ typedef struct {
     int32_t hp, mp, xp, level_num, morale;
     int32_t attack_bonus, defense_bonus, damage_bonus, hp_bonus, mp_bonus, resistance_bonus;
     int32_t face_index, library_hero_id;
-    uint8_t spell_spheres[8], sphere_count;
+    uint8_t spell_spheres[8], sphere_count, spellcasting_level;
     uint32_t ability_count, item_count, stack_id;
     uint8_t dst_x, dst_y, dst_level;
 } aow_map_unit_t;
@@ -96,7 +96,8 @@ typedef struct {
     char *name;
     uint8_t race_id, player_type, status, alignment;
     uint32_t team_flags;
-    int32_t gold, mana, research_points, researching_spell_id, casting_limit;
+    int32_t gold, base_gold_income, mana, research_points, researching_spell_id, casting_limit;
+    uint8_t research_percent;
     bool is_ai;
     uint8_t ai_difficulty;
     bool is_independent;

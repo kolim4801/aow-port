@@ -12,6 +12,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <time.h>
 
 static bool strategic_name_contains_word(const char *haystack, const char *word)
 {
@@ -120,9 +121,18 @@ static void strategic_turn_indicators(aow_ui_session_t *s, int gold_x, int bar_y
     }
     aow_rect_t clock={clock_x,bar_y+14,48,22};
     strategic_recess(u,clock,(aow_color_t){168,158,126,255},dark,light);
-    char label[32];
-    snprintf(label,sizeof label,"Day %" PRIu32,s->sim.turn);
+    char label[32], tip[64];
+    if (s->config.headless) {
+        snprintf(label,sizeof label,"12:00");
+    } else {
+        time_t now=time(NULL);
+        struct tm *tm_now=localtime(&now);
+        if (tm_now) snprintf(label,sizeof label,"%02d:%02d",tm_now->tm_hour,tm_now->tm_min);
+        else snprintf(label,sizeof label,"12:00");
+    }
     strategic_centered(s,clock,label,(aow_color_t){32,26,16,255});
+    snprintf(tip,sizeof tip,"Clock (Day %" PRIu32 ")",s->sim.turn);
+    aow_ui_tooltip(u,clock,tip);
 }
 
 static bool strategic_tab_colored(aow_ui_ctx_t *u, aow_rect_t r, const char *label,
@@ -1427,7 +1437,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_rect_t crest={center.x+center.w,cy+3,50,62};
         strategic_recess(u,crest,(aow_color_t){28,36,26,255},dark,light);
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),(aow_rect_t){crest.x+2,crest.y+7,46,48});
-        aow_ui_draw_panel(u,bar_rect,(aow_color_t){68,76,56,255});
+        aow_ui_draw_panel(u,bar_rect,(aow_color_t){46,52,38,255});
         if (tb->loaded) {
             (void)aow_ui_draw_asset_slot(u,tb,0,(aow_rect_t){0,map_pane_h,49,48});
             char prefix[80];
@@ -1485,16 +1495,23 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         has_site_ctx = (parley_city_id != AOW_SIM_NO_ID) || (rebuild_city_id != AOW_SIM_NO_ID) ||
                        ctx_inn || ctx_ship || ctx_builder;
     }
-    int max_y=ev_rect.y+ev_rect.h-((passage?26:0)+(has_site_ctx?26:0)+176), row_y=ev_rect.y+125, row_h=28;
+    bool has_stack_panel = stack && lead;
+    int max_y=ev_rect.y+ev_rect.h-(has_stack_panel ? ((passage?26:0)+(has_site_ctx?26:0)+176) : 10);
+    int row_y=ev_rect.y+125, row_h=28;
     if (draw) {
         strategic_centered(s,(aow_rect_t){ev_rect.x+8,ev_rect.y+104,side_w-16,20},"Event History",(aow_color_t){220,200,130,255});
         aow_rect_t history={ev_rect.x+8,ev_rect.y+124,side_w-16,max_y-(ev_rect.y+124)};
         if (history.h>2) {
             strategic_recess(u,history,(aow_color_t){18,28,18,255},(aow_color_t){8,12,8,255},(aow_color_t){78,86,60,255});
-            for (int y=history.y+4;y<history.y+history.h-4;y+=24)
-                for (int x=history.x+4;x<history.x+history.w-10;x+=36)
-                    for (int step=0;step<4;step++)
-                        aow_renderer_fill_rect(u->renderer,(aow_rect_t){x+step*2,y+step,2,1},(aow_color_t){26,38,24,255});
+            aow_rect_t inner={history.x+1,history.y+1,history.w-2,history.h-2};
+            if (s->assets[AOW_UI_ASSET_GENERICT].loaded && inner.w>0 && inner.h>0) {
+                aow_ui_draw_tiled_slot(u,&s->assets[AOW_UI_ASSET_GENERICT],17,inner);
+            } else {
+                for (int y=history.y+4;y<history.y+history.h-4;y+=24)
+                    for (int x=history.x+4;x<history.x+history.w-10;x+=36)
+                        for (int step=0;step<4;step++)
+                            aow_renderer_fill_rect(u->renderer,(aow_rect_t){x+step*2,y+step,2,1},(aow_color_t){26,38,24,255});
+            }
         }
     }
     if (row_y+row_h<=max_y) {
@@ -1535,8 +1552,18 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if (strategic_tab(u,(aow_rect_t){wm_rect.x+side_w-22,wm_rect.y+8,14,16},"-"))
         st->show_minimap=!st->show_minimap;
     if (u->mouse_valid) {
-        aow_ui_tooltip(u,(aow_rect_t){gold_x,map_pane_h+12,res_w,26},"Gold Treasury & Income/Turn");
-        aow_ui_tooltip(u,(aow_rect_t){mana_x,map_pane_h+12,res_w,26},"Mana Pool & Income/Turn");
+        char gtip[160], mtip[160];
+        int32_t g_up = p ? aow_sim_player_gold_upkeep(&s->sim, p) : 0;
+        int32_t m_up = p ? aow_sim_player_mana_upkeep(&s->sim, p) : 0;
+        int32_t g_net = p ? p->gold_income : 0;
+        int32_t g_gross = g_net + g_up;
+        int32_t m_net = p ? p->mana_income : 0;
+        snprintf(gtip, sizeof gtip, "Gold: %d (Gross %+d, Upkeep -%d, Net %+d)",
+                 p ? p->gold : 0, g_gross, g_up, g_net);
+        snprintf(mtip, sizeof mtip, "Mana: %d (Power %d, Res %u%%, Upkeep -%d, Net %+d)",
+                 p ? p->mana : 0, p ? p->power_income : 0, p ? p->research_percent : 50u, m_up, m_net);
+        aow_ui_tooltip(u,(aow_rect_t){gold_x,map_pane_h+12,res_w,26},gtip);
+        aow_ui_tooltip(u,(aow_rect_t){mana_x,map_pane_h+12,res_w,26},mtip);
     }
     static const char *const filter_tips[]={"Toggle Terrain","Toggle Cities","Toggle Units"};
     if (draw)
@@ -2095,7 +2122,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 snprintf(line,sizeof line,"%s: %u units",owner,v->unit_count);
                 aow_ui_draw_label(u,(aow_rect_t){x+12,y+118,pw-24,20},line,ink);
                 if (first) {
-                    snprintf(line,sizeof line,"Lead HP %d/%d MP %d/%d",first->hp,first->max_hp,first->mp,first->max_mp);
+                    int32_t stk_upk = 0;
+                    for (size_t j=0;j<v->unit_count && j<AOW_SIM_STACK_MAX;j++) {
+                        uint32_t un_ix=v->unit_indices[j];
+                        if (un_ix<s->sim.unit_count) stk_upk+=aow_sim_unit_gold_upkeep(&s->sim,&s->sim.units[un_ix]);
+                    }
+                    snprintf(line,sizeof line,"Lead HP %d/%d MP %d/%d  Upk %dg",first->hp,first->max_hp,first->mp,first->max_mp,stk_upk);
                     aow_ui_draw_label(u,(aow_rect_t){x+12,y+138,pw-24,20},line,ink);
                 }
                 char slist[192]="";
@@ -2611,11 +2643,11 @@ static void do_city(aow_ui_session_t *s, bool draw)
     aow_ui_draw_label(u,(aow_rect_t){header.x+header.h/3+12,header.y+4,header.w-header.h/3-20,header.h/3},
         c->name?c->name:"City",(aow_color_t){255,240,200,255});
     char stats[6][80];
-    aow_city_rules_state_t cs={.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,
+    aow_city_rules_state_t cs={.tier=(uint8_t)(c->city_size>0?(c->city_size>4?3:c->city_size-1):0),.walls=(uint8_t)c->walls,
         .relation_tier=2,.crops=c->crops,.population=c->population,.action=c->action,
         .anarchy=c->anarchy,.razed=c->razed,
         .gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0};
-    int gold=aow_city_gold_income(&cs)+c->gold_bonus;
+    int gold=aow_city_gold_income(&cs)+c->gold_bonus+(c->action==AOW_CITY_TRADE?10+c->city_size*5:0);
     int mana=c->mana_bonus;
     snprintf(stats[0],sizeof stats[0],"Population %d",c->population);
     snprintf(stats[1],sizeof stats[1],"Gold %+d/turn",gold);

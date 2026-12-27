@@ -227,8 +227,9 @@ uint64_t aow_map_compute_hash(const aow_map_t *m)
         const aow_map_player_t *p = &m->players[i];
         NUM(p->player_id); STR(p->name); NUM(p->race_id); NUM(p->player_type);
         NUM(p->status); NUM(p->alignment); NUM(p->team_flags); NUM(p->gold);
-        NUM(p->mana); NUM(p->research_points); NUM(p->researching_spell_id);
-        NUM(p->casting_limit); NUM(p->is_ai); NUM(p->ai_difficulty);
+        NUM(p->base_gold_income); NUM(p->mana); NUM(p->research_points);
+        NUM(p->researching_spell_id); NUM(p->casting_limit); NUM(p->research_percent);
+        NUM(p->is_ai); NUM(p->ai_difficulty);
         NUM(p->is_independent); NUM(p->leader_unit_idx); NUM(p->camera_x);
         NUM(p->camera_y); NUM(p->camera_level);
         for (size_t j = 0; j < AOW_MAP_DIPLOMACY_SLOTS; ++j) NUM(p->diplomacy[j]);
@@ -255,7 +256,7 @@ uint64_t aow_map_compute_hash(const aow_map_t *m)
         NUM(p->hp_bonus); NUM(p->mp_bonus); NUM(p->resistance_bonus); NUM(p->face_index);
         NUM(p->library_hero_id);
         for (size_t j = 0; j < 8; ++j) NUM(p->spell_spheres[j]);
-        NUM(p->sphere_count); NUM(p->ability_count); NUM(p->item_count);
+        NUM(p->sphere_count); NUM(p->spellcasting_level); NUM(p->ability_count); NUM(p->item_count);
         NUM(p->stack_id); NUM(p->dst_x); NUM(p->dst_y); NUM(p->dst_level);
     }
     if (m->event_count && !m->events) return 0;
@@ -432,13 +433,14 @@ static bool player_fields(Codec c, aow_map_player_t *p)
     if (c.r) {
         p->gold = 250;
         p->casting_limit = 50;
+        p->research_percent = 50;
         p->leader_unit_idx = -1;
         p->is_independent = p->player_id == 0;
     }
     BYTE(2, p->race_id);
     BYTE(3, p->player_type);
     INT(5, p->gold);
-    INT(6, p->mana);
+    INT(6, p->base_gold_income);
     BYTE(10, p->status);
     CHECK(string_field(c, 12, &p->name, false));
     BYTE(18, p->player_id);
@@ -479,17 +481,23 @@ static bool player_fields(Codec c, aow_map_player_t *p)
         for (size_t j = 0; j < sizeof(relations); ++j) p->diplomacy[j] = relations[j];
     }
     if (c.w || prop(c.r, 31).data) {
+        int32_t rp = p->research_percent;
         CHECK(child(c, 31));
-        INT(21, p->casting_limit);
+        INT(20, p->mana);
+        INT(21, rp);
         INT(23, p->researching_spell_id);
         INT(24, p->research_points);
         CHECK(end(c));
+        if (c.r) p->research_percent = rp < 0 ? 0 : (rp > 100 ? 100 : (uint8_t)rp);
     }
     EXTRA(1, p->team_flags);
     EXTRA(2, p->is_ai);
     EXTRA(3, p->ai_difficulty);
     EXTRA(4, p->is_independent);
     EXTRA(5, p->leader_unit_idx);
+    EXTRA(7, p->base_gold_income);
+    EXTRA(8, p->research_percent);
+    EXTRA(9, p->casting_limit);
     return true;
 }
 
@@ -677,6 +685,18 @@ static bool unit_fields(Codec c, uint32_t cls, aow_map_unit_t *u)
         CHECK(bits <= data.size * 8);
         for (uint32_t i = 0; i < bits; ++i)
             u->ability_count += (data.data[i / 8] >> (i % 8)) & 1;
+        if (bits > 0x34u && ((data.data[0x34u / 8] >> (0x34u % 8)) & 1))
+            u->spellcasting_level = 1;
+        if (prop(c.r, 102).data) {
+            uint32_t ab_cls = 0;
+            CHECK(aow_pfs_read_created_object(c.r, 102, &ab_cls));
+            if (ab_cls) {
+                uint8_t lvl = 0;
+                BYTE(10, lvl);
+                if (lvl > 0) u->spellcasting_level = lvl;
+                CHECK(end(c));
+            }
+        }
     }
     if (cls == UNIT) {
         BYTE(7, u->hp);
@@ -723,6 +743,7 @@ static bool unit_fields(Codec c, uint32_t cls, aow_map_unit_t *u)
     EXTRA(20, u->sphere_count); EXTRA(21, u->ability_count);
     EXTRA(22, u->item_count); EXTRA(23, u->stack_id);
     EXTRA(24, u->dst_x); EXTRA(25, u->dst_y); EXTRA(26, u->dst_level);
+    EXTRA(28, u->spellcasting_level);
     CHECK(u->sphere_count <= sizeof(u->spell_spheres));
     return c.w ? aow_pfs_write_raw_bytes(c.w, EXT + 27, u->spell_spheres, 8)
                : aow_pfs_read_raw_bytes(c.r, EXT + 27, u->spell_spheres, 8);

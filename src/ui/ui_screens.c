@@ -131,7 +131,6 @@ static void do_title(Session *s, bool draw)
             int max_x = 1514 - crop_w;
             int pan_x = max_x > 0 ? (int)((s->frame_count * 1) % (uint64_t)(max_x * 2 + 1)) : 0;
             if (pan_x > max_x) pan_x = max_x * 2 - pan_x;
-            if (s->frame_count <= 10) pan_x = max_x / 3;
             aow_ui_draw_asset_slot_crop(u, &s->assets[AOW_UI_ASSET_TITLE], 0,
                 (aow_rect_t){pan_x,0,crop_w,432}, (aow_rect_t){0,0,w,pano_h});
             aow_ui_draw_asset_slot(u, &s->assets[AOW_UI_ASSET_TITLE], 1,

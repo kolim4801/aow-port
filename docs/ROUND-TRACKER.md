@@ -427,3 +427,56 @@ Observed minor deltas vs archived 1999 retail captures:
 - **Reign of Chaos (Day 1):** Port displays `175 +18` gold / `0 +20` mana vs original `175 +1` gold / `15 +7` mana; Event History box uses flat dark green instead of the subtle tiled parchment-green crack texture; bottom of Events panel shows active unit strip and `Guard`/`Wait`/`Hero!` buttons while original leaves it empty until clicked; bottom toolbar lacks the `12:29` clock readout and uses a slightly lighter sage-green background.
 - **Keepers (Day 1):** Port displays `20 +10` mana vs original `10 +5` mana; otherwise matches terrain, willow trees, mushrooms, signpost, `Surface` minimap tab, `Elric of the Halflings`, and `250 +0` gold cleanly.
 - **Live VM status:** Live Windows VM execution of the 1999 binary is not available in this environment (`claw` offline; `aio-rs` has no `/dev/kvm`/Windows image and Wine 10.0 fails on retail executables; `mac` has QEMU/Lima Linux VMs only). Comparison used archived 1999 retail `AoWCompat.exe` screenshots rather than live side-by-side VM execution.
+
+## Post-Track-8 Gap-Fix & Polish Pass (`v7-gapfix`)
+
+Closed every numeric and UI chrome delta spotted in the `v6-h20` side-by-side comparison, grounded directly in `AoWEPACK.dpl` disassembly and real retail `.hsm`/`.csm` inspection:
+
+- **Retail player & magic serialization (`aow_map_fmt.h`, `map_hsm.c`):** Fixed `TPlayer` prop `6` (`base_gold_income`, not `mana`), child `31` prop `20` (`mana`) & prop `21` (`research_percent`, not `casting_limit`), ability `0x34` bit + `prop 102` (`TMultiLevelAbilityData` byte `10` = `spellcasting_level`), plus extended `EXTRA` round-trip fields.
+- **Unit gold upkeep & Spellcasting power (`aow_sim.h`, `sim_world.c`, `sim_turn.c`):** Bumped `AOWSIM01` **v6 -> v7** (imports `v1/v4/v5/v6/v7`); serialized/hashed `base_gold_income` and `spellcasting_level`. Added `aow_sim_unit_gold_upkeep()` (leader `0`, hero `2*level+5`, summoned `0`, regular `def->upkeep`), `aow_sim_player_gold_upkeep()`, and `aow_sim_player_mana_upkeep()`. Stopped charging physical unit gold upkeep against mana in `aow_sim_end_round()`. Added `ruleset_has_spellcasting_ability()` guard for synthetic test rulesets.
+- **1-based city sizes & real `0x2036a` farm/crop counting (`sim_world.c`, `sim_turn.c`, `ui_session.c`, `ui_strategic.c`):** Mapped 1-based `city_size` (`1..4`) to 0-based `tier` in `city_state()` and City screen; counted actual `0x2036a` crop overlays in city radius (`Aremberge` = 6 crops -> `2*6 + 5*1 = 17` -> `round(17*1.25) = 21` gross `- 20` upkeep = **`+1` net gold**); fixed `AOW_CITY_REBUILD` to restore `city_size = 1`; granted Day-1 starting mana (`p->power_income`) when `begin_map_session()` forces `turn = 1` (since `Reign of Chaos.hsm` stores `day_turn=6`).
+- **Visual & UI chrome polish (`aow_ui.h`, `ui_widgets.c`, `ui_strategic.c`, `ui_tactical.c`, `ui_screens.c`, `ui_session.c`):**
+  - Added `AOW_UI_ASSET_GENERICT` (`Int/GenericT.ilb`) and zero-alloc `aow_ui_draw_tiled_slot()`.
+  - Tiled `GenericT.ilb` slot `17` (cracked dark olive-green marble) inside the Event History box.
+  - Started new scenarios with `stack_id = AOW_SIM_NO_ID` so Day-1 Event History fills the entire Events panel cleanly until a stack is selected.
+  - Switched bottom toolbar clock readout to `HH:MM` (deterministic `"12:00"` in headless mode for reproducible framebuffer hashes) and darkened `TBWin.ILB` fallback fill to `{46,52,38,255}`.
+  - Upgraded Gold/Mana toolbar tooltips to live gross/upkeep/net breakdowns; added stack/unit gold upkeep to strategic and tactical inspect cards.
+  - Removed the `pan_x = max_x / 3` jump on the Title screen so the panorama opens cleanly from `pan_x = 0`.
+- **New regression tests:** `test_retail_economy_upkeep_parity` (`tests/test_l3_sim.c`) and `test_gapfix_ui_and_economy` (`tests/test_l3_ui.c`).
+
+### Verification Matrix (`v7-gapfix`)
+
+```text
+soft_blit_1to1_mpix_s=712.746
+soft_blit_scaled_mpix_s=227.985
+soft_blit_bilinear_mpix_s=43.613
+soft_fill_opaque_mpix_s=17390.982
+soft_fill_alpha_mpix_s=393.586
+workload=scenario
+soft_text_ilb_us=2.134
+strategic_sync_us=443.826
+strategic_frame_us=8178.263
+pathfind_us=3.498
+vision_us=57.881
+rss_mb=85.770
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`9.84s`; `l3_sim` `0.32s`, `l3_ui` `1.63s`, `l4_ai` `0.29s`).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with 0 warnings, **14/14** CTests passed (`9.47s`).
+- **ASan+UBSan:** 123/123 built; `l3_sim` (`2.22s`), `l3_ui` (`10.03s`), and `l4_ai` (`4.05s`) passed with **0 sanitizer errors and 0 leaks** (pre-existing `-Wformat-truncation` advisory in `ui_tactical.c:854` under unoptimized ASan Debug only; 0 warnings in Debug/Release).
+- **Headless frame rate:** ~122.3 FPS (`strategic_frame_us=8178.263`, +1.5 ms from blitting the authentic cracked-marble `GenericT.ilb` slot 17 across the full-height Day-1 Event History box; still 6.3x faster than P01).
+
+### Side-by-Side Visual Verification (`v7-gapfix`)
+
+All 6 PNGs uploaded to `pcloud:AI Archive/aow-port-comparison/` (temp dirs cleaned up):
+https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
+
+- `port-title-v7-gapfix.png` (frame 10 hash `945addfe00435677`, RSS 69.3 MB) / `01-title-comparison-v7-gapfix.png`
+- `port-roc-v7-gapfix.png` (frame 10 hash `d5f22532704c9798`, RSS 82.3 MB) / `02-roc-comparison-v7-gapfix.png`
+- `port-keepers-v7-gapfix.png` (frame 10 hash `137ab550709a8cc1`, RSS 76.4 MB) / `03-keepers-comparison-v7-gapfix.png`
+
+Visually confirmed at high resolution:
+- **Reign of Chaos (Day 1):** Exact **`175 +1` gold** and **`15 +7` mana**, **`12:00`** clock, cracked dark olive-green marble Event History filling the full Events panel cleanly with `"Day 1 dawns"`, seamless `TBWin.ILB` toolbar.
+- **Keepers (Day 1):** Exact **`250 +0` gold** and **`10 +5` mana**, **`12:00`** clock, identical cracked-marble Event History spanning the full Events panel, exact leader card, `Surface` minimap tab, and terrain.
+- **Title:** Crisp dragon logo, 5 orbs, `Version: 1.36.0053`, `Hall of Fame` chip, smooth pan from `pan_x = 0` (`pan_x = 10` at frame 10; widescreen 1280×720 shows forest heroes through castle bridge).
+- **Live VM status:** `claw` remains offline (`aio-rs` has no `/dev/kvm`/Windows VM; `mac` has QEMU/Lima Linux VMs only). Comparison used archived 1999 retail `AoWCompat.exe` screenshots.

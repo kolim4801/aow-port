@@ -658,8 +658,16 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
         }
     }
     s->strategic.terrain_baked = false;
+    s->strategic.stack_id = AOW_SIM_NO_ID;
+    s->strategic.split_stack_id = AOW_SIM_NO_ID;
+    s->strategic.split_mask = 0;
     s->hof_recorded = false;
     s->sim.turn = 1;
+    for (size_t i = 0; i < s->sim.player_count; ++i) {
+        aow_sim_player_t *p = &s->sim.players[i];
+        if (p->alive && !p->is_independent && p->mana == 0 && p->leader_alive && p->power_income > 0)
+            p->mana = p->power_income;
+    }
     s->has_sim = true;
     udir = aow_user_data_dir(s->config.user_dir);
     dir = aow_vfs_mod_save_dir(s->vfs, udir);

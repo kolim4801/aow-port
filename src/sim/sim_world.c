@@ -299,11 +299,14 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         if (!copy_string(&p->name, m->name)) goto fail;
         p->is_ai = m->is_ai; p->ai_difficulty = m->ai_difficulty;
         p->is_independent = m->is_independent; p->alive = (m->status == 0 || m->status == 1);
-        p->gold = m->gold; p->mana = m->mana; p->research_pool = m->research_points;
+        p->gold = m->gold; p->base_gold_income = m->base_gold_income;
+        p->mana = m->mana; p->research_pool = m->research_points;
         p->researching_spell_id = m->researching_spell_id;
         memcpy(p->diplomacy, m->diplomacy, sizeof(p->diplomacy));
         p->casting_limit = m->casting_limit > 0 ? m->casting_limit : 15;
-        p->casting_points = p->casting_limit; p->research_percent = 50; p->leader_unit_id = AOW_SIM_NO_ID;
+        p->casting_points = p->casting_limit;
+        p->research_percent = (m->research_percent > 0 && m->research_percent <= 100) ? m->research_percent : 50;
+        p->leader_unit_id = AOW_SIM_NO_ID;
         if (!bit_init(&p->unlocked_spells, rules && rules->spell_count > 64 ? rules->spell_count : 64) ||
             !bit_init(&p->active_global_spells, rules && rules->spell_count > 64 ? rules->spell_count : 64) ||
             !bit_init(&p->shroud, t.hex_count)) goto fail;
@@ -312,6 +315,14 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         if (t.hex_count && !p->fog) goto fail;
     }
     ensure_active_player(&t);
+    bool level_has_crops[AOW_MAP_MAX_LEVELS] = {0};
+    for (i = 0; i < map->level_count && i < AOW_MAP_MAX_LEVELS; ++i) {
+        const aow_map_level_t *lv = &map->levels[i];
+        if (!lv->hexes) continue;
+        size_t cells = (size_t)lv->width * lv->height;
+        for (j = 0; j < cells; ++j)
+            if (lv->hexes[j].overlay_class_id == 0x2036au) { level_has_crops[i] = true; break; }
+    }
     t.cities = aow_calloc(map->structure_count, sizeof(*t.cities));
     if (map->structure_count && !t.cities) goto fail;
     t.city_count = map->structure_count;
@@ -323,7 +334,26 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         c->race_id = m->race_id; c->city_size = m->city_size; c->population = m->population;
         c->gold_bonus = m->gold_bonus; c->mana_bonus = m->mana_bonus; c->walls = m->walls;
         c->wall_hp = m->walls == AOW_WALL_STONE ? 13 : m->walls == AOW_WALL_WOOD ? 7 : 0;
-        c->crops = m->city_size ? (int32_t)m->city_size * 2 : 2;
+        if (m->kind == AOW_STRUCTURE_CITY && m->level < map->level_count &&
+            m->level < AOW_MAP_MAX_LEVELS && level_has_crops[m->level] && map->levels[m->level].hexes) {
+            const aow_map_level_t *lv = &map->levels[m->level];
+            uint32_t radius = m->city_size >= 2 ? 2u : 1u;
+            int32_t crop_count = 0;
+            int min_y = (int)m->y - (int)radius; if (min_y < 0) min_y = 0;
+            int max_y = (int)m->y + (int)radius; if (max_y >= lv->height) max_y = lv->height - 1;
+            int min_x = (int)m->x - (int)radius; if (min_x < 0) min_x = 0;
+            int max_x = (int)m->x + (int)radius; if (max_x >= lv->width) max_x = lv->width - 1;
+            for (int cy = min_y; cy <= max_y; ++cy) {
+                for (int cx = min_x; cx <= max_x; ++cx) {
+                    if (aow_hex_distance((aow_hex_t){m->x, m->y}, (aow_hex_t){cx, cy}) > radius) continue;
+                    if (lv->hexes[(size_t)cy * lv->width + (size_t)cx].overlay_class_id == 0x2036au)
+                        crop_count++;
+                }
+            }
+            c->crops = crop_count;
+        } else {
+            c->crops = m->city_size ? (int32_t)m->city_size * 2 : 2;
+        }
         c->production_unit_id = m->production_item_id;
         c->has_link = m->has_link; c->dst_x = m->dst_x; c->dst_y = m->dst_y; c->dst_level = m->dst_level;
         c->spy_owner = -1;
@@ -339,6 +369,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         u->id = (uint32_t)i; u->def_index = -1; u->hero_index = -1; u->resource_id = m->resource_id;
         u->owner = m->owner_player; u->x = m->x; u->y = m->y; u->level = m->level; u->facing = m->facing;
         u->xp = m->xp; u->morale = m->morale; u->is_leader = m->is_leader; u->map_unit_index = (int32_t)i;
+        u->spellcasting_level = m->spellcasting_level;
         u->stats = (aow_unit_stats_t){10,24,3,3,3,3}; u->movement = AOW_MOVE_WALK;
         u->vision = 4; u->damage_types = AOW_DAMAGE_PHYSICAL;
         if (rules) for (j = 0; j < rules->unit_count; ++j) if (rules->units[j].resource.id == m->resource_id) {
@@ -594,7 +625,7 @@ static void feed_sim(sim_feeder_t *f, const aow_sim_t *s)
         const aow_sim_player_t *p = &s->players[i];
         I32(p->id); I32(p->race_id); STR(p->name); I32(p->alignment);
         U8(p->is_ai); U8(p->is_independent); U8(p->alive); U8(p->defeated); U8(p->turn_ended);
-        U8(p->ai_difficulty); U8(p->research_percent); I32(p->gold); I32(p->mana);
+        U8(p->ai_difficulty); U8(p->research_percent); I32(p->gold); I32(p->base_gold_income); I32(p->mana);
         I32(p->power_income); I32(p->gold_income); I32(p->mana_income);
         I32(p->researching_spell_id); I32(p->research_remaining); I32(p->research_pool);
         BITS(p->unlocked_spells); BITS(p->active_global_spells); I32(p->casting_points); I32(p->casting_limit); U64(p->enchantments);
@@ -630,7 +661,7 @@ static void feed_sim(sim_feeder_t *f, const aow_sim_t *s)
         I32(u->stats.hp); I32(u->stats.mp); I32(u->stats.attack); I32(u->stats.defense);
         I32(u->stats.damage); I32(u->stats.resistance); BITS(u->abilities);
         U32(u->damage_types); U32(u->protections); U32(u->immunities); U32(u->weaknesses);
-        U64(u->enchantments); U8(u->movement); U8(u->transport_capacity); I32(u->vision);
+        U64(u->enchantments); U8(u->movement); U8(u->transport_capacity); U8(u->spellcasting_level); I32(u->vision);
         U8(u->dark_vision); U8(u->true_sight); U8(u->guarding); U8(u->waiting);
         U8(u->acted); U8(u->moved); U8(u->is_leader); I32(u->map_unit_index);
         U32(u->tactical_status); feed_bytes(f, u->tactical_status_turns, sizeof u->tactical_status_turns);
@@ -708,7 +739,10 @@ bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save)
         const aow_sim_player_t *p = &sim->players[i];
         for (j = 0; j < t.map.player_count; ++j) if (t.map.players[j].player_id == p->id) {
             aow_map_player_t *m = &t.map.players[j];
-            m->gold = p->gold; m->mana = p->mana; m->research_points = p->research_pool;
+            m->gold = p->gold; m->base_gold_income = p->base_gold_income;
+            m->mana = p->mana; m->research_percent = p->research_percent;
+            m->casting_limit = p->casting_limit;
+            m->research_points = p->research_pool;
             m->researching_spell_id = p->researching_spell_id; m->status = p->alive ? 0 : 2;
             memcpy(m->diplomacy, p->diplomacy, sizeof m->diplomacy);
             break;
@@ -729,6 +763,7 @@ bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save)
             aow_map_unit_t *m = &t.map.units[u->map_unit_index];
             m->x = (uint8_t)u->x; m->y = (uint8_t)u->y; m->level = (uint8_t)u->level;
             m->hp = u->hp; m->mp = u->mp; m->xp = u->xp; m->owner_player = (uint8_t)u->owner;
+            m->spellcasting_level = u->spellcasting_level;
         }
     }
     t.turn_number = sim->turn; t.active_player = (uint8_t)sim->active_player;
@@ -973,7 +1008,10 @@ static bool snapshot_world(snapshot_io_t *io, aow_sim_t *s)
         I32(p->id); I32(p->race_id); STRING(p->name); ENUM(p->alignment);
         BOOL(p->is_ai); BOOL(p->is_independent); BOOL(p->alive); BOOL(p->defeated);
         BOOL(p->turn_ended); U8(p->ai_difficulty); U8(p->research_percent);
-        I32(p->gold); I32(p->mana); I32(p->power_income); I32(p->gold_income); I32(p->mana_income);
+        I32(p->gold);
+        if (io->version >= 7) I32(p->base_gold_income);
+        else if (io->r) p->base_gold_income = 0;
+        I32(p->mana); I32(p->power_income); I32(p->gold_income); I32(p->mana_income);
         I32(p->researching_spell_id); I32(p->research_remaining); I32(p->research_pool);
         REQUIRE(snapshot_bits(io, &p->unlocked_spells));
         if (io->version >= 4) REQUIRE(snapshot_bits(io, &p->active_global_spells));
@@ -1036,7 +1074,10 @@ static bool snapshot_world(snapshot_io_t *io, aow_sim_t *s)
         I32(u->stats.hp); I32(u->stats.mp); I32(u->stats.attack); I32(u->stats.defense);
         I32(u->stats.damage); I32(u->stats.resistance); REQUIRE(snapshot_bits(io, &u->abilities));
         U32(u->damage_types); U32(u->protections); U32(u->immunities); U32(u->weaknesses);
-        U64(u->enchantments); U8(u->movement); U8(u->transport_capacity); I32(u->vision);
+        U64(u->enchantments); U8(u->movement); U8(u->transport_capacity);
+        if (io->version >= 7) U8(u->spellcasting_level);
+        else if (io->r) u->spellcasting_level = 0;
+        I32(u->vision);
         BOOL(u->dark_vision); BOOL(u->true_sight); BOOL(u->guarding); BOOL(u->waiting);
         BOOL(u->acted); BOOL(u->moved); BOOL(u->is_leader); I32(u->map_unit_index);
         if (io->version >= 4) {
@@ -1266,7 +1307,7 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
 #undef FIELD
 #undef REQUIRE
 
-/* Internal wire snapshots export AOWSIM01 v6 and import v1, v4, v5, or v6 for PBEM/network sync
+/* Internal wire snapshots export AOWSIM01 v7 and import v1, v4, v5, v6, or v7 for PBEM/network sync
  * and determinism tests (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
 {
@@ -1274,8 +1315,8 @@ bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
     if (!sim || !out || !size) return false;
     aow_sim_t view = *sim;
     aow_writer_init(&w);
-    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 6) ||
-        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 6}, &view) || aow_writer_error(&w)) {
+    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 7) ||
+        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 7}, &view) || aow_writer_error(&w)) {
         aow_writer_destroy(&w);
         return false;
     }
@@ -1293,7 +1334,8 @@ bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
     if (!sim || !data) return false;
     aow_reader_init(&r, data, size);
     if (!aow_reader_read_bytes(&r, magic, sizeof magic) || memcmp(magic, "AOWSIM01", 8) ||
-        !aow_reader_read_u32(&r, &version) || (version != 1 && version != 4 && version != 5 && version != 6) ||
+        !aow_reader_read_u32(&r, &version) ||
+        (version != 1 && version != 4 && version != 5 && version != 6 && version != 7) ||
         !snapshot_state(&(snapshot_io_t){.r = &r, .version = version}, &t) ||
         aow_reader_error(&r) || aow_reader_remaining(&r) != 0) {
         aow_sim_free(&t);

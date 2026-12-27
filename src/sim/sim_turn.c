@@ -231,6 +231,7 @@ static bool world_spell(aow_sim_t *s, aow_sim_player_t *p, const char *name, int
 static int32_t leader_spellcasting_level(const aow_sim_t *s, const aow_sim_unit_t *u)
 {
     int32_t level = 0;
+    if (u && u->spellcasting_level > 0) return u->spellcasting_level;
     if (!s->rules || !u) return 0;
     for (size_t i = 0; i < s->rules->ability_count; ++i) {
         const aow_ability_def_t *a = &s->rules->abilities[i];
@@ -244,6 +245,62 @@ static int32_t leader_spellcasting_level(const aow_sim_t *s, const aow_sim_unit_
         if (value > level) level = value;
     }
     return level;
+}
+static bool ruleset_has_spellcasting_ability(const aow_sim_t *s)
+{
+    if (!s || !s->rules) return false;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const char *x = s->rules->abilities[i].description, *y = "spellcasting";
+        if (!x) continue;
+        while (isspace((unsigned char)*x)) ++x;
+        while (*x && *y && tolower((unsigned char)*x) == tolower((unsigned char)*y)) { ++x; ++y; }
+        while (isspace((unsigned char)*x)) ++x;
+        if (!*x && !*y) return true;
+    }
+    return false;
+}
+int32_t aow_sim_unit_gold_upkeep(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    if (!s || !u || u->hp <= 0 || u->is_leader) return 0;
+    if (u->hero_index >= 0 && (size_t)u->hero_index < s->hero_count) {
+        int64_t lvl = s->heroes[u->hero_index].level;
+        if (lvl < 1) lvl = 1;
+        int64_t up = 2 * lvl + 5;
+        return up > INT32_MAX ? INT32_MAX : (int32_t)up;
+    }
+    if (bit_get(&u->abilities, 0x9bu)) return 0;
+    if (s->rules && u->def_index >= 0 && (size_t)u->def_index < s->rules->unit_count &&
+        s->rules->units[u->def_index].upkeep > 0)
+        return s->rules->units[u->def_index].upkeep;
+    return 0;
+}
+int32_t aow_sim_player_gold_upkeep(const aow_sim_t *s, const aow_sim_player_t *p)
+{
+    if (!s || !p) return 0;
+    int64_t total = 0;
+    for (size_t i = 0; i < s->unit_count; ++i) {
+        const aow_sim_unit_t *u = &s->units[i];
+        if (u->owner != p->id || u->hp <= 0) continue;
+        total += aow_sim_unit_gold_upkeep(s, u);
+        if (total > INT32_MAX) return INT32_MAX;
+    }
+    return (int32_t)total;
+}
+int32_t aow_sim_player_mana_upkeep(const aow_sim_t *s, const aow_sim_player_t *p)
+{
+    if (!s || !p) return 0;
+    int64_t total = 0;
+    for (size_t j = 0; j < p->active_global_spells.bit_count; ++j) {
+        if (!bit_get(&p->active_global_spells, j)) continue;
+        const aow_spell_def_t *sp = s->rules && s->rules->spells && j < s->rules->spell_count
+            ? &s->rules->spells[j] : NULL;
+        int32_t up = sp ? sp->upkeep : 5;
+        if (up > 0) {
+            total += up;
+            if (total > INT32_MAX) return INT32_MAX;
+        }
+    }
+    return (int32_t)total;
 }
 static void bit_set(aow_sim_bitset_t *b, size_t n)
 { if(b->bits && n<b->bit_count) b->bits[n/8] |= (uint8_t)(1u<<(n%8)); }
@@ -311,7 +368,10 @@ static uint8_t city_relation_tier(const aow_sim_t *s, const aow_sim_city_t *c)
     return 0;
 }
 static aow_city_rules_state_t city_state(const aow_sim_t *s, const aow_sim_city_t *c)
-{ return (aow_city_rules_state_t){.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,.relation_tier=city_relation_tier(s,c),.crops=c->crops,.population=c->population,.action=c->action,.anarchy=c->anarchy,.razed=c->razed,.gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0}; }
+{
+    uint8_t tier = (uint8_t)(c->city_size > 0 ? (c->city_size > 4 ? 3 : c->city_size - 1) : 0);
+    return (aow_city_rules_state_t){.tier=tier,.walls=(uint8_t)c->walls,.relation_tier=city_relation_tier(s,c),.crops=c->crops,.population=c->population,.action=c->action,.anarchy=c->anarchy,.razed=c->razed,.gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0};
+}
 static bool power_leak_active(const aow_sim_t *s)
 {
     if (!s->rules) return false;
@@ -331,24 +391,27 @@ static bool power_leak_active(const aow_sim_t *s)
 void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
                                 int32_t *gold, int32_t *power, int32_t *mana)
 {
-    *gold = 0; *power = 0;
+    int64_t gross_gold = p->base_gold_income;
+    *power = 0;
     for (size_t j = 0; j < s->city_count; ++j) {
         const aow_sim_city_t *c = &s->cities[j];
         if (c->owner != p->id || c->razed) continue;
         if (c->kind == AOW_STRUCTURE_CITY) {
             aow_city_rules_state_t cs = city_state(s,c);
-            *gold += aow_city_gold_income(&cs) + c->gold_bonus;
-            if (c->action == AOW_CITY_TRADE) *gold += 10 + c->city_size * 5;
+            gross_gold += aow_city_gold_income(&cs) + c->gold_bonus;
+            if (c->action == AOW_CITY_TRADE) gross_gold += 10 + c->city_size * 5;
         } else if (c->kind == AOW_STRUCTURE_PRODUCTION)
-            *gold += aow_structure_gold_income(AOW_MAP_MINE, true);
+            gross_gold += aow_structure_gold_income(AOW_MAP_MINE, true);
         if (c->kind == AOW_STRUCTURE_CITY || c->kind == AOW_STRUCTURE_PRODUCTION)
             *power += c->mana_bonus;
     }
     if (p->is_ai) {
-        if (p->ai_difficulty == 3) *gold *= 2;
-        else if (p->ai_difficulty == 4) *gold = *gold * 5 / 2 + 50;
-        else if (p->ai_difficulty == 5) *gold = *gold * 3 + 100;
+        if (p->ai_difficulty == 3) gross_gold *= 2;
+        else if (p->ai_difficulty == 4) gross_gold = gross_gold * 5 / 2 + 50;
+        else if (p->ai_difficulty == 5) gross_gold = gross_gold * 3 + 100;
     }
+    int64_t net_gold = gross_gold - aow_sim_player_gold_upkeep(s, p);
+    *gold = net_gold > INT32_MAX ? INT32_MAX : (net_gold < INT32_MIN ? INT32_MIN : (int32_t)net_gold);
     if (p->leader_alive) {
         const aow_sim_unit_t *leader = NULL;
         for (size_t i = 0; i < s->unit_count; ++i)
@@ -361,11 +424,14 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
             int64_t bonus = 5 * (int64_t)sc_lvl + 5;
             int64_t total = (int64_t)(*power) + bonus;
             *power = total > INT32_MAX ? INT32_MAX : (int32_t)total;
+        } else if (!ruleset_has_spellcasting_ability(s) && spheres > 0) {
+            *power += 5 * spheres + 5;
         }
-        else if (spheres > 0) *power += 5 * spheres + 5;
     }
-    *mana = aow_spell_allocate_power(*power, p->research_percent,
-                                     p->is_ai ? p->ai_difficulty : 0, power_leak_active(s)).mana;
+    int64_t net_mana = (int64_t)aow_spell_allocate_power(*power, p->research_percent,
+                                     p->is_ai ? p->ai_difficulty : 0, power_leak_active(s)).mana
+                       - aow_sim_player_mana_upkeep(s, p);
+    *mana = net_mana > INT32_MAX ? INT32_MAX : (net_mana < INT32_MIN ? INT32_MIN : (int32_t)net_mana);
 }
 void aow_sim_update_city_morale(aow_sim_t *s,aow_sim_city_t *c)
 { aow_city_rules_state_t cs=city_state(s,c); for(size_t i=0;i<s->unit_count;i++) { aow_sim_unit_t *u=&s->units[i]; if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++; } c->morale=aow_city_morale(&cs,(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0); c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier); }
@@ -1410,7 +1476,9 @@ bool aow_sim_end_round(aow_sim_t *s)
         aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
         p->gold=add_income(p->gold,p->gold_income);
         aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,power_leak_active(s));
-        p->mana=add_income(p->mana,p->mana_income);
+        /* Add gross mana from power conversion before the spell upkeep loop below
+         * so active global spell upkeep is never double-subtracted. */
+        p->mana=add_income(p->mana,alloc.mana);
         if(p->researching_spell_id>=0) {
             int32_t surplus=aow_spell_research(&p->research_remaining,alloc.research);
             if(p->research_remaining<=0) {
@@ -1419,11 +1487,10 @@ bool aow_sim_end_round(aow_sim_t *s)
                 char msg[64]; snprintf(msg,sizeof msg,"Researched spell %d",p->researching_spell_id); aow_sim_push_event(s,p->id,AOW_SIM_EV_RESEARCH_DONE,(aow_sim_pos_t){-1,-1,-1},p->researching_spell_id,msg); bit_set(&p->unlocked_spells,index); p->research_pool+=surplus; p->researching_spell_id=-1;
             }
         } else p->research_pool+=alloc.research;
+        /* Physical unit upkeep is gold-based (included in p->gold_income); only
+         * active global spell upkeep (and any future summoned-unit mana upkeep)
+         * drains the mana pool. */
         int64_t unit_upkeep=0;
-        if(s->rules) for(size_t j=0;j<s->unit_count;j++) {
-            aow_sim_unit_t *u=&s->units[j];
-            if(u->owner==p->id && u->hp>0 && u->def_index>=0 && (size_t)u->def_index<s->rules->unit_count && s->rules->units[u->def_index].upkeep>0) unit_upkeep+=s->rules->units[u->def_index].upkeep;
-        }
         for(;;) {
             int64_t total_upkeep=0;
             size_t cancel_ix=SIZE_MAX;
@@ -1455,7 +1522,7 @@ bool aow_sim_end_round(aow_sim_t *s)
         if(!cp) continue;
         if(c->razed) {
             if(c->action==AOW_CITY_REBUILD && --c->production_turns<=0) {
-                c->razed=false; c->action=AOW_CITY_NONE; c->city_size=0;
+                c->razed=false; c->action=AOW_CITY_NONE; c->city_size=1;
                 c->population=100; c->crops=2; c->race_id=c->migration_target_race;
                 c->production_turns=0; c->production_cost_remaining=0;
                 aow_sim_update_city_morale(s,c);

@@ -783,6 +783,23 @@ static bool round_s19(Session *s)
     return true;
 }
 
+static bool test_gapfix_ui_and_economy(aow_ui_session_t *s)
+{
+    CHECK(s->assets[AOW_UI_ASSET_GENERICT].loaded);
+    CHECK(aow_ui_session_start_scenario_vfs(s, "Reign of Chaos.hsm"));
+    CHECK(s->screen == AOW_SCREEN_STRATEGIC);
+    CHECK(s->strategic.stack_id == AOW_SIM_NO_ID);
+    const aow_sim_player_t *p = NULL;
+    for (size_t i = 0; i < s->sim.player_count; ++i)
+        if (s->sim.players[i].id == s->sim.active_player) { p = &s->sim.players[i]; break; }
+    CHECK(p != NULL);
+    CHECK(s->sim.turn == 1);
+    CHECK(p->gold == 175 && p->gold_income == 1);
+    CHECK(p->mana == 15 && p->mana_income == 7);
+    CHECK(aow_ui_session_render(s));
+    return true;
+}
+
 static bool suite(const char *root, const char *capture)
 {
     aow_ui_ctx_t text_ctx = {.ui_scale = 150};
@@ -836,6 +853,7 @@ static bool suite(const char *root, const char *capture)
     cfg.width = 1920;
     cfg.height = 1080;
     CHECK(run(&cfg, music_cues, NULL));
+    CHECK(run(&cfg, test_gapfix_ui_and_economy, NULL));
     return run(&cfg, corpus, NULL);
 }
 

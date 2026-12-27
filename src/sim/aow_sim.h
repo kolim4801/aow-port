@@ -82,7 +82,7 @@ typedef struct {
     aow_sim_bitset_t abilities;
     uint32_t damage_types, protections, immunities, weaknesses;
     uint64_t enchantments;
-    uint8_t movement, transport_capacity;
+    uint8_t movement, transport_capacity, spellcasting_level;
     int32_t vision;
     bool dark_vision, true_sight;
     bool guarding, waiting, acted, moved;
@@ -148,7 +148,7 @@ typedef struct {
     aow_alignment_t alignment;
     bool is_ai, is_independent, alive, defeated, turn_ended;
     uint8_t ai_difficulty, research_percent;
-    int32_t gold, mana, power_income, gold_income, mana_income;
+    int32_t gold, base_gold_income, mana, power_income, gold_income, mana_income;
     int32_t researching_spell_id, research_remaining, research_pool;
     aow_sim_bitset_t unlocked_spells;
     aow_sim_bitset_t active_global_spells;
@@ -330,12 +330,12 @@ uint64_t aow_sim_hash_fnv64(const aow_sim_t *sim);
 void aow_sim_hash_sha256(const aow_sim_t *sim, uint8_t out[32]);
 /* Snapshot bytes are released with aow_free. Autosave settings are restored
  * from snapshots but are excluded from the gameplay digests. */
-/* Internal exact-version wire snapshot (AOWSIM01 v5) for PBEM/network sync and determinism tests;
- * accepts v1, v4, and v5 (persistent disk saves use aow_sim_export_save/import_save). */
+/* Internal exact-version wire snapshot (AOWSIM01 v7) for PBEM/network sync and determinism tests;
+ * accepts v1, v4, v5, v6, and v7 (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size);
 bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
                              const aow_ruleset_t *rules);
-/* Clean-room .sav files embed the full AOWSIM01 v5 snapshot, falling back
+/* Clean-room .sav files embed the full AOWSIM01 v7 snapshot, falling back
  * to map state for legacy .asg saves. */
 bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save);
 bool aow_sim_import_save(aow_sim_t *sim, const aow_save_t *save,
@@ -366,6 +366,9 @@ void aow_sim_check_hex_events(aow_sim_t *sim, int32_t player_id, aow_sim_pos_t p
 void aow_sim_check_turn_events(aow_sim_t *sim);
 bool aow_sim_unit_has_tunneling(const aow_sim_t *sim, const aow_sim_unit_t *u);
 bool aow_sim_unit_is_concealed(const aow_sim_t *sim, const aow_sim_unit_t *u, int32_t viewer_player);
+int32_t aow_sim_unit_gold_upkeep(const aow_sim_t *s, const aow_sim_unit_t *u);
+int32_t aow_sim_player_gold_upkeep(const aow_sim_t *s, const aow_sim_player_t *p);
+int32_t aow_sim_player_mana_upkeep(const aow_sim_t *s, const aow_sim_player_t *p);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);

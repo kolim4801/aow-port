@@ -591,6 +591,7 @@ static void test_economy_magic_rebellion_autosave(void)
     map.structures = aow_calloc(map.structure_count, sizeof(*map.structures));
     CHECK(map.structures);
     map.structures[0].kind = map.structures[1].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].city_size = map.structures[1].city_size = 1;
     map.structures[0].x = 2;
     map.structures[1].x = 3;
     map.structures[2].kind = AOW_STRUCTURE_PRODUCTION;
@@ -602,7 +603,8 @@ static void test_economy_magic_rebellion_autosave(void)
     CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1234, false));
     aow_city_rules_state_t initial_city = {.tier = 0, .crops = 2};
     CHECK(sim.players[0].gold_income == 2 * aow_city_gold_income(&initial_city) +
-          aow_structure_gold_income(AOW_MAP_MINE, true));
+          aow_structure_gold_income(AOW_MAP_MINE, true) -
+          aow_sim_player_gold_upkeep(&sim, &sim.players[0]));
     CHECK(sim.cities[0].mana_bonus == 0 && sim.players[0].power_income == 0);
     sim.cities[0].mana_bonus = 7;
     sim.cities[2].mana_bonus = 3;
@@ -961,7 +963,7 @@ static void test_phase3_world_spells(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
     CHECK(aow_sim_snapshot_export(&sim, &bytes, &size));
-    CHECK(size >= 12 && bytes[8] == 6);
+    CHECK(size >= 12 && bytes[8] == 7);
     CHECK(aow_sim_snapshot_import(&restored, bytes, size, &rules));
     CHECK(restored.hex_overlays[cell] == AOW_HEX_OV_ICE);
     CHECK(restored.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
@@ -2176,9 +2178,58 @@ static void test_city_enchants_usables_and_resurrect(void)
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
 }
 
+static void test_retail_economy_upkeep_parity(void)
+{
+    const char *dir = getenv("AOW_DATA_DIR");
+    if (!dir || !aow_path_is_dir(dir)) return;
+    aow_vfs_t *vfs = aow_vfs_create();
+    CHECK(vfs && aow_vfs_mount_auto(vfs, 0, "data", dir));
+    aow_ruleset_t rules = {0};
+    CHECK(aow_ruleset_load(&rules, vfs, false));
+    char *roc_path = aow_path_join(dir, "Scenario/Custom/Reign of Chaos.hsm");
+    char *keep_path = aow_path_join(dir, "Scenario/Campaign/Halfling1.csm");
+    CHECK(roc_path && keep_path);
+    aow_map_t map = {0};
+    aow_sim_t sim = {0};
+    if (aow_path_is_file(roc_path)) {
+        CHECK(aow_map_load_hsm(roc_path, &map));
+        CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1, false));
+        const aow_sim_player_t *ariod = NULL;
+        for (size_t i = 0; i < sim.player_count; ++i)
+            if (sim.players[i].id == 1) { ariod = &sim.players[i]; break; }
+        CHECK(ariod != NULL);
+        CHECK(ariod->gold == 175);
+        CHECK(ariod->gold_income == 1);
+        CHECK(aow_sim_player_gold_upkeep(&sim, ariod) == 20);
+        CHECK(ariod->power_income == 15);
+        CHECK(ariod->mana_income == 7);
+        aow_sim_unit_t *leader = NULL;
+        for (size_t i = 0; i < sim.unit_count; ++i)
+            if (sim.units[i].id == ariod->leader_unit_id) { leader = &sim.units[i]; break; }
+        CHECK(leader && leader->spellcasting_level == 2);
+        CHECK(aow_sim_unit_gold_upkeep(&sim, leader) == 0);
+        aow_sim_free(&sim); aow_map_free(&map);
+    }
+    if (aow_path_is_file(keep_path)) {
+        CHECK(aow_map_load_hsm(keep_path, &map));
+        CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1, false));
+        const aow_sim_player_t *elric = NULL;
+        for (size_t i = 0; i < sim.player_count; ++i)
+            if (sim.players[i].id == 1) { elric = &sim.players[i]; break; }
+        CHECK(elric != NULL);
+        CHECK(elric->gold == 250 && elric->gold_income == 0);
+        CHECK(elric->mana == 10 && elric->power_income == 10 && elric->mana_income == 5);
+        CHECK(aow_sim_player_gold_upkeep(&sim, elric) == 0);
+        aow_sim_free(&sim); aow_map_free(&map);
+    }
+    aow_free(roc_path); aow_free(keep_path);
+    aow_ruleset_free(&rules); aow_vfs_destroy(vfs);
+}
+
 int main(void)
 
 {
+    test_retail_economy_upkeep_parity();
     test_simultaneous_turn_intercept();
     test_city_enchants_usables_and_resurrect();
     test_tactical_retreat_and_reinforcement_edges();

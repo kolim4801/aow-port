@@ -840,7 +840,7 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
             char line[160];
             snprintf(line,sizeof line,"%s #%u",def && def->name?def->name:"Unit",unit->id);
             aow_ui_draw_text(u,r.x+8,r.y+8,line,text_color);
-            snprintf(line,sizeof line,"HP %d/%d  MP %d/%d",unit->hp,unit->max_hp,unit->mp,unit->max_mp);
+            snprintf(line,sizeof line,"HP %d/%d  MP %d/%d  Upk %dg",unit->hp,unit->max_hp,unit->mp,unit->max_mp,aow_sim_unit_gold_upkeep(&s->sim,unit));
             aow_ui_draw_text(u,r.x+8,r.y+30,line,text_color);
             snprintf(line,sizeof line,"AT %d  DF %d  DM %d  RS %d  Morale %d",unit->stats.attack,unit->stats.defense,unit->stats.damage,unit->stats.resistance,unit->morale);
             aow_ui_draw_text(u,r.x+8,r.y+50,line,text_color);

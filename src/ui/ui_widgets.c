@@ -349,6 +349,39 @@ static void tile_v_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot,
     }
 }
 
+void aow_ui_draw_tiled_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot, aow_rect_t dst)
+{
+    if (!paint(ctx) || !asset || !asset->loaded || dst.w <= 0 || dst.h <= 0) return;
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", asset->sprite_key);
+    aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &asset->library, prefix, slot);
+    if (!sp || !sp->surface.rgba || !sp->surface.width || !sp->surface.height) return;
+    aow_gles2_t *gles2 = ctx->renderer->gles2;
+    aow_scale_filter_t filter = ctx->renderer->config.scale_filter;
+    ctx->renderer->gles2 = NULL;
+    ctx->renderer->config.scale_filter = AOW_FILTER_NEAREST;
+    ctx->renderer->sw_dirty = true;
+    for (int y = dst.y; y < dst.y + dst.h; ) {
+        int height = dst.y + dst.h - y;
+        if ((uint32_t)height > sp->surface.height) height = (int)sp->surface.height;
+        for (int x = dst.x; x < dst.x + dst.w; ) {
+            int width = dst.x + dst.w - x;
+            if ((uint32_t)width > sp->surface.width) width = (int)sp->surface.width;
+            aow_sprite_t tile = *sp;
+            tile.surface.width = (uint32_t)width;
+            tile.surface.height = (uint32_t)height;
+            tile.surface.owned = false;
+            tile.gl_tex = 0;
+            aow_renderer_draw_sprite(ctx->renderer, &tile, (aow_rect_t){x, y, width, height},
+                                     (aow_color_t){255,255,255,255});
+            x += width;
+        }
+        y += height;
+    }
+    ctx->renderer->config.scale_filter = filter;
+    ctx->renderer->gles2 = gles2;
+}
+
 void aow_ui_draw_stone_frame(aow_ui_ctx_t *ctx, aow_ui_asset_t *genericf, aow_rect_t rect, bool greek_key)
 {
     if (!paint(ctx) || rect.w < 8 || rect.h < 8) return;
@@ -725,6 +758,7 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_TBTURNBT] = "Int/TBTurnBt.ILB",
         [AOW_UI_ASSET_SCANWIN] = "Int/ScanWin.ilb",
         [AOW_UI_ASSET_GENERICF] = "Int/GenericF.ILB",
+        [AOW_UI_ASSET_GENERICT] = "Int/GenericT.ilb",
         [AOW_UI_ASSET_SHIELDSM] = "Int/ShieldsM.ILB",
         [AOW_UI_ASSET_EVENTICN] = "Int/EventIcn.ILB",
         [AOW_UI_ASSET_DRAGMENU] = "Int/DragMenu.ILB",
