@@ -113,7 +113,7 @@ bool aow_city_rebellion(aow_rng_t *rng, aow_civil_status_t status)
 {
     if (!rng || (status != AOW_CIVIL_UNRULY && status != AOW_CIVIL_UNREST))
         return false;
-    return aow_rng_next_range_u32(rng, 0, 100) < (status == AOW_CIVIL_UNRULY ? 50u : 10u);
+    return aow_rng_next_range_u32(rng, 0, 100) <= (status == AOW_CIVIL_UNRULY ? 50u : 10u);
 }
 
 uint8_t aow_unit_morale(int32_t baseline, int32_t terrain_modifier,

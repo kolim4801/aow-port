@@ -26,7 +26,7 @@ typedef struct { int32_t x, y, level; } aow_sim_pos_t;
 typedef enum {
     AOW_SIM_EV_SITE_GOLD, AOW_SIM_EV_SITE_MANA, AOW_SIM_EV_SITE_ITEM,
     AOW_SIM_EV_CITY_CAPTURED, AOW_SIM_EV_RESEARCH_DONE, AOW_SIM_EV_PROD_DONE,
-    AOW_SIM_EV_MIGRATE_DONE, AOW_SIM_EV_HERO_LEVELUP
+    AOW_SIM_EV_MIGRATE_DONE, AOW_SIM_EV_HERO_LEVELUP, AOW_SIM_EV_REBELLION
 } aow_sim_event_kind_t;
 typedef struct {
     uint32_t turn;

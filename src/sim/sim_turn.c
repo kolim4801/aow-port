@@ -286,13 +286,18 @@ bool aow_sim_end_round(aow_sim_t *s)
         const aow_race_def_t *race=NULL;
         if(s->rules) for(size_t j=0;j<s->rules->race_count;j++) if(s->rules->races[j].resource.id==c->race_id) { race=&s->rules->races[j]; break; }
         aow_city_rules_state_t cs=city_state(s,c); c->population+=aow_city_growth(&cs,race);
-        if(c->action==AOW_CITY_PRODUCE) {
+        if(!c->anarchy && c->action==AOW_CITY_PRODUCE) {
             int32_t production=10+c->city_size*10; c->production_cost_remaining-=production;
             if(c->production_cost_remaining<=0) { (void)spawn(s,c->owner,c->production_unit_id,(aow_sim_pos_t){c->x,c->y,c->level}); aow_sim_push_event(s,c->owner,AOW_SIM_EV_PROD_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->production_unit_id,"Production complete"); c->action=AOW_CITY_NONE; c->production_turns=0; c->production_cost_remaining=0; }
             else c->production_turns=aow_city_production_turns(c->production_cost_remaining,production);
-        } else if(c->action==AOW_CITY_MIGRATE && --c->migration_turns<=0) { c->race_id=c->migration_target_race; aow_sim_push_event(s,c->owner,AOW_SIM_EV_MIGRATE_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->race_id,"Migration complete"); c->action=AOW_CITY_NONE; c->migration_turns=0; }
+        } else if(!c->anarchy && c->action==AOW_CITY_MIGRATE && --c->migration_turns<=0) { c->race_id=c->migration_target_race; aow_sim_push_event(s,c->owner,AOW_SIM_EV_MIGRATE_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->race_id,"Migration complete"); c->action=AOW_CITY_NONE; c->migration_turns=0; }
         aow_sim_update_city_morale(s,c);
-        if((c->civil_status==AOW_CIVIL_UNRULY || c->civil_status==AOW_CIVIL_UNREST) && aow_city_rebellion(&s->rng,c->civil_status)) c->anarchy=true;
+        if(c->anarchy) {
+            if(c->civil_status==AOW_CIVIL_STABLE || c->civil_status==AOW_CIVIL_CONTENT || c->civil_status==AOW_CIVIL_CHEERFUL) c->anarchy=false;
+        } else if((c->civil_status==AOW_CIVIL_UNRULY || c->civil_status==AOW_CIVIL_UNREST) && aow_city_rebellion(&s->rng,c->civil_status)) {
+            c->anarchy=true; c->action=AOW_CITY_NONE;
+            aow_sim_push_event(s,c->owner,AOW_SIM_EV_REBELLION,(aow_sim_pos_t){c->x,c->y,c->level},0,"City rebellion");
+        }
     }
     size_t total=0, alive=0; int32_t last=-1;
     for(size_t i=0;i<s->player_count;i++) {

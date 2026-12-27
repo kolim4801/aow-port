@@ -494,12 +494,33 @@ static void test_economy_magic_rebellion_autosave(void)
     CHECK(sim.cities[0].morale == 5);
     sim.cities[0].race_id = sim.players[0].race_id + 1;
     relations[1] = -9;
+    sim.cities[0].action = AOW_CITY_PRODUCE;
+    sim.cities[0].production_cost_remaining = 100000;
+    sim.event_count = 0;
     for (unsigned i = 0; i < 100 && !sim.cities[0].anarchy; ++i) {
         CHECK(aow_sim_end_round(&sim));
         CHECK(sim.cities[0].civil_status == AOW_CIVIL_UNRULY);
         CHECK(sim.cities[0].morale == -45);
     }
     CHECK(sim.cities[0].anarchy);
+    CHECK(sim.cities[0].action == AOW_CITY_NONE);
+    CHECK(sim.event_count > 0 && sim.events[sim.event_count - 1].kind == AOW_SIM_EV_REBELLION);
+    sim.cities[0].action = AOW_CITY_PRODUCE;
+    sim.cities[0].production_cost_remaining = 100;
+    sim.cities[0].production_turns = 5;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].anarchy && sim.cities[0].production_cost_remaining == 100);
+    CHECK(sim.cities[0].production_turns == 5);
+    sim.cities[0].action = AOW_CITY_MIGRATE;
+    sim.cities[0].migration_turns = 2;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].anarchy && sim.cities[0].migration_turns == 2);
+    relations[1] = 9;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(!sim.cities[0].anarchy && sim.cities[0].civil_status == AOW_CIVIL_STABLE);
+    CHECK(sim.cities[0].migration_turns == 2);
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].migration_turns == 1);
     rules.races[0].diplomatic_relations = saved_relations;
     if (aow_path_exists(dir)) CHECK(aow_rmdir_recursive(dir));
     sim.autosave_dir = aow_strdup(dir);

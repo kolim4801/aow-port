@@ -373,9 +373,20 @@ static void economy(void)
     CHECK(!aow_city_rebellion(&rng,AOW_CIVIL_STABLE) && rng.state == ref.state);
     CHECK(!aow_city_rebellion(&rng,AOW_CIVIL_CONTENT) && rng.state == ref.state);
     for (int i = 0; i < 100; ++i) {
-        CHECK(aow_city_rebellion(&rng,AOW_CIVIL_UNRULY) == (aow_rng_next_range_u32(&ref,0,100)<50));
-        CHECK(aow_city_rebellion(&rng,AOW_CIVIL_UNREST) == (aow_rng_next_range_u32(&ref,0,100)<10));
+        CHECK(aow_city_rebellion(&rng,AOW_CIVIL_UNRULY) == (aow_rng_next_range_u32(&ref,0,100)<=50));
+        CHECK(aow_city_rebellion(&rng,AOW_CIVIL_UNREST) == (aow_rng_next_range_u32(&ref,0,100)<=10));
         CHECK(rng.state == ref.state);
+    }
+    for (uint32_t boundary = 10; boundary <= 50; boundary += 40) {
+        bool found = false;
+        for (uint32_t seed = 0; seed < 10000 && !found; ++seed) {
+            rng = seeded(seed); ref = rng;
+            if (aow_rng_next_range_u32(&ref,0,100) == boundary) {
+                CHECK(aow_city_rebellion(&rng, boundary == 10 ? AOW_CIVIL_UNREST : AOW_CIVIL_UNRULY));
+                found = true;
+            }
+        }
+        CHECK(found);
     }
     CHECK(aow_unit_morale(60,10,-40,false) == 30);
     CHECK(aow_unit_morale(10,-10,-80,false) == 0);
