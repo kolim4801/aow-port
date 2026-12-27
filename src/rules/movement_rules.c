@@ -175,7 +175,7 @@ uint8_t aow_movement_cost(uint8_t capabilities, aow_movement_tile_t from,
     static const uint8_t bits[8] = {AOW_MOVE_WALK,AOW_MOVE_FLY,AOW_MOVE_SWIM,AOW_MOVE_FORESTRY,
         AOW_MOVE_CAVE,AOW_MOVE_MOUNTAIN,AOW_MOVE_LAVA,AOW_MOVE_TUNNEL};
     (void)from;
-    if (to.overlay >= 13) return AOW_MOVE_IMPASSABLE;
+    if (to.terrain == 15 || to.overlay >= 13) return AOW_MOVE_IMPASSABLE;
     bool road = to.road || to.overlay == 5;
     for (unsigned i=0;i<8;i++) if (capabilities & bits[i]) {
         uint8_t c=terrain_cost(bits[i],to.terrain,to.overlay);
@@ -191,7 +191,7 @@ uint8_t aow_movement_cost(uint8_t capabilities, aow_movement_tile_t from,
     else if ((capabilities & AOW_MOVE_FLY || mods.wind_walking) && mods.enemy_air_mastery && !mods.air_mastery && cost>0)
         cost=(uint8_t)(cost>126?254:cost*2);
     if (mods.pathfinding && cost>2) cost=(uint8_t)(cost-1);
-    if (mods.slow) cost=(uint8_t)(cost+2);
+    if (mods.slow && cost>0) cost=(uint8_t)(cost>252?254:cost+2);
     return cost;
 }
 

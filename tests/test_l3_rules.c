@@ -397,6 +397,21 @@ static void movement(void)
     CHECK(aow_movement_cost(AOW_MOVE_WALK,from,to,mods) == 3);
     mods.slow = true;
     CHECK(aow_movement_cost(AOW_MOVE_WALK,from,to,mods) == 5);
+    mods = (aow_movement_modifiers_t){.slow=true};
+    CHECK(aow_movement_cost(AOW_MOVE_WALK,from,to,mods) == 6);
+    to.terrain = 0;
+    CHECK(aow_movement_cost(AOW_MOVE_WALK,from,to,mods) == AOW_MOVE_IMPASSABLE);
+    to = from;
+    mods.enemy_air_mastery = true;
+    CHECK(aow_movement_cost(AOW_MOVE_FLY,from,to,mods) == 10);
+    to.overlay = 3;
+    CHECK(aow_movement_cost(AOW_MOVE_FLY,from,to,mods) == 18);
+    to = (aow_movement_tile_t){.terrain=15};
+    CHECK(aow_movement_cost(AOW_MOVE_WALK,from,to,mods) == AOW_MOVE_IMPASSABLE);
+    CHECK(aow_movement_cost(AOW_MOVE_FLY,from,to,mods) == AOW_MOVE_IMPASSABLE);
+    to.overlay = 1;
+    to.bridge = true;
+    CHECK(aow_movement_cost(255,from,to,mods) == AOW_MOVE_IMPASSABLE);
 }
 
 static void vision(void)
