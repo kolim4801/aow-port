@@ -880,11 +880,17 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+144,side_w-20,24},info,(aow_color_t){246,235,201,255});
         }
     }
+    if (u->mouse_valid) {
+        aow_ui_tooltip(u,(aow_rect_t){gold_x,map_pane_h+12,res_w,26},"Gold Treasury & Income/Turn");
+        aow_ui_tooltip(u,(aow_rect_t){mana_x,map_pane_h+12,res_w,26},"Mana Pool & Income/Turn");
+    }
+    static const char *const filter_tips[]={"Toggle Terrain","Toggle Cities","Toggle Units"};
     for (int i=0;i<3;i++) {
 
         aow_rect_t button={wm_rect.x+side_w-22,wm_rect.y+42+i*20,15,15};
         uint8_t bit=(uint8_t)(1u << i);
         if (aow_ui_button(u,button,"")) st->map.minimap_filters ^= bit;
+        aow_ui_tooltip(u,button,filter_tips[i]);
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SCANWIN],(uint32_t)(8+i*2+((st->map.minimap_filters & bit)!=0)),button);
     }
     static const char *const layer_names[]={"Surface","Caverns","Depths"};
@@ -916,7 +922,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
         strategic_font_label(s,AOW_UI_ASSET_FONT_SMALL,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
+        aow_ui_tooltip(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Fortify stack (+2 Defense)");
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
+        aow_ui_tooltip(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Defer stack until later this turn");
         bool points=lead->hero_index>=0 && (size_t)lead->hero_index<s->sim.hero_count &&
                     s->sim.heroes[lead->hero_index].skill_points>0;
         aow_rect_t hero_button={ev_rect.x+144,ev_rect.y+ev_rect.h-88,62,26};
@@ -938,28 +946,36 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         st->pause_menu_open=false;
         u->clicked=false;
     }
+    aow_ui_tooltip(u,(aow_rect_t){4,map_pane_h+5,39,38},"Game Menu (Esc)");
     if (tb->loaded) (void)aow_ui_draw_asset_slot(u,tb,u->down?12:9,(aow_rect_t){4,map_pane_h+5,39,38});
     aow_rect_t grid_rect={52,map_pane_h+10,tab_w,26};
     aow_rect_t layer_rect={52+4*tab_w,map_pane_h+10,tab_w,26};
     if (aow_ui_button(u,grid_rect,"Grid")) st->show_grid=!st->show_grid;
     aow_ui_tooltip(u,grid_rect,"Toggle hex grid");
     if (aow_ui_button(u,(aow_rect_t){52+tab_w,map_pane_h+10,tab_w,26},"Realm")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_HERO); }
+    aow_ui_tooltip(u,(aow_rect_t){52+tab_w,map_pane_h+10,tab_w,26},"Heroes & Realm Overview");
     if (aow_ui_button(u,(aow_rect_t){52+2*tab_w,map_pane_h+10,tab_w,26},"Magic")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Pagef1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK); }
+    aow_ui_tooltip(u,(aow_rect_t){52+2*tab_w,map_pane_h+10,tab_w,26},"Spellbook & Research");
     if (aow_ui_button(u,(aow_rect_t){52+3*tab_w,map_pane_h+10,tab_w,26},"Relations")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY); }
+    aow_ui_tooltip(u,(aow_rect_t){52+3*tab_w,map_pane_h+10,tab_w,26},"Diplomacy & Alignment");
     if (aow_ui_button(u,layer_rect,"Layer") && s->sim.map.level_count) { s->sim.map.viewed_layer=(uint8_t)((s->sim.map.viewed_layer+1)%s->sim.map.level_count); aow_ui_session_sync_music_cue(s); }
     aow_ui_tooltip(u,layer_rect,"Cycle map layer");
     aow_rect_t next_rect={(int)w-86,map_pane_h+5,26,38};
     if (aow_ui_button(u,next_rect,tb->loaded?"":">")) {
         size_t start=0;
         for (size_t i=0;i<s->sim.stack_count;i++) if (s->sim.stacks[i].id==st->stack_id) { start=i+1; break; }
-        for (size_t i=0;i<s->sim.stack_count;i++) {
+        bool found=false;
+        for (int pass=0;pass<2 && !found;pass++) for (size_t i=0;i<s->sim.stack_count;i++) {
             aow_sim_stack_t *next=&s->sim.stacks[(start+i)%s->sim.stack_count];
-            if (next->owner==s->sim.active_player) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; if (next->level>=0 && next->level<s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)next->level; aow_ui_session_sync_music_cue(s); pan_center_hex(&s->renderer.camera,next->x,next->y,false); break; }
+            aow_sim_unit_t *next_lead=strategic_lead(s,next);
+            if (next->owner==s->sim.active_player && next->unit_count>0 && (pass || (next_lead && next_lead->mp>0))) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; if (next->level>=0 && next->level<s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)next->level; aow_ui_session_sync_music_cue(s); pan_center_hex(&s->renderer.camera,next->x,next->y,false); found=true; break; }
         }
     }
+    aow_ui_tooltip(u,next_rect,"Next Stack with Moves (Space)");
     if (draw && tb->loaded && !aow_ui_draw_asset_slot(u,tb,u->down?4:3,next_rect))
         aow_ui_draw_label(u,next_rect,">",(aow_color_t){246,235,201,255});
     bool end_turn=aow_ui_button(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},s->assets[AOW_UI_ASSET_TBTURNBT].loaded?"":"End");
+    aow_ui_tooltip(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},"End Turn (Ctrl+Enter)");
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_TBTURNBT],(uint32_t)(s->frame_count%16),(aow_rect_t){(int)w-50,map_pane_h+5,41,38});
     if (end_turn && p) {
         int32_t old=s->sim.active_player;

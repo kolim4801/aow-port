@@ -587,11 +587,19 @@ void aow_ui_draw_tooltip(aow_ui_ctx_t *c)
     if (!paint(c) || c->modal_open || !c->tooltip[0]) return;
     int w = (int)c->renderer->framebuffer.width, h = (int)c->renderer->framebuffer.height;
     int offset = aow_ui_scaled(c, 16);
-    aow_rect_t r = {0, 0, bound(aow_ui_scaled(c, 12 + 8 * (int)strlen(c->tooltip)), 0, w),
-                    bound(aow_ui_scaled(c, 24), 0, h)};
+    int max_width = w > 8 ? w - 8 : 0;
+    int min_width = w >= 40 ? bound(aow_ui_scaled(c, 40), 0, max_width) : 0;
+    aow_rect_t r = {0, 0, bound((int64_t)aow_ui_measure_text(c, NULL, c->tooltip) + offset, min_width, max_width),
+                    bound(aow_ui_scaled(c, 22), 0, h > 4 ? h - 4 : 0)};
     r.x = c->mouse_valid ? bound((int64_t)c->mouse_x + offset, 0, w-r.w) : (w-r.w)/2;
     r.y = c->mouse_valid ? bound((int64_t)c->mouse_y + offset, 0, h-r.h) : h-r.h;
-    aow_ui_draw_banner(c, r, c->tooltip);
+    aow_rect_t shadow = {bound((int64_t)r.x + 2, 0, w), bound((int64_t)r.y + 2, 0, h), r.w, r.h};
+    shadow.w = bound(shadow.w, 0, w - shadow.x);
+    shadow.h = bound(shadow.h, 0, h - shadow.y);
+    aow_renderer_fill_rect(c->renderer, shadow, (aow_color_t){0, 0, 0, 110});
+    aow_renderer_fill_rect(c->renderer, r, (aow_color_t){30, 28, 22, 235});
+    aow_soft_stroke_rect(&c->renderer->framebuffer, r, (aow_color_t){200, 175, 110, 255});
+    aow_ui_draw_label(c, r, c->tooltip, (aow_color_t){246, 235, 201, 255});
 }
 
 const char *aow_ui_tr(const aow_ui_session_t *s, const char *key)
