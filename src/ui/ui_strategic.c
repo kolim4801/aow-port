@@ -233,6 +233,7 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
 void aow_ui_strategic_free(aow_ui_session_t *s)
 {
     if (!s) return;
+    s->strategic.req_count = 0;
     s->strategic.modal_fade = 0.0f;
     for (size_t i = 0; i < AOW_LAYER_COUNT; ++i) {
         aow_free(s->strategic.map.layers[i]);
@@ -961,66 +962,84 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if (aow_ui_button(u,layer_rect,"Layer") && s->sim.map.level_count) { s->sim.map.viewed_layer=(uint8_t)((s->sim.map.viewed_layer+1)%s->sim.map.level_count); aow_ui_session_sync_music_cue(s); }
     aow_ui_tooltip(u,layer_rect,"Cycle map layer");
     aow_rect_t next_rect={(int)w-86,map_pane_h+5,26,38};
-    if (aow_ui_button(u,next_rect,tb->loaded?"":">")) {
-        size_t start=0;
-        for (size_t i=0;i<s->sim.stack_count;i++) if (s->sim.stacks[i].id==st->stack_id) { start=i+1; break; }
-        bool found=false;
-        for (int pass=0;pass<2 && !found;pass++) for (size_t i=0;i<s->sim.stack_count;i++) {
-            aow_sim_stack_t *next=&s->sim.stacks[(start+i)%s->sim.stack_count];
-            aow_sim_unit_t *next_lead=strategic_lead(s,next);
-            if (next->owner==s->sim.active_player && next->unit_count>0 && (pass || (next_lead && next_lead->mp>0))) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; if (next->level>=0 && next->level<s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)next->level; aow_ui_session_sync_music_cue(s); pan_center_hex(&s->renderer.camera,next->x,next->y,false); found=true; break; }
-        }
-    }
+    bool next_unit=aow_ui_button(u,next_rect,tb->loaded?"":">");
     aow_ui_tooltip(u,next_rect,"Next Stack with Moves (Space)");
     if (draw && tb->loaded && !aow_ui_draw_asset_slot(u,tb,u->down?4:3,next_rect))
         aow_ui_draw_label(u,next_rect,">",(aow_color_t){246,235,201,255});
     bool end_turn=aow_ui_button(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},s->assets[AOW_UI_ASSET_TBTURNBT].loaded?"":"End");
     aow_ui_tooltip(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},"End Turn (Ctrl+Enter)");
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_TBTURNBT],(uint32_t)(s->frame_count%16),(aow_rect_t){(int)w-50,map_pane_h+5,41,38});
-    if (end_turn && p) {
-        int32_t old=s->sim.active_player;
-        strategic_command(s,AOW_CMD_END_TURN,0,(aow_sim_pos_t){0});
-        unsigned loops=0;
-        while (!s->sim.game_over && !s->sim.battle.active && loops++<32) {
-            aow_sim_player_t *now=strategic_player(s);
-            if (!now || !now->is_ai || !s->ai_hook.run_strategic_turn) break;
-            if (!s->ai_hook.run_strategic_turn(&s->sim,now->id,s->config.smart_ai,s->ai_hook.user)) break;
-        }
-        if (s->sim.game_over) aow_ui_session_set_screen(s,AOW_SCREEN_VICTORY);
-        else if (s->sim.battle.active) {
-            if (s->vfs && !s->sim.battle.has_map) {
-                const aow_sim_stack_t *battle_stack = strategic_stack(s, s->sim.battle.defender.stack_id);
-                if (!battle_stack) battle_stack = strategic_stack(s, s->sim.battle.attacker.stack_id);
-                int32_t battle_layer = battle_stack ? battle_stack->level : (int32_t)s->sim.map.viewed_layer;
-                const char *path = s->sim.battle.wall_type == AOW_WALL_STONE ? "TCMaps/CiyW2.HSM" :
-                                   s->sim.battle.wall_type == AOW_WALL_WOOD ? "TCMaps/CiyW1.HSM" :
-                                   battle_layer > 0 ? "TCMaps/CaveE000.hsm" : "TCMaps/Blank000.HSM";
-                uint8_t *data = NULL;
-                size_t size = 0;
-                aow_map_t arena = {0};
-                if (aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL) &&
-                    aow_map_load_hsm_memory(data, size, &arena)) {
-                    if (arena.level_count && arena.levels[0].hexes) {
-                        const aow_map_level_t *level = &arena.levels[0];
-                        uint32_t height = level->height < AOW_SIM_TACTICAL_HEIGHT ? level->height : AOW_SIM_TACTICAL_HEIGHT;
-                        uint32_t width = level->width < AOW_SIM_TACTICAL_WIDTH ? level->width : AOW_SIM_TACTICAL_WIDTH;
-                        memset(s->sim.battle.terrain, 0, sizeof s->sim.battle.terrain);
-                        for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
-                            s->sim.battle.terrain[y][x] = (uint8_t)level->hexes[(size_t)y * level->width + x].terrain_id;
-                        s->sim.battle.has_map = true;
-                    }
-                }
-                aow_free(data);
-                aow_map_free(&arena);
+    uint8_t requests[16], req_total=0;
+    if (!draw && !block_background) {
+        req_total=st->req_count;
+        memcpy(requests,st->req_queue,req_total);
+        st->req_count=0;
+    }
+    for (unsigned req_i=0; req_i<(unsigned)req_total+2; ++req_i) {
+        uint8_t request=req_i<req_total ? requests[req_i] : req_i==req_total ? (next_unit ? 1 : 0) : (end_turn ? 4 : 0);
+        if (request==1) {
+            aow_ui_session_play_ui_sfx(s,"Sfx/Int/Center.WAV");
+            size_t start=0;
+            for (size_t i=0;i<s->sim.stack_count;i++) if (s->sim.stacks[i].id==st->stack_id) { start=i+1; break; }
+            bool found=false;
+            for (int pass=0;pass<2 && !found;pass++) for (size_t i=0;i<s->sim.stack_count;i++) {
+                aow_sim_stack_t *next=&s->sim.stacks[(start+i)%s->sim.stack_count];
+                aow_sim_unit_t *next_lead=strategic_lead(s,next);
+                if (next->owner==s->sim.active_player && next->unit_count>0 && (pass || (next_lead && next_lead->mp>0))) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; if (next->level>=0 && next->level<s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)next->level; aow_ui_session_sync_music_cue(s); pan_center_hex(&s->renderer.camera,next->x,next->y,false); found=true; break; }
             }
-            aow_ui_session_set_screen(s,AOW_SCREEN_TACTICAL);
+            stack=strategic_stack(s,st->stack_id);
+            lead=strategic_lead(s,stack);
+        } else if ((request==2 || request==3) && stack && lead) {
+            strategic_command(s,request==2 ? AOW_CMD_GUARD : AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
+        } else if (request==4 && (p=strategic_player(s))) {
+            int32_t old=s->sim.active_player;
+            strategic_command(s,AOW_CMD_END_TURN,0,(aow_sim_pos_t){0});
+            unsigned loops=0;
+            while (!s->sim.game_over && !s->sim.battle.active && loops++<32) {
+                aow_sim_player_t *now=strategic_player(s);
+                if (!now || !now->is_ai || !s->ai_hook.run_strategic_turn) break;
+                if (!s->ai_hook.run_strategic_turn(&s->sim,now->id,s->config.smart_ai,s->ai_hook.user)) break;
+            }
+            if (s->sim.game_over) aow_ui_session_set_screen(s,AOW_SCREEN_VICTORY);
+            else if (s->sim.battle.active) {
+                if (s->vfs && !s->sim.battle.has_map) {
+                    const aow_sim_stack_t *battle_stack = strategic_stack(s, s->sim.battle.defender.stack_id);
+                    if (!battle_stack) battle_stack = strategic_stack(s, s->sim.battle.attacker.stack_id);
+                    int32_t battle_layer = battle_stack ? battle_stack->level : (int32_t)s->sim.map.viewed_layer;
+                    const char *path = s->sim.battle.wall_type == AOW_WALL_STONE ? "TCMaps/CiyW2.HSM" :
+                                       s->sim.battle.wall_type == AOW_WALL_WOOD ? "TCMaps/CiyW1.HSM" :
+                                       battle_layer > 0 ? "TCMaps/CaveE000.hsm" : "TCMaps/Blank000.HSM";
+                    uint8_t *data = NULL;
+                    size_t size = 0;
+                    aow_map_t arena = {0};
+                    if (aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL) &&
+                        aow_map_load_hsm_memory(data, size, &arena)) {
+                        if (arena.level_count && arena.levels[0].hexes) {
+                            const aow_map_level_t *level = &arena.levels[0];
+                            uint32_t height = level->height < AOW_SIM_TACTICAL_HEIGHT ? level->height : AOW_SIM_TACTICAL_HEIGHT;
+                            uint32_t width = level->width < AOW_SIM_TACTICAL_WIDTH ? level->width : AOW_SIM_TACTICAL_WIDTH;
+                            memset(s->sim.battle.terrain, 0, sizeof s->sim.battle.terrain);
+                            for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
+                                s->sim.battle.terrain[y][x] = (uint8_t)level->hexes[(size_t)y * level->width + x].terrain_id;
+                            s->sim.battle.has_map = true;
+                        }
+                    }
+                    aow_free(data);
+                    aow_map_free(&arena);
+                }
+                aow_ui_session_set_screen(s,AOW_SCREEN_TACTICAL);
+            }
+            else if (s->mp_config.hotseat_handover && old!=s->sim.active_player) {
+                s->handover=(aow_hotseat_handover_t){.turn_number=s->sim.turn,
+                    .outgoing_player=(uint8_t)old,.incoming_player=(uint8_t)s->sim.active_player,
+                    .pending=true,.hide_fog_of_war=true};
+                aow_ui_session_set_screen(s,AOW_SCREEN_HOTSEAT_HANDOVER);
+            }
+            stack=strategic_stack(s,st->stack_id);
+            lead=strategic_lead(s,stack);
+            if (s->screen != AOW_SCREEN_STRATEGIC || old != s->sim.active_player) break;
         }
-        else if (s->mp_config.hotseat_handover && old!=s->sim.active_player) {
-            s->handover=(aow_hotseat_handover_t){.turn_number=s->sim.turn,
-                .outgoing_player=(uint8_t)old,.incoming_player=(uint8_t)s->sim.active_player,
-                .pending=true,.hide_fog_of_war=true};
-            aow_ui_session_set_screen(s,AOW_SCREEN_HOTSEAT_HANDOVER);
-        }
+        if (s->screen != AOW_SCREEN_STRATEGIC) break;
     }
     int mx=u->clicked?u->click_x:u->mouse_x, my=u->clicked?u->click_y:u->mouse_y;
     if (!draw && !block_background && st->show_minimap && (u->clicked || (u->down && u->mouse_valid &&
@@ -1244,6 +1263,8 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (s->status_until_ms>aow_time_ms())
             aow_ui_draw_label(u,(aow_rect_t){box.x+12,box.y+bh-24,bw-24,18},s->status,(aow_color_t){255,220,140,255});
     }
+    if (!st->pause_menu_open && s->status_until_ms>aow_time_ms())
+        aow_ui_draw_label(u,(aow_rect_t){map_inner.x+12,map_inner.y+12,240,24},s->status,(aow_color_t){255,220,140,255});
     if (!draw) {
         if (st->pause_menu_open || st->inspect_open) {
             st->modal_fade += 0.20f;

@@ -63,6 +63,7 @@ typedef struct {
     uint32_t seat_id;
     uint64_t tick;
     int32_t x, y;
+    bool has_pos;
     float dx, dy;
     int32_t q, r, layer;
     float zoom;

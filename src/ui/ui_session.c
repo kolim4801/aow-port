@@ -244,8 +244,17 @@ bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
     while (aow_input_pop_action(&s->input, &action)) {
         switch (action.type) {
         case AOW_INPUT_ACTION_SCREENSHOT: s->capture_requested = true; break;
-        case AOW_INPUT_ACTION_QUICKSAVE: (void)aow_ui_session_quicksave(s); break;
-        case AOW_INPUT_ACTION_QUICKLOAD: (void)aow_ui_session_quickload(s); break;
+        case AOW_INPUT_ACTION_QUICKSAVE:
+        case AOW_INPUT_ACTION_QUICKLOAD: {
+            bool save = action.type == AOW_INPUT_ACTION_QUICKSAVE;
+            bool ok = save ? aow_ui_session_quicksave(s) : aow_ui_session_quickload(s);
+            snprintf(s->status, sizeof s->status, "%s", save ?
+                     (ok ? "Game saved" : "Cannot save game") :
+                     (ok ? "Game loaded" : "Cannot load saved game"));
+            s->status_until_ms = aow_time_ms() + 3000;
+            if (ok) aow_ui_session_play_ui_sfx(s, "Sfx/Int/Btn1.WAV");
+            break;
+        }
         case AOW_INPUT_ACTION_TOGGLE_MINIMAP: s->strategic.show_minimap = !s->strategic.show_minimap; break;
         case AOW_INPUT_ACTION_TOGGLE_LAYER:
             if (s->has_sim && s->sim.map.level_count > 0) {
@@ -253,8 +262,31 @@ bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
                 aow_ui_session_sync_music_cue(s);
             }
             break;
-        case AOW_INPUT_ACTION_ZOOM_IN: aow_camera_zoom_at(&s->renderer.camera, s->renderer.camera.target_zoom * 1.2, action.x, action.y, false); break;
-        case AOW_INPUT_ACTION_ZOOM_OUT: aow_camera_zoom_at(&s->renderer.camera, s->renderer.camera.target_zoom / 1.2, action.x, action.y, false); break;
+        case AOW_INPUT_ACTION_ZOOM_IN:
+        case AOW_INPUT_ACTION_ZOOM_OUT: {
+            aow_camera_t *cam = &s->renderer.camera;
+            double x = action.x, y = action.y;
+            if (!action.has_pos) {
+                x = cam->viewport_x + cam->viewport_w * 0.5;
+                y = cam->viewport_y + cam->viewport_h * 0.5;
+            }
+            aow_camera_zoom_at(cam, action.type == AOW_INPUT_ACTION_ZOOM_IN ?
+                               cam->target_zoom * 1.2 : cam->target_zoom / 1.2, x, y, false);
+            break;
+        }
+        case AOW_INPUT_ACTION_NEXT_UNIT:
+        case AOW_INPUT_ACTION_GUARD:
+        case AOW_INPUT_ACTION_WAIT:
+        case AOW_INPUT_ACTION_END_TURN:
+            if (s->screen == AOW_SCREEN_STRATEGIC && s->has_sim &&
+                !s->strategic.pause_menu_open && !s->strategic.inspect_open) {
+                if (s->strategic.req_count < 16)
+                    s->strategic.req_queue[s->strategic.req_count++] =
+                        action.type == AOW_INPUT_ACTION_NEXT_UNIT ? 1 :
+                        action.type == AOW_INPUT_ACTION_GUARD ? 2 :
+                        action.type == AOW_INPUT_ACTION_WAIT ? 3 : 4;
+            }
+            break;
         case AOW_INPUT_ACTION_ZOOM_SET: aow_camera_zoom_at(&s->renderer.camera, action.zoom, action.x, action.y, false); break;
         case AOW_INPUT_ACTION_PAN_DELTA: aow_camera_pan(&s->renderer.camera, action.dx, action.dy, false); break;
         case AOW_INPUT_ACTION_TOGGLE_RADIAL:

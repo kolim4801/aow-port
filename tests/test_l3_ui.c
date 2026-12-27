@@ -100,6 +100,34 @@ static bool wheel_zoom(Session *s)
     return true;
 }
 
+static bool queued_actions(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    aow_camera_t *cam = &s->renderer.camera;
+    cam->smooth_speed = 0;
+    for (int positioned = 0; positioned < 2; ++positioned) {
+        aow_camera_t expected = *cam;
+        double x = positioned ? 0 : cam->viewport_x + cam->viewport_w * 0.5;
+        double y = positioned ? 0 : cam->viewport_y + cam->viewport_h * 0.5;
+        aow_camera_zoom_at(&expected, cam->target_zoom * 1.2, x, y, false);
+        aow_input_action_t a = {.type = AOW_INPUT_ACTION_ZOOM_IN,
+            .mode = s->input.mode, .source = AOW_INPUT_SOURCE_KBM, .has_pos = positioned != 0};
+        CHECK(aow_input_push_action(&s->input, &a) && frame(s));
+        CHECK(fabs(cam->target_x - expected.target_x) < 1e-9 &&
+              fabs(cam->target_y - expected.target_y) < 1e-9);
+    }
+    for (size_t i = 0; i < s->sim.player_count; ++i)
+        s->sim.players[i].is_ai = false;
+    s->mp_config.hotseat_handover = false;
+    int32_t old = s->sim.active_player;
+    s->strategic.req_queue[0] = s->strategic.req_queue[1] = 4;
+    s->strategic.req_count = 2;
+    aow_ui_strategic_update(s);
+    CHECK(s->screen == AOW_SCREEN_STRATEGIC && s->sim.active_player != old &&
+          s->strategic.req_count == 0);
+    return true;
+}
+
 static bool move_glide(Session *s)
 {
     CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
@@ -218,7 +246,9 @@ static bool flow(Session *s)
     CHECK(action(s, AOW_INPUT_ACTION_TOGGLE_MINIMAP, AOW_INPUT_SOURCE_KBM));
     CHECK(s->strategic.show_minimap != minimap);
     double zoom = s->renderer.camera.target_zoom;
-    CHECK(action(s, AOW_INPUT_ACTION_ZOOM_IN, AOW_INPUT_SOURCE_KBM));
+    aow_input_action_t zoom_action = {.type = AOW_INPUT_ACTION_ZOOM_IN,
+        .mode = s->input.mode, .source = AOW_INPUT_SOURCE_KBM, .x = 0, .y = 0};
+    CHECK(aow_input_push_action(&s->input, &zoom_action) && frame(s));
     CHECK(s->renderer.camera.target_zoom > zoom);
     for (int i = AOW_SCREEN_CITY; i <= AOW_SCREEN_HERO; ++i)
         CHECK(screen(s, (aow_ui_screen_t)i));
@@ -537,6 +567,7 @@ static bool suite(const char *root, const char *capture)
     CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, layer_switcher, NULL));
     CHECK(run(&cfg, wheel_zoom, NULL));
+    CHECK(run(&cfg, queued_actions, NULL));
     CHECK(run(&cfg, move_glide, NULL));
     CHECK(run(&cfg, flow, NULL));
     CHECK(remove(capture) == 0);

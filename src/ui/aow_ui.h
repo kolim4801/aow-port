@@ -214,6 +214,7 @@ typedef struct {
     aow_rect_t minimap_rect;
     bool show_minimap, show_grid, pause_menu_open;
     bool inspect_open;
+    uint8_t req_queue[16]; uint8_t req_count;
     float modal_fade;
     aow_sim_pos_t inspect_pos;
     int32_t inspect_x, inspect_y;
