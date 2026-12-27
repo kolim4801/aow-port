@@ -51,15 +51,18 @@ bool aow_vfs_normalize_path(const char *input, char *out, size_t out_cap)
     return used != 0;
 }
 
-static char *normalized(const char *path)
+static char *normalized_buf(const char *path, char *stack, size_t stack_cap, bool *heap_owned)
 {
     if (!path) return NULL;
-    size_t cap = strlen(path) + 1;
-    char *copy = aow_malloc(cap);
+    size_t len = strlen(path);
+    bool heap = len >= stack_cap;
+    size_t cap = heap ? len + 1 : stack_cap;
+    char *copy = heap ? aow_malloc(cap) : stack;
     if (!aow_vfs_normalize_path(path, copy, cap)) {
-        aow_free(copy);
+        if (heap) aow_free(copy);
         return NULL;
     }
+    *heap_owned = heap;
     return copy;
 }
 
@@ -133,7 +136,8 @@ static bool add_file(layer_t *layer, const char *path, const char *disk, uint64_
 {
     file_t *file = aow_malloc(sizeof *file);
     if (!file) return false;
-    file->path = normalized(path);
+    bool heap_norm = false;
+    file->path = normalized_buf(path, NULL, 0, &heap_norm);
     file->disk = disk ? aow_strdup(disk) : NULL;
     file->size = size;
     if (!file->path || (disk && !file->disk) ||
@@ -246,7 +250,8 @@ static bool mount_layer(aow_vfs_t *vfs, unsigned index, const char *name,
 {
     layer_t next = {.zip = zip, .kind = zip ? AOW_VFS_LAYER_ZIP : AOW_VFS_LAYER_DIR};
     aow_hashmap_init(&next.files, free_file);
-    next.name = normalized(name);
+    bool heap_norm = false;
+    next.name = normalized_buf(name, NULL, 0, &heap_norm);
     if (!next.name || !(zip ? index_zip(&next) : index_dir(&next, dir, "")) ||
         (index && !(zip ? aow_zip_archive_sha256(zip, &next.fingerprint)
                        : fingerprint_dir(&next)))) {
@@ -320,7 +325,9 @@ unsigned aow_vfs_mount_mods_dir(aow_vfs_t *vfs, const char *mods_dir,
 static const file_t *lookup(const aow_vfs_t *vfs, const char *path, unsigned *index)
 {
     if (!vfs) return NULL;
-    char *key = normalized(path);
+    char norm_buf[256];
+    bool heap_norm = false;
+    char *key = normalized_buf(path, norm_buf, sizeof norm_buf, &heap_norm);
     if (!key) return NULL;
     const file_t *file = NULL;
     for (unsigned i = AOW_VFS_MAX_LAYERS; i-- > 0;) {
@@ -330,7 +337,7 @@ static const file_t *lookup(const aow_vfs_t *vfs, const char *path, unsigned *in
             break;
         }
     }
-    aow_free(key);
+    if (heap_norm) aow_free(key);
     return file;
 }
 
@@ -371,7 +378,10 @@ bool aow_vfs_list(const aow_vfs_t *vfs, const char *prefix, aow_vfs_list_t *out)
     *out = (aow_vfs_list_t){0};
     if (!vfs) return false;
     char *filter = NULL;
-    if (prefix && *prefix && !(filter = normalized(prefix))) return false;
+    char norm_buf[256];
+    bool heap_norm = false;
+    if (prefix && *prefix &&
+        !(filter = normalized_buf(prefix, norm_buf, sizeof norm_buf, &heap_norm))) return false;
     aow_hashmap_t seen;
     aow_hashmap_init(&seen, NULL);
     size_t capacity = 0;
@@ -400,7 +410,7 @@ bool aow_vfs_list(const aow_vfs_t *vfs, const char *prefix, aow_vfs_list_t *out)
     ok = true;
 done:
     aow_hashmap_destroy(&seen);
-    aow_free(filter);
+    if (heap_norm) aow_free(filter);
     if (!ok) aow_vfs_list_free(out);
     return ok;
 }
