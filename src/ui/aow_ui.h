@@ -241,6 +241,12 @@ typedef struct {
     size_t render_path_cap;
     size_t cell_cap;
     uint32_t unit_id, target_id;
+    uint32_t move_unit_id;
+    double move_from_x, move_from_y, move_to_x, move_to_y;
+    float move_t;
+    bool move_active;
+    uint32_t flash_unit_id;
+    uint8_t flash_frames;
     aow_sim_pos_t hover;
     aow_sim_bitset_t highlights;
     int log_scroll;

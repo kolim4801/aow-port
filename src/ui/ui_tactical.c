@@ -228,6 +228,12 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
             .is_leader=u->is_leader || u->hero_index>=0,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
             .hp_max=8,.mp_max=8,.stack_count=1,.sprite_key=resolve_unit_sprite_key(s, u)};
+        if (t->move_active && u->id==t->move_unit_id) {
+            float remaining=1.0f-t->move_t;
+            double inv=(double)(remaining*remaining*remaining);
+            t->render_units[map->unit_count-1].offset_x=(t->move_from_x-t->move_to_x)*inv;
+            t->render_units[map->unit_count-1].offset_y=(t->move_from_y-t->move_to_y)*inv;
+        }
         if (a && f->side!=a->side) {
             uint64_t d=distance_to(a,f->pos.x,f->pos.y);
             if (d && d<nearest) { nearest=d; field->enemy=f; }
@@ -284,6 +290,10 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
         }
         if (!a || !d) continue;
         bool heal=e->event==AOW_CMD_TACTICAL_CAST && a->side==d->side;
+        if (!heal && e->value>0) {
+            t->flash_unit_id=e->target_id;
+            t->flash_frames=6;
+        }
         aow_ui_tc_fx_kind_t kind=e->event==AOW_CMD_TACTICAL_CAST?
             (heal?AOW_TC_FX_HEAL:AOW_TC_FX_FIRE):
             (distance_to(a,d->pos.x,d->pos.y)>1?AOW_TC_FX_RANGED:AOW_TC_FX_MELEE);
@@ -400,6 +410,23 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         else aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-2,py-2,5,5},(aow_color_t){96,237,175,255});
     }
     draw_fx(s);
+    if (s->tactical.flash_frames>0) for (int i=0;i<field->count;i++) {
+        const fighter_t *f=&field->roster[i];
+        if (f->unit->id!=s->tactical.flash_unit_id || f->unit->hp<=0) continue;
+        double x,y;
+        aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,&x,&y);
+        if (s->tactical.move_active && f->unit->id==s->tactical.move_unit_id) {
+            float remaining=1.0f-s->tactical.move_t;
+            double inv=(double)(remaining*remaining*remaining);
+            x+=(s->tactical.move_from_x-s->tactical.move_to_x)*inv*cam->zoom;
+            y+=(s->tactical.move_from_y-s->tactical.move_to_y)*inv*cam->zoom;
+        }
+        aow_soft_draw_hex(&s->renderer.framebuffer,x,y,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
+                          (aow_color_t){0,0,0,0},(aow_color_t){190,24,44,255});
+        aow_soft_draw_hex(&s->renderer.framebuffer,x,y,cam->hex_w*cam->zoom-2,cam->hex_h*cam->zoom-2,
+                          (aow_color_t){0,0,0,0},(aow_color_t){255,205,70,255});
+        break;
+    }
 }
 
 static void overlays(aow_ui_session_t *s)
@@ -452,6 +479,9 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
     }
     if (!field->actor) return;
     const aow_sim_unit_t *actor=field->actor->unit;
+    double from_x=0,from_y=0;
+    if (kind==AOW_CMD_TACTICAL_MOVE)
+        aow_camera_hex_to_world(&s->renderer.camera,field->actor->pos.x,field->actor->pos.y,&from_x,&from_y);
     aow_sim_cmd_t cmd={.kind=kind,.tick=sim->sim_tick,.combat_id=sim->battle.combat_id,
         .actor_id=actor->id,.player=actor->owner,.target_id=target,.destination=pos,.argument=argument};
     if (kind==AOW_CMD_TACTICAL_CAST) {
@@ -461,7 +491,20 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
     }
     /* The defending side can act during another player's strategic turn. */
     if (aow_sim_combat_step(sim,&cmd)) {
-        if (kind==AOW_CMD_TACTICAL_MOVE) aow_ui_session_play_ui_sfx(s,"Sfx/Moves/FStep1.wav");
+        if (kind==AOW_CMD_TACTICAL_MOVE) {
+            if (s->tactical.move_active && s->tactical.move_unit_id==actor->id) {
+                float remaining=1.0f-s->tactical.move_t;
+                double inv=(double)(remaining*remaining*remaining);
+                from_x=s->tactical.move_to_x+(s->tactical.move_from_x-s->tactical.move_to_x)*inv;
+                from_y=s->tactical.move_to_y+(s->tactical.move_from_y-s->tactical.move_to_y)*inv;
+            }
+            s->tactical.move_unit_id=actor->id;
+            s->tactical.move_from_x=from_x; s->tactical.move_from_y=from_y;
+            aow_camera_hex_to_world(&s->renderer.camera,pos.x,pos.y,
+                                    &s->tactical.move_to_x,&s->tactical.move_to_y);
+            s->tactical.move_t=0.0f; s->tactical.move_active=true;
+            aow_ui_session_play_ui_sfx(s,"Sfx/Moves/FStep1.wav");
+        }
         else if (kind==AOW_CMD_TACTICAL_ATTACK)
             aow_ui_session_play_ui_sfx(s,argument ? "Sfx/Attack/Arrow01.WAV" : "Sfx/Attack/A_Sword1.WAV");
         else if (kind==AOW_CMD_TACTICAL_CAST) aow_ui_session_play_ui_sfx(s,"Sfx/Attack/Magic01.WAV");
@@ -548,6 +591,16 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     aow_tactical_battle_t *b=&s->sim.battle;
     bool first=!s->tactical.cell_cap;
     if (!allocate_field(s)) return;
+    if (!draw) {
+        if (s->tactical.move_active) {
+            s->tactical.move_t+=0.12f;
+            if (s->tactical.move_t>=1.0f) {
+                s->tactical.move_active=false;
+                s->tactical.move_t=1.0f;
+            }
+        }
+        if (s->tactical.flash_frames>0) --s->tactical.flash_frames;
+    }
     field_t field={0};
     sync_field(s,&field);
     if (!draw) update_fx(s,&s->tactical,b,&field);
@@ -562,6 +615,22 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     bool ai=b->active && player && player->is_ai && s->ai_hook.run_tactical_turn;
     if (draw) draw_field(s,&field);
     battle_header(s,&field,page.w);
+    if (draw) {
+        unsigned living[2]={0,0};
+        for (int i=0;i<field.count;i++)
+            if (field.roster[i].unit->hp>0) ++living[field.roster[i].side];
+        const aow_sim_unit_t *unit=field.actor?field.actor->unit:NULL;
+        const aow_unit_def_t *def=unit && s->has_rules?unit_def(&s->rules,unit):NULL;
+        char line[256];
+        snprintf(line,sizeof line,"Round %u  |  Active: %s (HP %d/%d, MP %d/%d)  |  Att %u vs Def %u",
+                 b->round,unit?(def && def->name?def->name:"Unit"):"None",
+                 unit?unit->hp:0,unit?unit->max_hp:0,unit?unit->mp:0,unit?unit->max_mp:0,
+                 living[0],living[1]);
+        aow_rect_t strip={0,4,page.w,24};
+        aow_ui_draw_panel(u,strip,panel);
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],strip,false);
+        aow_ui_draw_label(u,(aow_rect_t){8,4,page.w-16,24},line,text_color);
+    }
     int top=page.h-44-3*aow_ui_scaled(u,24);
     if (top<66) top=66;
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,66,page.w,top-66},true);
