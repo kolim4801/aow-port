@@ -251,6 +251,47 @@ static void test_strategic_turn_economy_magic_diplomacy_heroes(void)
     aow_map_free(&map);
 }
 
+static void test_hero_upgrade_excludes_equipment_bonus(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 42, false));
+    aow_sim_unit_t *unit = &sim.units[0];
+    aow_sim_hero_t *hero = &sim.heroes[unit->hero_index];
+    unit->stats.attack = 8;
+    hero->skill_points = 100;
+    rules.items[0].bonuses.attack = 3;
+    rules.items[0].slot = AOW_ITEM_HEAD;
+    hero->backpack[0] = rules.items[0].id;
+    aow_sim_cmd_t cmd = {.player = 0, .actor_id = unit->id,
+                         .kind = AOW_CMD_HERO_EQUIP_ITEM,
+                         .argument = 0, .value = rules.items[0].id};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(unit->stats.attack == 11);
+    cmd.kind = AOW_CMD_HERO_UPGRADE_STAT;
+    cmd.value = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(unit->stats.attack == 12);
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(unit->stats.attack == 13);
+    int32_t points = hero->skill_points;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(unit->stats.attack == 13 && hero->skill_points == points);
+    cmd.kind = AOW_CMD_HERO_EQUIP_ITEM;
+    cmd.value = -1;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(unit->stats.attack == 10);
+    rules.items[0].bonuses.attack = -10; unit->stats.attack = 9; cmd.value = rules.items[0].id;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd) && unit->stats.attack == -1); cmd.kind = AOW_CMD_HERO_UPGRADE_STAT; cmd.value = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd) && unit->stats.attack == 0 && !aow_sim_exec_cmd(&sim, &cmd));
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 static void test_tactical_combat_and_fast_combat_determinism(void)
 {
     aow_map_t map;
@@ -889,6 +930,7 @@ int main(void)
     test_event_log_ring_and_site_events();
     test_multilayer_pathfinding_and_gate_guard();
     test_strategic_turn_economy_magic_diplomacy_heroes();
+    test_hero_upgrade_excludes_equipment_bonus();
     test_tactical_combat_and_fast_combat_determinism();
     test_snapshot_and_replay_parity();
     test_campaign_and_ngplus_carryover();
