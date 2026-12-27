@@ -44,10 +44,8 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
             *gold += aow_city_gold_income(&cs) + c->gold_bonus;
         } else if (c->kind == AOW_STRUCTURE_PRODUCTION)
             *gold += aow_structure_gold_income(AOW_MAP_MINE, true);
-        if (c->kind == AOW_STRUCTURE_CITY || c->kind == AOW_STRUCTURE_PRODUCTION) {
-            int32_t amount = aow_structure_mana_income(AOW_MAP_NODE, true) + c->mana_bonus;
-            *power += (s->ngplus.modifiers & AOW_NGPLUS_HOSTILE_MAGIC_NODES) ? amount / 2 : amount;
-        }
+        if (c->kind == AOW_STRUCTURE_CITY || c->kind == AOW_STRUCTURE_PRODUCTION)
+            *power += c->mana_bonus;
     }
     if (p->is_ai) {
         if (p->ai_difficulty == 3) *gold *= 2;

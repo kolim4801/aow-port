@@ -1718,8 +1718,7 @@ static void do_city(aow_ui_session_t *s, bool draw)
         .anarchy=c->anarchy,.razed=c->razed,
         .gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0};
     int gold=aow_city_gold_income(&cs)+c->gold_bonus;
-    int mana=aow_structure_mana_income(AOW_MAP_NODE,true)+c->mana_bonus;
-    if (s->sim.ngplus.modifiers&AOW_NGPLUS_HOSTILE_MAGIC_NODES) mana/=2;
+    int mana=c->mana_bonus;
     snprintf(stats[0],sizeof stats[0],"Population %d",c->population);
     snprintf(stats[1],sizeof stats[1],"Gold %+d/turn",gold);
     snprintf(stats[2],sizeof stats[2],"Mana %+d/turn",mana);

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sim/aow_sim.h"
+#include "sim/sim_internal.h"
 #include "platform/aow_platform.h"
 #include "vfs/aow_vfs.h"
 
@@ -376,7 +377,15 @@ static void test_economy_magic_rebellion_autosave(void)
     aow_city_rules_state_t initial_city = {.tier = 0, .crops = 2};
     CHECK(sim.players[0].gold_income == 2 * aow_city_gold_income(&initial_city) +
           aow_structure_gold_income(AOW_MAP_MINE, true));
-    CHECK(sim.players[0].power_income == 3 * aow_structure_mana_income(AOW_MAP_NODE, true) + 5);
+    CHECK(sim.cities[0].mana_bonus == 0 && sim.players[0].power_income == 5);
+    sim.cities[0].mana_bonus = 7;
+    sim.cities[2].mana_bonus = 3;
+    sim.ngplus.modifiers |= AOW_NGPLUS_HOSTILE_MAGIC_NODES;
+    int32_t gold_income, power_income, mana_income;
+    aow_sim_calc_player_income(&sim, &sim.players[0], &gold_income, &power_income, &mana_income);
+    CHECK(power_income == 5 + 7 + 3);
+    sim.cities[0].mana_bonus = sim.cities[2].mana_bonus = 0;
+    sim.ngplus.modifiers &= ~AOW_NGPLUS_HOSTILE_MAGIC_NODES;
     CHECK(sim.players[0].mana_income == aow_spell_allocate_power(sim.players[0].power_income, 50, 0, false).mana);
     CHECK(sim.players[0].gold == 1000 && sim.players[0].mana == 1000);
     CHECK(sim.players[1].power_income == 5 && sim.players[1].mana_income > 0);
