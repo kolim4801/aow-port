@@ -54,6 +54,28 @@ static bool ability(const aow_sim_t *s, const aow_sim_unit_t *u, const char *nam
 {
     return ability_matching(s, u, name, NULL);
 }
+static int32_t marksmanship_level(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    int32_t level = 0;
+    if (!s->rules) return 0;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0 || !contains_name(a->description, "marksmanship")) continue;
+        size_t id = (size_t)a->id;
+        if ((u->abilities.bits && id < u->abilities.bit_count && (u->abilities.bits[id / 8] & (1u << (id % 8)))) ||
+            (id < 64 && (u->enchantments & (UINT64_C(1) << id)))) {
+            int32_t value = a->value > 0 ? a->value : 1;
+            if (value > level) level = value;
+        }
+    }
+    return level > 4 ? 4 : level;
+}
+static int32_t clamp_int32(int64_t value)
+{
+    if (value < INT32_MIN) return INT32_MIN;
+    if (value > INT32_MAX) return INT32_MAX;
+    return (int32_t)value;
+}
 static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t *u, bool defending, bool has_charge)
 {
     aow_combatant_t c = {0};
@@ -229,7 +251,13 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 for(int k=0;k<6;++k) { aow_hex_t probe[32]; size_t n=aow_combat_breath_mask((aow_hex_t){ap->x,ap->y},(aow_hex_direction_t)k,probe,32); for(size_t i=0;i<n && i<32;++i) { uint64_t x=aow_hex_distance(probe[i],(aow_hex_t){dp->x,dp->y}); if(x<best) { best=x; dir=(aow_hex_direction_t)k; } } }
                 size_t n=aow_combat_breath_mask((aow_hex_t){ap->x,ap->y},dir,tiles,32); aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1]; size_t count=team(b,ds,list);
                 for(size_t j=0;j<count;++j) for(unsigned i=0;i<list[j]->unit_count;++i) { aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]); aow_sim_pos_t p=list[j]->positions[i]; if(!v || v->hp<=0) continue; for(size_t k=0;k<n && k<32;++k) if(tiles[k].x==p.x && tiles[k].y==p.y) { int hit=damage(s,&ac,v,(int)(dist/4)+(b->wall_hp>0 && !b->wall_breached?2:0)); value+=hit; if(hit) award(s,a,v->hp<=0?20:5); break; } }
-            } else { value=damage(s,&ac,d,(int)(dist/4)+(b->wall_hp>0 && !b->wall_breached?2:0)); }
+            } else {
+                int32_t m_atk = 0, m_dmg = 0;
+                aow_combat_marksmanship_bonus(marksmanship_level(s, a), &m_atk, &m_dmg);
+                ac.stats.attack = clamp_int32((int64_t)ac.stats.attack + m_atk);
+                ac.stats.damage = clamp_int32((int64_t)ac.stats.damage + m_dmg);
+                value=damage(s,&ac,d,(int)(dist/4)+(b->wall_hp>0 && !b->wall_breached?2:0));
+            }
             if(value>0 && cmd->argument!=2) award(s,a,d->hp<=0?20:5);
         }
         a->acted=true; break;

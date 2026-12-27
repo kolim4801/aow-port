@@ -112,6 +112,26 @@ static void rank_tests(void)
     }
 }
 
+static void ranged_tests(void)
+{
+    static const int32_t levels[] = {-1, 0, 1, 2, 3, 4, 9};
+    static const int32_t attacks[] = {0, 0, 1, 1, 2, 2, 2};
+    static const int32_t damages[] = {0, 0, 0, 1, 1, 2, 2};
+    static const int32_t limits[] = {0, 4, 8, 12, 0};
+    for (size_t i = 0; i < COUNT(levels); ++i) {
+        int32_t attack = -1, damage = -1;
+        aow_combat_marksmanship_bonus(levels[i], &attack, &damage);
+        CHECK(attack == attacks[i] && damage == damages[i]);
+        aow_combat_marksmanship_bonus(levels[i], NULL, &damage);
+        CHECK(damage == damages[i]);
+        aow_combat_marksmanship_bonus(levels[i], &attack, NULL);
+        CHECK(attack == attacks[i]);
+        aow_combat_marksmanship_bonus(levels[i], NULL, NULL);
+    }
+    for (size_t i = 0; i < COUNT(limits); ++i)
+        CHECK(aow_combat_ranged_limit((int32_t)i) == limits[i]);
+}
+
 static void damage(void)
 {
     /* D=10, combat_formulas section 1. Leading misses are zero. */
@@ -545,6 +565,7 @@ int main(void)
 {
     synthetic();
     rank_tests();
+    ranged_tests();
     damage();
     melee();
     geometry();

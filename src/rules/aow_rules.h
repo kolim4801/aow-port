@@ -308,6 +308,8 @@ typedef struct {
 
 int32_t aow_combat_rank_for_xp(int32_t xp, int32_t base);
 aow_unit_stats_t aow_combat_rank_bonuses(int32_t rank);
+void aow_combat_marksmanship_bonus(int32_t level, int32_t *attack_bonus, int32_t *damage_bonus);
+int32_t aow_combat_ranged_limit(int32_t category);
 uint32_t aow_combat_hit_chance(int32_t attack, int32_t defense);
 int32_t aow_combat_damage_for_roll(int32_t damage, int32_t attack,
                                    int32_t defense, uint32_t roll);

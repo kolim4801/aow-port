@@ -15,6 +15,25 @@ aow_unit_stats_t aow_combat_rank_bonuses(int32_t rank)
     return (aow_unit_stats_t){.hp = 2, .attack = 1, .defense = 1, .damage = 1, .resistance = 1};
 }
 
+void aow_combat_marksmanship_bonus(int32_t level, int32_t *attack_bonus, int32_t *damage_bonus)
+{
+    int32_t atk = 0, dmg = 0;
+    if (level >= 1) atk = (level >= 3) ? 2 : 1;
+    if (level >= 2) dmg = (level >= 4) ? 2 : 1;
+    if (attack_bonus) *attack_bonus = atk;
+    if (damage_bonus) *damage_bonus = dmg;
+}
+
+int32_t aow_combat_ranged_limit(int32_t category)
+{
+    switch (category) {
+    case 1: return 4;
+    case 2: return 8;
+    case 3: return 12;
+    default: return 0;
+    }
+}
+
 static int64_t hit_threshold(int32_t attack, int32_t defense)
 {
     return 10 - 2 * ((int64_t)attack - defense);
