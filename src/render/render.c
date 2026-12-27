@@ -197,11 +197,15 @@ aow_sprite_t *aow_sprite_cache_load_ilb_slot(aow_sprite_cache_t *c, const aow_il
                                              const char *prefix, uint32_t slot)
 {
     if (!c || !lib || !prefix) return NULL;
-    int len = snprintf(NULL, 0, "%s#%u", prefix, (unsigned)slot);
+    char stack_key[128];
+    int len = snprintf(stack_key, sizeof stack_key, "%s#%u", prefix, (unsigned)slot);
     if (len < 0) return NULL;
-    char *key = aow_malloc((size_t)len + 1);
-    if (!key) return NULL;
-    snprintf(key, (size_t)len + 1, "%s#%u", prefix, (unsigned)slot);
+    char *key = stack_key;
+    if ((size_t)len >= sizeof stack_key) {
+        key = aow_malloc((size_t)len + 1);
+        if (!key) return NULL;
+        snprintf(key, (size_t)len + 1, "%s#%u", prefix, (unsigned)slot);
+    }
     aow_sprite_t *sprite = aow_sprite_cache_get(c, key);
     aow_surface_t s = {0};
     if (!sprite && aow_ilb_decode_rgba(lib, slot, &s.rgba, &s.width, &s.height)) {
@@ -210,7 +214,7 @@ aow_sprite_t *aow_sprite_cache_load_ilb_slot(aow_sprite_cache_t *c, const aow_il
         sprite = aow_sprite_cache_put(c, key, &s, 0, 0);
         aow_free(s.rgba);
     }
-    aow_free(key);
+    if (key != stack_key) aow_free(key);
     return sprite;
 }
 

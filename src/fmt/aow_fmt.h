@@ -179,6 +179,7 @@ typedef struct {
     size_t palette_count;
     aow_ilb_slot_t *slots;
     size_t slot_count;
+    bool slots_sorted;
     uint8_t *storage;
 } aow_ilb_t;
 

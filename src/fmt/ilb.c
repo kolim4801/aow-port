@@ -269,18 +269,26 @@ static int compare_slots(const void *a, const void *b)
     return (left->index > right->index) - (left->index < right->index);
 }
 
-static const slot_t *find_slot(const aow_ilb_t *lib, uint32_t index)
-{
-    const slot_t key = {.index = index};
-    if (!lib->slot_count) return NULL;
-    return bsearch(&key, lib->slots, lib->slot_count, sizeof(slot_t), compare_slots);
-}
-
 const slot_t *aow_ilb_resolve_slot(const aow_ilb_t *lib, uint32_t index)
 {
     if (!lib) return NULL;
     for (size_t i = 0; i < lib->slot_count; ++i) {
-        const slot_t *slot = find_slot(lib, index);
+        const slot_t *slot = NULL;
+        if (index < lib->slot_count && lib->slots[index].index == index) {
+            slot = &lib->slots[index];
+        } else {
+            if (lib->slots_sorted) {
+                const slot_t key = {.index = index};
+                slot = bsearch(&key, lib->slots, lib->slot_count, sizeof(slot_t), compare_slots);
+            } else {
+                for (size_t j = 0; j < lib->slot_count; ++j) {
+                    if (lib->slots[j].index == index) {
+                        slot = &lib->slots[j];
+                        break;
+                    }
+                }
+            }
+        }
         if (!slot) return NULL;
         if (slot->image.class_id) return slot;
         if (slot->alias_index == AOW_ILB_NO_ALIAS) break;
@@ -369,7 +377,16 @@ static bool parse_library(aow_ilb_t *lib, size_t size)
 static bool load_owned(uint8_t *data, size_t size, aow_ilb_t *out)
 {
     out->storage = data;
-    if (parse_library(out, size)) return true;
+    if (parse_library(out, size)) {
+        out->slots_sorted = true;
+        for (size_t i = 1; i < out->slot_count; ++i) {
+            if (out->slots[i - 1].index >= out->slots[i].index) {
+                out->slots_sorted = false;
+                break;
+            }
+        }
+        return true;
+    }
     aow_ilb_free(out);
     return false;
 }
