@@ -962,7 +962,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         const char *map_title=s->sim.map.level_count<=1 ? "World Map" :
             s->sim.map.viewed_layer==0 ? "World Map - Surface" :
             s->sim.map.viewed_layer==1 ? "World Map - Caverns" : "World Map - Depths";
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},map_title,(aow_color_t){40,31,20,255});
+        int gx=wm_rect.x+9, gy=wm_rect.y+9;
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx+2,gy,10,14},(aow_color_t){25,28,24,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx,gy+2,14,10},(aow_color_t){25,28,24,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx+3,gy+1,8,12},(aow_color_t){24,65,112,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx+1,gy+3,12,8},(aow_color_t){24,65,112,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx+3,gy+3,4,3},(aow_color_t){48,153,100,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx+6,gy+5,3,4},(aow_color_t){48,153,100,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gx+9,gy+9,2,2},(aow_color_t){48,153,100,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){wm_rect.x+24,wm_rect.y+5,side_w-62,22},map_title,(aow_color_t){40,31,20,255});
         aow_rect_t parchment={st->minimap_rect.x-6,st->minimap_rect.y-6,st->minimap_rect.w+12,st->minimap_rect.h+12};
         aow_ui_draw_panel(u,parchment,(aow_color_t){168,142,102,255});
         if (st->show_minimap)
@@ -982,7 +990,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,ev_rect,(aow_color_t){30,42,28,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
+        int cx=ev_rect.x+9, crown_y=ev_rect.y+10;
+        aow_color_t outline={42,32,16,255}, crown={225,190,75,255};
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){cx,crown_y,14,12},outline);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){cx+1,crown_y+1,2,5},crown);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){cx+6,crown_y+1,2,5},crown);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){cx+11,crown_y+1,2,5},crown);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){cx+2,crown_y+5,10,2},crown);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){cx+3,crown_y+7,8,4},crown);
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+24,ev_rect.y+5,side_w-30,22},"Events",(aow_color_t){40,31,20,255});
         int cy=ev_rect.y+30;
         aow_color_t dark={8,12,8,255}, light={78,86,60,255}, ivory={240,232,198,255};
         strategic_recess(u,(aow_rect_t){ev_rect.x+8,cy,side_w-16,68},
@@ -1094,6 +1110,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             aow_ui_draw_label(u,(aow_rect_t){r.x+36,r.y+2,r.w-37,24},info,(aow_color_t){175,225,95,255});
         }
     }
+    if (strategic_tab(u,(aow_rect_t){wm_rect.x+side_w-38,wm_rect.y+8,14,16},"?")) {
+        snprintf(s->status, sizeof s->status, "World Map: click to jump, right-click to pan");
+        s->status_until_ms = aow_time_ms() + 3500;
+    }
+    if (strategic_tab(u,(aow_rect_t){wm_rect.x+side_w-22,wm_rect.y+8,14,16},"-"))
+        st->show_minimap=!st->show_minimap;
     if (u->mouse_valid) {
         aow_ui_tooltip(u,(aow_rect_t){gold_x,map_pane_h+12,res_w,26},"Gold Treasury & Income/Turn");
         aow_ui_tooltip(u,(aow_rect_t){mana_x,map_pane_h+12,res_w,26},"Mana Pool & Income/Turn");
@@ -1139,18 +1161,20 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
         snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
         strategic_font_label(s,AOW_UI_ASSET_FONT_SMALL,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
-        if (aow_ui_button(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
+        if (strategic_tab(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
         aow_ui_tooltip(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Fortify stack (+2 Defense)");
-        if (aow_ui_button(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
+        if (strategic_tab(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
         aow_ui_tooltip(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Defer stack until later this turn");
         bool points=lead->hero_index>=0 && (size_t)lead->hero_index<s->sim.hero_count &&
                     s->sim.heroes[lead->hero_index].skill_points>0;
         aow_rect_t hero_button={ev_rect.x+144,ev_rect.y+ev_rect.h-88,62,26};
-        if (aow_ui_button(u,hero_button,points?" ":"Hero") && lead->hero_index>=0 && (size_t)lead->hero_index<s->sim.hero_count) {
+        aow_color_t hero_color=points ? (aow_color_t){210,178,86,255} : (aow_color_t){168,152,92,255};
+        if (strategic_tab_colored(u,hero_button,points?"Hero!":"Hero",hero_color,
+                                  points ? hero_color : (aow_color_t){196,178,112,255}) &&
+            lead->hero_index>=0 && (size_t)lead->hero_index<s->sim.hero_count) {
             s->hero.index=(size_t)lead->hero_index; aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
         }
         if (points) {
-            aow_ui_draw_label(u,(aow_rect_t){hero_button.x+8,hero_button.y,hero_button.w-8,hero_button.h},"Hero!",(aow_color_t){255,210,90,255});
             aow_ui_tooltip(u,hero_button,"Hero has unspent skill points");
         }
     }
