@@ -860,7 +860,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         const char *map_title=s->sim.map.level_count<=1 ? "World Map" :
             s->sim.map.viewed_layer==0 ? "World Map - Surface" :
             s->sim.map.viewed_layer==1 ? "World Map - Caverns" : "World Map - Depths";
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},map_title,(aow_color_t){40,31,20,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},map_title,(aow_color_t){40,31,20,255});
         aow_rect_t parchment={st->minimap_rect.x-6,st->minimap_rect.y-6,st->minimap_rect.w+12,st->minimap_rect.h+12};
         aow_ui_draw_panel(u,parchment,(aow_color_t){156,131,96,255});
         if (st->show_minimap)
@@ -878,7 +878,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,ev_rect,(aow_color_t){30,42,28,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
         int cy=ev_rect.y+32;
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,cy,54,64},(aow_color_t){56,65,48,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){ev_rect.x+10,cy,54,64},false);
@@ -897,10 +897,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (race_def && race_def->name) race=race_def->name;
         else if (race_def) for (size_t i=0;i<s->rules.race_count;i++)
             if (s->rules.races[i].resource.id==p->race_id && s->rules.races[i].name) { race=s->rules.races[i].name; break; }
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy,side_w-118,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy+21,side_w-118,20},race,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+68,cy,side_w-118,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+68,cy+21,side_w-118,20},race,(aow_color_t){246,235,201,255});
         snprintf(info,sizeof info,"Day %" PRIu32,s->sim.turn);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy+42,side_w-118,20},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+68,cy+42,side_w-118,20},info,(aow_color_t){246,235,201,255});
         aow_rect_t crest={ev_rect.x+side_w-58,cy+6,46,54};
         aow_ui_draw_panel(u,crest,(aow_color_t){56,65,48,255});
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),crest);
@@ -925,13 +925,13 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         (void)aow_ui_draw_asset_slot(u,tb,51,(aow_rect_t){gold_x,map_pane_h+12,res_w,26});
         (void)aow_ui_draw_asset_slot(u,tb,52,(aow_rect_t){mana_x,map_pane_h+12,res_w,26});
         snprintf(info,sizeof info,"%d +%d",p?p->gold:0,p?p->gold_income:0);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
         snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
     }
     int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 152 : 124), row_y=ev_rect.y+142, row_h=28;
     if (row_y+row_h<=max_y) {
-        if (draw) strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
+        if (draw) strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
         int row=0;
         for (size_t i=s->sim.event_count; i>0 && row<3; --i) {
             const aow_sim_event_t *ev=&s->sim.events[i-1];

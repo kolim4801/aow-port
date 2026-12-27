@@ -543,7 +543,7 @@ void aow_soft_draw_text_ilb(aow_surface_t *dst, const aow_ilb_t *font, const cha
                 aow_rect_t dr = {x + left, y, aow_ui_scale_px((int32_t)raw_x, percent) - left,
                                  aow_ui_scale_px((int32_t)g->height, percent)};
                 aow_soft_blit(dst, &glyph, bounds(&glyph), dr, tint,
-                              percent == 100 ? AOW_FILTER_NEAREST : AOW_FILTER_BILINEAR);
+                              AOW_FILTER_NEAREST);
             }
         }
         return;
@@ -579,7 +579,7 @@ void aow_soft_draw_text_ilb(aow_surface_t *dst, const aow_ilb_t *font, const cha
         }
         aow_rect_t dr = {x, y, aow_ui_scale_px(w, percent), aow_ui_scale_px(h, percent)};
         aow_soft_blit(dst, &tmp, bounds(&tmp), dr, tint,
-                      percent == 100 ? AOW_FILTER_NEAREST : AOW_FILTER_BILINEAR);
+                      AOW_FILTER_NEAREST);
     } else {
         aow_soft_draw_text_builtin(dst, text, x, y, percent, tint);
     }
