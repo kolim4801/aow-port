@@ -623,8 +623,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         strategic_font_label(s,AOW_UI_ASSET_FONT_SMALL,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
         if (aow_ui_button(u,(aow_rect_t){ev_rect.x+76,ev_rect.y+ev_rect.h-88,62,26},"Wait")) strategic_command(s,AOW_CMD_WAIT,stack->id,(aow_sim_pos_t){0});
-        if (aow_ui_button(u,(aow_rect_t){ev_rect.x+144,ev_rect.y+ev_rect.h-88,62,26},"Hero") && lead->hero_index>=0) {
+        bool points=lead->hero_index>=0 && (size_t)lead->hero_index<s->sim.hero_count &&
+                    s->sim.heroes[lead->hero_index].skill_points>0;
+        aow_rect_t hero_button={ev_rect.x+144,ev_rect.y+ev_rect.h-88,62,26};
+        if (aow_ui_button(u,hero_button,points?" ":"Hero") && lead->hero_index>=0 && (size_t)lead->hero_index<s->sim.hero_count) {
             s->hero.index=(size_t)lead->hero_index; aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
+        }
+        if (points) {
+            aow_ui_draw_label(u,(aow_rect_t){hero_button.x+8,hero_button.y,hero_button.w-8,hero_button.h},"Hero!",(aow_color_t){255,210,90,255});
+            aow_ui_tooltip(u,hero_button,"Hero has unspent skill points");
         }
     }
     if (aow_ui_button(u,(aow_rect_t){4,map_pane_h+5,39,38},tb->loaded?"":"Menu")) aow_ui_session_set_screen(s,AOW_SCREEN_TITLE);
@@ -1203,6 +1210,11 @@ static void do_hero(aow_ui_session_t *s, bool draw)
                 (aow_rect_t){cx+4,button.y+(button.h-20)/2,15,20});
     }
     static const char *const slots[]={"Head","Torso","Weapon","Shield","Left ring","Right ring"};
+    static const aow_ui_asset_id_t gear_icons[]={AOW_UI_ASSET_ITEM_HEAD,AOW_UI_ASSET_ITEM_BODY,
+        AOW_UI_ASSET_ITEM_ATTACK,AOW_UI_ASSET_ITEM_DEFEND,AOW_UI_ASSET_ITEM_RINGS,AOW_UI_ASSET_ITEM_RINGS};
+    static const aow_ui_asset_id_t bag_icons[]={AOW_UI_ASSET_ITEM_ATTACK,AOW_UI_ASSET_ITEM_BODY,
+        AOW_UI_ASSET_ITEM_DEFEND,AOW_UI_ASSET_ITEM_HEAD,AOW_UI_ASSET_ITEM_RINGS,
+        AOW_UI_ASSET_ITEM_SCROLL,AOW_UI_ASSET_ITEM_USE};
     int slot=(unsigned)s->hero.tab<AOW_SIM_EQUIPMENT_SLOTS?s->hero.tab:0;
     int bag=(unsigned)s->hero.scroll<AOW_SIM_BACKPACK_SLOTS?s->hero.scroll:0;
     int section_h=(bottom-top)/2, row_h=(section_h-28)/3;
@@ -1232,13 +1244,27 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         int cols=gear?2:4;
         int cell_w=(right-16)/cols;
         aow_rect_t cell={rx+8+(n%cols)*cell_w,top+(gear?0:section_h)+26+(n/cols)*row_h,cell_w-3,row_h-4};
-        if (aow_ui_button(u,cell,buf)) {
+        if (aow_ui_button(u,cell," ")) {
             if (gear) s->hero.tab=slot=n;
             else s->hero.scroll=bag=n;
         }
+        int icon_h=cell.h-6, icon_w=icon_h*41/42;
+        if (icon_w>cell.w/3) { icon_w=cell.w/3; icon_h=icon_w*42/41; }
+        int offset=0;
+        if (id>=0 && icon_w>0 && icon_h>0) {
+            aow_ui_asset_t *icon=&s->assets[gear?gear_icons[n]:bag_icons[(unsigned)id%7]];
+            if (icon->loaded && icon->library.slot_count)
+                (void)aow_ui_draw_asset_slot(u,icon,(uint32_t)id%icon->library.slot_count,
+                    (aow_rect_t){cell.x+3,cell.y+(cell.h-icon_h)/2,icon_w,icon_h});
+            offset=icon_w+3;
+        }
+        aow_ui_draw_label(u,(aow_rect_t){cell.x+offset,cell.y,cell.w-offset,cell.h},buf,
+                          (aow_color_t){246,235,201,255});
     }
-    if (detail_button(page,10,0,1,"Equip") && hero->backpack[bag]>=0)
+    if (detail_button(page,10,0,2,"Equip") && hero->backpack[bag]>=0)
         detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,hero->backpack[bag],slot);
+    if (detail_button(page,10,1,2,"Unequip") && hero->equipment[slot]>=0)
+        detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,-1,slot);
     detail_back(s,page);
 }
 

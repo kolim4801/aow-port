@@ -136,7 +136,25 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         p->mana-=cost; p->casting_points-=cost; return true; }
     case AOW_CMD_DIPLO_SET_STATE: { aow_sim_player_t *other=player(s,(int32_t)cmd->target_id); if(!other || other==p || p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS || other->id<0 || other->id>=AOW_MAP_DIPLOMACY_SLOTS || cmd->value<AOW_DIPLOMACY_PEACE || cmd->value>AOW_DIPLOMACY_ALLIANCE) return false; if(cmd->value==AOW_DIPLOMACY_WAR && p->diplomacy[other->id]==AOW_DIPLOMACY_ALLIANCE) p->alignment=aow_alignment_shift(p->alignment,-1); p->diplomacy[other->id]=other->diplomacy[p->id]=(aow_diplomacy_t)cmd->value; return true; }
     case AOW_CMD_HERO_UPGRADE_STAT: { if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count) return false; aow_sim_hero_t *h=&s->heroes[u->hero_index]; aow_unit_stats_t costs=aow_hero_stat_upgrade_costs(); int32_t *v=NULL,cost=0,limit=10; switch(cmd->value) { case 0:v=&u->stats.attack;cost=costs.attack;break; case 1:v=&u->stats.defense;cost=costs.defense;break; case 2:v=&u->stats.damage;cost=costs.damage;break; case 3:v=&u->stats.resistance;cost=costs.resistance;break; case 4:v=&u->stats.hp;cost=costs.hp;limit=30;break; case 5:v=&u->stats.mp;cost=costs.mp;limit=50;break; default:return false; } if(*v>=limit || h->skill_points<cost) return false; if(*v<0) *v=0; ++*v; h->skill_points-=cost; if(cmd->value==4) { u->max_hp++; u->hp++; } if(cmd->value==5) { u->max_mp++; u->mp++; } return true; }
-    case AOW_CMD_HERO_EQUIP_ITEM: { if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count || cmd->argument<0 || cmd->argument>=AOW_SIM_EQUIPMENT_SLOTS) return false; aow_sim_hero_t *h=&s->heroes[u->hero_index]; apply_bonus(u,item_bonus(s,h->equipment[cmd->argument]),-1); h->equipment[cmd->argument]=cmd->value; apply_bonus(u,item_bonus(s,cmd->value),1); return true; }
+    case AOW_CMD_HERO_EQUIP_ITEM: {
+        if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count || cmd->argument<0 || cmd->argument>=AOW_SIM_EQUIPMENT_SLOTS) return false;
+        aow_sim_hero_t *h=&s->heroes[u->hero_index];
+        int32_t prev=h->equipment[cmd->argument];
+        if(prev==cmd->value) return true;
+        int k=0;
+        if(cmd->value>=0) {
+            while(k<AOW_SIM_BACKPACK_SLOTS && h->backpack[k]!=cmd->value) ++k;
+            if(k==AOW_SIM_BACKPACK_SLOTS) return false;
+            h->backpack[k]=prev;
+        } else if(prev>=0) {
+            for(k=0;k<AOW_SIM_BACKPACK_SLOTS && h->backpack[k]>=0;++k) {}
+            if(k==AOW_SIM_BACKPACK_SLOTS) return false;
+            h->backpack[k]=prev;
+        }
+        apply_bonus(u,item_bonus(s,prev),-1);
+        h->equipment[cmd->argument]=cmd->value;
+        apply_bonus(u,item_bonus(s,cmd->value),1);
+        return true; }
     case AOW_CMD_END_TURN: return aow_sim_end_turn(s,p->id);
     default:return false;
     }

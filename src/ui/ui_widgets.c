@@ -646,7 +646,14 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_UCMAP] = "Int/Scenes/UCMap.ILB",
         [AOW_UI_ASSET_LSETUP] = "Int/Scenes/LSetup.ILB",
         [AOW_UI_ASSET_ENDSCENE] = "Int/Scenes/EndScene.ILB",
-        [AOW_UI_ASSET_COMBAT] = "Images/Combat.ILB"
+        [AOW_UI_ASSET_COMBAT] = "Images/Combat.ILB",
+        [AOW_UI_ASSET_ITEM_HEAD] = "Images/Items/I_Head.ILB",
+        [AOW_UI_ASSET_ITEM_BODY] = "Images/Items/I_Body.ILB",
+        [AOW_UI_ASSET_ITEM_ATTACK] = "Images/Items/I_Attack.ILB",
+        [AOW_UI_ASSET_ITEM_DEFEND] = "Images/Items/I_Defend.ILB",
+        [AOW_UI_ASSET_ITEM_RINGS] = "Images/Items/I_Rings.ILB",
+        [AOW_UI_ASSET_ITEM_SCROLL] = "Images/Items/I_Scroll.ILB",
+        [AOW_UI_ASSET_ITEM_USE] = "Images/Items/I_Use.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);
@@ -664,7 +671,7 @@ void aow_ui_assets_load(aow_ui_session_t *s)
             const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&a->library, j);
             if (!slot || !slot->image.width || !slot->image.height ||
                 (slot->image.class_id == AOW_ILB_CLASS_NODE &&
-                 i != AOW_UI_ASSET_AGE10TB && i != AOW_UI_ASSET_SPELLICN &&
+                 i != AOW_UI_ASSET_AGE10TB && i != AOW_UI_ASSET_SPELLICN && i != AOW_UI_ASSET_ITEM_SCROLL &&
                  (i < AOW_UI_ASSET_FONT_SMALL || i > AOW_UI_ASSET_FONT_HEADER))) continue;
             a->slot = j;
             a->loaded = true;
