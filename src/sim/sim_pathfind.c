@@ -83,20 +83,36 @@ uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *sta
     if (aow_hex_distance((aow_hex_t){from.x, from.y}, (aow_hex_t){to.x, to.y}) != 1)
         return AOW_MOVE_IMPASSABLE;
     aow_movement_tile_t a = tile(sim, from), b = tile(sim, to);
+    const aow_map_level_t *tl = &sim->map.levels[to.level];
+    const aow_map_hex_t *th = &tl->hexes[(size_t)to.y * tl->width + (size_t)to.x];
+    uint8_t to_terr = (uint8_t)(th->terrain_id & 15);
+    bool tunnel_ok = to.level > 0 && to_terr != 0 && to_terr != 9 && to_terr != 10 && to_terr != 14;
     const aow_sim_unit_t *transport = transporter(sim, stack);
-    if (stack->transporter_id != AOW_SIM_NO_ID)
-        return transport ? aow_movement_cost(transport->movement, a, b, stack->movement_modifiers)
-                         : AOW_MOVE_IMPASSABLE;
+    if (stack->transporter_id != AOW_SIM_NO_ID) {
+        if (!transport) return AOW_MOVE_IMPASSABLE;
+        uint8_t tc = aow_movement_cost(transport->movement, a, b, stack->movement_modifiers);
+        if (tunnel_ok && aow_sim_unit_has_tunneling(sim, transport) && (to_terr == 11 || tc == AOW_MOVE_IMPASSABLE))
+            return 4;
+        return tc;
+    }
     uint8_t cost = 0;
-    bool any = false;
+    bool any = false, all_tunnel = tunnel_ok;
     for (size_t i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
         uint32_t n = stack->unit_indices[i];
         if (n >= sim->unit_count || sim->units[n].hp <= 0) continue;
+        bool ut = aow_sim_unit_has_tunneling(sim, &sim->units[n]);
+        if (!ut) all_tunnel = false;
         uint8_t c = aow_movement_cost(sim->units[n].movement, a, b, stack->movement_modifiers);
-        if (c == AOW_MOVE_IMPASSABLE) return c;
+        if (c == AOW_MOVE_IMPASSABLE) {
+            if (tunnel_ok && ut) c = 4;
+            else return c;
+        } else if (tunnel_ok && ut && to_terr == 11) {
+            c = 4;
+        }
         if (c > cost) cost = c;
         any = true;
     }
+    if (all_tunnel && to_terr == 11 && any) return 4;
     return any ? cost : AOW_MOVE_IMPASSABLE;
 }
 

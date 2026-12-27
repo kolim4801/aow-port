@@ -503,6 +503,21 @@ static bool movement(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p,aow_si
         moved_any=true;
         if(s->battle.active) break;
         if(!moved) move_stack(s,st,to,cost);
+        if (to.level > 0 && to.level < s->map.level_count && s->map.levels[to.level].hexes) {
+            aow_map_level_t *tl = &s->map.levels[to.level];
+            if (to.x >= 0 && to.y >= 0 && to.x < tl->width && to.y < tl->height) {
+                aow_map_hex_t *th = &tl->hexes[(size_t)to.y * tl->width + (size_t)to.x];
+                if ((th->terrain_id & 15) == 11) {
+                    bool can_dig = true;
+                    for (size_t k = 0; k < st->unit_count; ++k) {
+                        uint32_t n = st->unit_indices[k];
+                        if (n < s->unit_count && s->units[n].hp > 0 &&
+                            !aow_sim_unit_has_tunneling(s, &s->units[n])) { can_dig = false; break; }
+                    }
+                    if (can_dig) { th->terrain_id = 8; th->overlay_id = -1; }
+                }
+            }
+        }
         visit(s,st,p);
         aow_sim_check_hex_events(s,p->id,pos(st));
     } aow_free(path.steps); aow_sim_update_vision(s); return moved_any;
@@ -588,8 +603,62 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
             }
             return true;
         }
+        bool is_town_portal = contains_ci(d->description, "town portal");
+        bool is_summon_ship = contains_ci(d->description, "summon ship") || contains_ci(d->description, "water transport");
+        bool is_earthquake = contains_ci(d->description, "earthquake");
         bool is_world_cat = d->category == AOW_SPELL_GLOBAL || d->category == AOW_SPELL_ENCHANTMENT;
         bool is_instant_world = aow_sim_spell_is_instant_world(d);
+        if (is_town_portal) {
+            if (!target || target->owner != p->id || target->kind != AOW_STRUCTURE_CITY || target->razed) return false;
+            aow_sim_unit_t *caster_u = u && u->owner == p->id && u->hp > 0 ? u : unit(s, p->leader_unit_id);
+            aow_sim_stack_t *cst = caster_u ? stack(s, caster_u->stack_id) : NULL;
+            if (!cst || cst->owner != p->id || !cst->unit_count) return false;
+            aow_sim_pos_t dst = {target->x, target->y, target->level};
+            for (size_t i = 0; i < s->stack_count; ++i) {
+                const aow_sim_stack_t *o = &s->stacks[i];
+                if (o->unit_count && o->owner != p->id && at(o->x, o->y, o->level, dst)) return false;
+            }
+            move_stack(s, cst, dst, 0);
+            aow_sim_update_vision(s);
+            p->mana -= cost; p->casting_points -= cost;
+            return true;
+        }
+        if (is_summon_ship) {
+            aow_sim_pos_t where = cmd->destination;
+            if (where.level < 0 || where.level >= s->map.level_count || where.level >= AOW_MAP_MAX_LEVELS) return false;
+            const aow_map_level_t *wl = &s->map.levels[where.level];
+            if (!wl->hexes || where.x < 0 || where.y < 0 || where.x >= wl->width || where.y >= wl->height) return false;
+            uint8_t wt = (uint8_t)(wl->hexes[(size_t)where.y * wl->width + (size_t)where.x].terrain_id & 15);
+            if (wt != 0 && wt != 10 && wt != 14) return false;
+            size_t before_count = s->unit_count;
+            if (!spawn(s, p->id, d->power, where)) return false;
+            if (s->unit_count > before_count) {
+                s->units[before_count].movement |= AOW_MOVE_SWIM;
+                s->units[before_count].transport_capacity = 8;
+            }
+            aow_sim_update_vision(s);
+            p->mana -= cost; p->casting_points -= cost;
+            return true;
+        }
+        if (is_earthquake && target && target->kind == AOW_STRUCTURE_CITY && !target->razed) {
+            target->wall_hp -= 7;
+            if (target->wall_hp <= 0) {
+                target->wall_hp = 0;
+                target->walls = AOW_WALL_NONE;
+                aow_free(target->wall_cells);
+                target->wall_cells = NULL;
+                target->wall_cell_count = 0;
+                target->wall_cell_cap = 0;
+            }
+            aow_sim_pos_t cpos = {target->x, target->y, target->level};
+            for (size_t i = 0; i < s->unit_count; ++i) {
+                aow_sim_unit_t *vu = &s->units[i];
+                if (vu->hp > 1 && at(vu->x, vu->y, vu->level, cpos))
+                    vu->hp = vu->hp > 3 ? vu->hp - 2 : 1;
+            }
+            p->mana -= cost; p->casting_points -= cost;
+            return true;
+        }
         if (is_world_cat && !is_instant_world && bit_get(&p->active_global_spells, ix))
             return false;
         if(is_world_cat && !world_spell(s,p,d->description,d->id,cmd->destination,true)) return false;

@@ -59,6 +59,90 @@ void aow_sim_sync_unit_vision_flags(const aow_sim_t *s, aow_sim_unit_t *u)
     }
 }
 
+static bool sim_contains_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a = text, *b = part;
+        while (*a && *b) {
+            unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+            if (ca != cb) break;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+bool aow_sim_unit_has_tunneling(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    if (!u) return false;
+    if (u->movement & AOW_MOVE_TUNNEL) return true;
+    if (!s || !s->rules || !u->abilities.bits) return false;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0 || !a->description) continue;
+        size_t id = (size_t)a->id;
+        if (id >= u->abilities.bit_count || !(u->abilities.bits[id / 8] & (1u << (id % 8)))) continue;
+        if (sim_contains_ci(a->description, "tunnel") || sim_contains_ci(a->description, "dig"))
+            return true;
+    }
+    return false;
+}
+
+bool aow_sim_unit_is_concealed(const aow_sim_t *s, const aow_sim_unit_t *u, int32_t viewer_player)
+{
+    if (!s || !u || u->hp <= 0 || u->owner == viewer_player) return false;
+    if (u->level < 0 || u->level >= s->map.level_count || u->level >= AOW_MAP_MAX_LEVELS) return false;
+    const aow_map_level_t *lvl = &s->map.levels[u->level];
+    if (!lvl->hexes || u->x < 0 || u->y < 0 || u->x >= lvl->width || u->y >= lvl->height) return false;
+    for (size_t i = 0; i < s->player_count; ++i) {
+        if (s->players[i].id == viewer_player && u->owner >= 0 && u->owner < AOW_MAP_DIPLOMACY_SLOTS &&
+            s->players[i].diplomacy[u->owner] == AOW_DIPLOMACY_ALLIANCE)
+            return false;
+    }
+    aow_concealment_t traits = {0};
+    bool has_any = false, specific_terrain = false;
+    if (s->rules && u->abilities.bits) {
+        for (size_t i = 0; i < s->rules->ability_count; ++i) {
+            const aow_ability_def_t *a = &s->rules->abilities[i];
+            if (a->id < 0 || !a->description) continue;
+            size_t id = (size_t)a->id;
+            if (id >= u->abilities.bit_count || !(u->abilities.bits[id / 8] & (1u << (id % 8)))) continue;
+            if (sim_contains_ci(a->description, "invisib")) { traits.invisible = true; has_any = true; }
+            else if (sim_contains_ci(a->description, "smoke")) { traits.smoke = true; has_any = true; }
+            else if (sim_contains_ci(a->description, "underground concealment")) { traits.underground = true; has_any = true; }
+            else if (sim_contains_ci(a->description, "forest concealment")) { traits.overlay_mask |= (uint16_t)((1u << 1) | (1u << 2)); specific_terrain = has_any = true; }
+            else if (sim_contains_ci(a->description, "mountain concealment")) { traits.overlay_mask |= (uint16_t)((1u << 3) | (1u << 4)); specific_terrain = has_any = true; }
+            else if (sim_contains_ci(a->description, "snow concealment")) { traits.terrain_mask |= (uint16_t)((1u << 3) | (1u << 6)); specific_terrain = has_any = true; }
+            else if (sim_contains_ci(a->description, "swamp concealment")) { traits.terrain_mask |= (uint16_t)(1u << 5); specific_terrain = has_any = true; }
+            else if (sim_contains_ci(a->description, "water concealment")) { traits.terrain_mask |= (uint16_t)((1u << 0) | (1u << 10)); specific_terrain = has_any = true; }
+            else if (sim_contains_ci(a->description, "conceal")) { has_any = true; }
+        }
+    }
+    if (!has_any) return false;
+    if (!traits.invisible && !traits.smoke && !traits.underground && !specific_terrain)
+        traits.terrain_mask = 0xffffu;
+    const aow_map_hex_t *hx = &lvl->hexes[(size_t)u->y * lvl->width + (size_t)u->x];
+    uint8_t terr = (uint8_t)(hx->terrain_id & 15);
+    uint8_t ov = (uint8_t)(hx->overlay_id >= 0 ? hx->overlay_id & 15 : 0);
+    if (!aow_unit_concealed(traits, terr, ov, u->level != 0, false)) return false;
+    bool darkness = (s->ngplus.modifiers & AOW_NGPLUS_ETERNAL_NIGHT) != 0;
+    for (size_t i = 0; i < s->unit_count; ++i) {
+        const aow_sim_unit_t *v = &s->units[i];
+        if (v->hp <= 0 || v->owner != viewer_player || v->level != u->level) continue;
+        uint64_t dist = aow_hex_distance((aow_hex_t){v->x, v->y}, (aow_hex_t){u->x, u->y});
+        if (dist <= 1) return false;
+        if (v->true_sight) {
+            int32_t vlvl = v->vision > 4 ? (v->vision - 4) / 2 : 0;
+            aow_vision_radius_t vr = aow_unit_vision(vlvl, v->level != 0, v->dark_vision, darkness, true);
+            if (dist <= (uint64_t)vr.main) return false;
+        }
+    }
+    return true;
+}
+
 static bool bit_init(aow_sim_bitset_t *b, size_t n)
 
 {

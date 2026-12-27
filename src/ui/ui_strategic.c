@@ -666,6 +666,16 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 !ui->map.layers[st->level] ||
                 ui->map.layers[st->level][(size_t)st->y * ui->map.width + (size_t)st->x].fog != AOW_FOG_VISIBLE)
                 continue;
+            bool all_hidden = true;
+            for (size_t j = 0; j < st->unit_count && j < AOW_SIM_STACK_MAX; ++j) {
+                uint32_t idx = st->unit_indices[j];
+                if (idx < sim->unit_count && sim->units[idx].hp > 0 &&
+                    !aow_sim_unit_is_concealed(sim, &sim->units[idx], sim->active_player)) {
+                    all_hidden = false;
+                    break;
+                }
+            }
+            if (all_hidden) continue;
         }
         aow_sim_unit_t *lead = strategic_lead(s, st);
         unsigned hp = lead && lead->max_hp > 0 ? (unsigned)(lead->hp * 8 / lead->max_hp) : 0;
@@ -1806,6 +1816,17 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 const aow_sim_stack_t *v=&s->sim.stacks[i];
                 if (v->x!=pos.x || v->y!=pos.y || v->level!=pos.level ||
                     (fog!=AOW_FOG_VISIBLE && v->owner!=s->sim.active_player)) continue;
+                if (v->owner!=s->sim.active_player) {
+                    bool all_hidden=true;
+                    for (size_t j=0;j<v->unit_count && j<AOW_SIM_STACK_MAX;j++) {
+                        uint32_t n=v->unit_indices[j];
+                        if (n<s->sim.unit_count && s->sim.units[n].hp>0 &&
+                            !aow_sim_unit_is_concealed(&s->sim,&s->sim.units[n],s->sim.active_player)) {
+                            all_hidden=false; break;
+                        }
+                    }
+                    if (all_hidden) continue;
+                }
                 const char *owner="Unknown";
                 for (size_t j=0;j<s->sim.player_count;j++) if (s->sim.players[j].id==v->owner && s->sim.players[j].name) owner=s->sim.players[j].name;
                 aow_sim_unit_t *first=strategic_lead(s,v);

@@ -347,6 +347,8 @@ bool aow_sim_take_event_audio(aow_sim_t *sim, char *song_out, size_t song_cap,
                               char *sample_out, size_t sample_cap);
 void aow_sim_check_hex_events(aow_sim_t *sim, int32_t player_id, aow_sim_pos_t pos);
 void aow_sim_check_turn_events(aow_sim_t *sim);
+bool aow_sim_unit_has_tunneling(const aow_sim_t *sim, const aow_sim_unit_t *u);
+bool aow_sim_unit_is_concealed(const aow_sim_t *sim, const aow_sim_unit_t *u, int32_t viewer_player);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);

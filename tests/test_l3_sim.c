@@ -1590,10 +1590,82 @@ static void test_tactical_siege_mindctrl_teleport_earthquake(void)
     aow_map_free(&map);
 }
 
+static void test_strategic_spells_tunneling_and_concealment(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = "Invisibility"},
+        {.id = 1, .description = "True Sight"},
+        {.id = 2, .description = "Tunneling"}
+    };
+    aow_spell_def_t spells[] = {
+        {.id = 20, .category = AOW_SPELL_UNIT, .sphere = 0, .cast_cost = 5, .description = "Town Portal"},
+        {.id = 21, .category = AOW_SPELL_CITY, .sphere = 3, .cast_cost = 5, .description = "Earthquake"},
+        {.id = 22, .category = AOW_SPELL_SUMMON, .sphere = 6, .cast_cost = 5, .power = 0, .description = "Summon Ship"}
+    };
+    aow_ruleset_t rules = {.abilities = abilities, .ability_count = 3,
+                           .spells = spells, .spell_count = 3};
+    make_map(&map, 2);
+    map.structure_count = 2;
+    map.structures = aow_calloc(2, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0] = (aow_map_structure_t){.kind = AOW_STRUCTURE_CITY, .owner_player = 0,
+        .x = 7, .y = 7, .level = 0, .city_size = 1, .walls = AOW_WALL_NONE};
+    map.structures[1] = (aow_map_structure_t){.kind = AOW_STRUCTURE_CITY, .owner_player = 1,
+        .x = 8, .y = 8, .level = 0, .city_size = 1, .walls = AOW_WALL_WOOD};
+    map.levels[0].hexes[9 * 10 + 9].terrain_id = 0; /* Water */
+    map.levels[1].hexes[0 * 10 + 1].terrain_id = 11; /* Underground rock */
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 13, false));
+    sim.players[0].unlocked_spells.bits[0] = 0x07;
+    /* Town Portal moves leader stack to city 0 */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL,
+        .player = 0, .actor_id = sim.units[0].id, .target_id = 0, .value = 20}));
+    CHECK(sim.stacks[0].x == 7 && sim.stacks[0].y == 7);
+    /* Strategic Earthquake collapses wooden walls on city 1 and damages stationed unit */
+    int32_t hp_before = sim.units[2].hp;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL,
+        .player = 0, .target_id = 1, .value = 21}));
+    CHECK(sim.cities[1].walls == AOW_WALL_NONE && sim.cities[1].wall_hp == 0);
+    CHECK(sim.units[2].hp < hp_before);
+    /* Summon Ship spawns swimming transport on water */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL,
+        .player = 0, .value = 22, .destination = {9, 9, 0}}));
+    CHECK(sim.unit_count == 4 && (sim.units[3].movement & AOW_MOVE_SWIM) &&
+          sim.units[3].transport_capacity == 8);
+    /* Concealment: enemy unit 2 with Invisibility is hidden when far, revealed when adjacent or by True Sight */
+    sim.units[2].abilities.bits = aow_calloc(1, 1);
+    sim.units[2].abilities.bit_count = 8;
+    sim.units[2].abilities.bits[0] = 1; /* Invisibility */
+    sim.units[2].x = 4; sim.units[2].y = 4;
+    sim.units[0].x = 0; sim.units[0].y = 0;
+    sim.units[1].x = 0; sim.units[1].y = 0;
+    sim.units[3].x = 9; sim.units[3].y = 9;
+    CHECK(aow_sim_unit_is_concealed(&sim, &sim.units[2], 0));
+    sim.units[0].x = 4; sim.units[0].y = 3; /* Adjacent */
+    CHECK(!aow_sim_unit_is_concealed(&sim, &sim.units[2], 0));
+    sim.units[0].x = 0; sim.units[0].y = 0;
+    sim.units[0].true_sight = true;
+    sim.units[0].vision = 12;
+    CHECK(!aow_sim_unit_is_concealed(&sim, &sim.units[2], 0));
+    /* Tunneling carves underground rock tile */
+    sim.units[0].movement |= AOW_MOVE_TUNNEL;
+    sim.units[1].movement |= AOW_MOVE_TUNNEL;
+    sim.stacks[0].x = 0; sim.stacks[0].y = 0; sim.stacks[0].level = 1;
+    sim.units[0].x = 0; sim.units[0].y = 0; sim.units[0].level = 1; sim.units[0].mp = 10;
+    sim.units[1].x = 0; sim.units[1].y = 0; sim.units[1].level = 1; sim.units[1].mp = 10;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_MOVE_STACK,
+        .player = 0, .actor_id = sim.stacks[0].id, .destination = {1, 0, 1}}));
+    CHECK(sim.stacks[0].x == 1 && sim.map.levels[1].hexes[1].terrain_id == 8);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_strategic_spells_tunneling_and_concealment();
     test_tactical_siege_mindctrl_teleport_earthquake();
     test_scenario_events_runtime();
     test_unit_vision_abilities();
