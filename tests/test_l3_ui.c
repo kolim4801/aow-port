@@ -839,6 +839,17 @@ static bool suite(const char *root, const char *capture)
     return run(&cfg, corpus, NULL);
 }
 
+static bool test_hall_of_fame(const char *root)
+{
+    aow_ui_hof_entry_t entries[4];
+    CHECK(aow_ui_hof_record(root, "Alaric", "Reign of Chaos", 1200, 14));
+    CHECK(aow_ui_hof_record(root, "Lyra", "Keepers", 2450, 9));
+    size_t n = aow_ui_hof_load(root, entries, 4);
+    CHECK(n == 2 && entries[0].score == 2450 && entries[1].score == 1200 &&
+          strcmp(entries[0].winner, "Lyra") == 0);
+    return true;
+}
+
 int main(void)
 {
     char root[] = "/srv/storage/tmp/aow-test-l3-ui-XXXXXX";
@@ -850,7 +861,7 @@ int main(void)
     cfg.width = 640;
     cfg.height = 480;
     cfg.user_dir = cfg.screenshot_dir = root;
-    bool ok = capture && run(&cfg, round_s19, NULL) && suite(root, capture);
+    bool ok = capture && test_hall_of_fame(root) && run(&cfg, round_s19, NULL) && suite(root, capture);
     aow_free(capture);
     if (!aow_rmdir_recursive(root)) ok = false;
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;

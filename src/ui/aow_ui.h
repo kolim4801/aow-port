@@ -17,8 +17,15 @@ typedef enum {
     AOW_SCREEN_MOD_MANAGER, AOW_SCREEN_SETTINGS, AOW_SCREEN_STRATEGIC,
     AOW_SCREEN_CITY, AOW_SCREEN_SPELLBOOK, AOW_SCREEN_DIPLOMACY,
     AOW_SCREEN_HERO, AOW_SCREEN_TACTICAL, AOW_SCREEN_HOTSEAT_HANDOVER,
-    AOW_SCREEN_EDITOR, AOW_SCREEN_VICTORY
+    AOW_SCREEN_EDITOR, AOW_SCREEN_VICTORY, AOW_SCREEN_HALL_OF_FAME
 } aow_ui_screen_t;
+
+typedef struct {
+    char winner[48];
+    char map_name[64];
+    int32_t score;
+    uint32_t turns;
+} aow_ui_hof_entry_t;
 
 typedef struct {
     bool (*run_strategic_turn)(aow_sim_t *sim, int32_t player, bool smart_ai, void *user);
@@ -380,6 +387,7 @@ struct aow_ui_session {
     aow_ui_editor_state_t editor_ui;
     aow_ui_leader_custom_t leader_custom;
     struct { int32_t winner; uint32_t turns; int scroll; bool finalized; } victory;
+    bool hof_recorded;
 };
 
 void aow_ui_config_defaults(aow_ui_config_t *config);
@@ -402,6 +410,11 @@ bool aow_ui_session_quickload(aow_ui_session_t *session);
 bool aow_ui_session_save_slot(aow_ui_session_t *session, const char *name);
 bool aow_ui_session_load_file(aow_ui_session_t *session, const char *filename);
 bool aow_ui_session_delete_save(aow_ui_session_t *session, const char *filename);
+size_t aow_ui_hof_load(const char *user_dir, aow_ui_hof_entry_t *out, size_t max_entries);
+bool aow_ui_hof_record(const char *user_dir, const char *winner, const char *map_name,
+                       int32_t score, uint32_t turns);
+void aow_ui_hall_of_fame_update(aow_ui_session_t *session);
+void aow_ui_hall_of_fame_render(aow_ui_session_t *session);
 bool aow_ui_session_autosave(aow_ui_session_t *session);
 bool aow_ui_session_capture_f12(aow_ui_session_t *session);
 void aow_ui_session_play_ui_sfx(aow_ui_session_t *session, const char *path);

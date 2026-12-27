@@ -194,10 +194,10 @@ static void do_title(Session *s, bool draw)
                 return;
             }
         }
-        static const char *const extra_names[] = {"Multiplayer","Editor","Mods","Settings","NG+"};
+        static const char *const extra_names[] = {"Multiplayer","Editor","Mods","Settings","NG+","Hall of Fame"};
         static const aow_ui_screen_t extra_screens[] = {AOW_SCREEN_MP_LOBBY,AOW_SCREEN_EDITOR,
-            AOW_SCREEN_MOD_MANAGER,AOW_SCREEN_SETTINGS,AOW_SCREEN_NGPLUS_SETUP};
-        for (int i = 0; i < 5; ++i) {
+            AOW_SCREEN_MOD_MANAGER,AOW_SCREEN_SETTINGS,AOW_SCREEN_NGPLUS_SETUP,AOW_SCREEN_HALL_OF_FAME};
+        for (int i = 0; i < 6; ++i) {
             aow_rect_t r = {w-96,8+i*22,88,20};
             bool hot = !u->modal_open && u->mouse_valid && u->mouse_x >= r.x &&
                 u->mouse_x < r.x+r.w && u->mouse_y >= r.y && u->mouse_y < r.y+r.h;
@@ -1097,6 +1097,25 @@ static void do_mod_manager(Session *s, bool draw)
     back(p);
 }
 
+static void do_hall_of_fame(Session *s, bool draw)
+{
+    Page p = page(s, draw, "Hall of Fame");
+    aow_ui_hof_entry_t entries[20];
+    size_t count = aow_ui_hof_load(s->config.user_dir, entries, 20);
+    label(p, 0, 1, 12, "Rank   Winner              Scenario                 Turns    Score");
+    if (!count) {
+        label(p, 2, 3, 8, "No victories recorded yet. Complete a scenario to enter the chronicle.");
+    } else {
+        for (size_t i = 0; i < count && i < 10; ++i) {
+            char line[192];
+            snprintf(line, sizeof line, "#%-2zu    %-18.18s  %-22.22s %6" PRIu32 "   %6" PRId32,
+                     i + 1, entries[i].winner, entries[i].map_name, entries[i].turns, entries[i].score);
+            label(p, 0, (int)i + 2, 12, line);
+        }
+    }
+    back(p);
+}
+
 void aow_ui_screens_free(aow_ui_session_t *session)
 {
     if (!session) return;
@@ -1126,4 +1145,5 @@ UI_SCREEN_WRAPPERS(ngplus_setup, do_ngplus)
 UI_SCREEN_WRAPPERS(mp_lobby, do_mp_lobby)
 UI_SCREEN_WRAPPERS(mod_manager, do_mod_manager)
 UI_SCREEN_WRAPPERS(settings, do_settings)
+UI_SCREEN_WRAPPERS(hall_of_fame, do_hall_of_fame)
 #undef UI_SCREEN_WRAPPERS

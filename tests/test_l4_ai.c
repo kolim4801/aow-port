@@ -515,9 +515,80 @@ static bool test_smart_tactical_dispel_mindctrl_earthquake(void)
     return true;
 }
 
+static bool test_ai_track8_abilities_and_diplomacy(void)
+{
+    aow_map_t map = {0};
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    map.level_count = 1; map.map_width = map.map_height = 8;
+    map.levels[0].width = map.levels[0].height = 8;
+    map.levels[0].hexes = aow_calloc(64, sizeof(*map.levels[0].hexes));
+    CHECK(map.levels[0].hexes);
+    for (int i = 0; i < 64; ++i) { map.levels[0].hexes[i].terrain_id = 1; map.levels[0].hexes[i].overlay_id = -1; map.levels[0].hexes[i].road_id = -1; }
+    map.player_count = 2;
+    map.players = aow_calloc(2, sizeof(*map.players));
+    map.unit_count = 3;
+    map.units = aow_calloc(3, sizeof(*map.units));
+    CHECK(map.players && map.units);
+    for (int i = 0; i < 2; ++i) {
+        map.players[i].player_id = i; map.players[i].status = 1; map.players[i].gold = 200; map.players[i].mana = 100;
+        map.players[i].diplomacy[1 - i] = AOW_DIPLOMACY_WAR;
+        map.players[i].researching_spell_id = -1;
+    }
+    map.players[1].is_ai = true;
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 2, .y = 2, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 1, .x = 3, .y = 2, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 3, .y = 2, .hp = 20, .mp = 20};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    aow_ability_def_t *orig_ab = rules.abilities; size_t orig_ab_n = rules.ability_count;
+    aow_ability_def_t custom_ab[1] = {{.id = 0, .description = "Healing Touch"}};
+    rules.abilities = custom_ab; rules.ability_count = 1;
+    aow_item_def_t *orig_it = rules.items; size_t orig_it_n = rules.item_count;
+    void *orig_lookup = rules.lookup;
+    rules.lookup = NULL;
+    aow_item_def_t custom_it[1] = {{.id = 300, .slot = AOW_ITEM_SCROLL, .name = "Scroll"}};
+    rules.items = custom_it; rules.item_count = 1;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 17, false));
+    aow_free(sim.units[1].abilities.bits);
+    sim.units[1].abilities.bits = aow_calloc(1, 1);
+    sim.units[1].abilities.bit_count = 8;
+    sim.units[1].abilities.bits[0] = 1u;
+    sim.units[2].max_hp = 20; sim.units[2].hp = 5;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.active_side = 1; sim.battle.active_unit_index = 0;
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    aow_sim_cmd_t cmd = aow_ai_tactics(&sim, true);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_ABILITY && cmd.value == 0 && cmd.target_id == sim.units[2].id);
+    CHECK(aow_sim_combat_end(&sim, AOW_COMBAT_DRAW));
+    /* AI accepts incoming gift item and uses hero scroll on its turn */
+    sim.units[1].hero_index = 0;
+    sim.hero_count = 1;
+    sim.heroes = aow_calloc(1, sizeof(*sim.heroes));
+    sim.heroes[0].unit_id = sim.units[1].id;
+    for (int k = 0; k < AOW_SIM_EQUIPMENT_SLOTS; ++k) sim.heroes[0].equipment[k] = -1;
+    for (int k = 0; k < AOW_SIM_BACKPACK_SLOTS; ++k) sim.heroes[0].backpack[k] = -1;
+    sim.heroes[0].backpack[0] = 300;
+    sim.active_player = 0;
+    sim.players[0].unlocked_spells.bits[0] |= 1u;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER, .player = 0,
+        .target_id = 1, .value = AOW_DIPLO_OFFER_TRADE_SPELL, .argument = rules.spells[0].id}));
+    sim.active_player = 1;
+    aow_ai_config_t cfg = aow_ai_config_defaults(true);
+    CHECK(aow_ai_play_strategic_turn(&sim, 1, &cfg, NULL));
+    CHECK(sim.heroes[0].backpack[0] == -1);
+    CHECK((sim.players[1].unlocked_spells.bits[0] & 1u) != 0);
+    rules.lookup = orig_lookup;
+    rules.abilities = orig_ab; rules.ability_count = orig_ab_n;
+    rules.items = orig_it; rules.item_count = orig_it_n;
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+    return true;
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_ai_track8_abilities_and_diplomacy() && ok;
     ok = test_smart_tactical_dispel_mindctrl_earthquake() && ok;
     ok = test_diplomacy_offers() && ok;
     ok = test_classic_determinism_and_tactics() && ok;

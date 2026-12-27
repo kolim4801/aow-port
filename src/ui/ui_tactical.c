@@ -1163,6 +1163,14 @@ static void do_victory(aow_ui_session_t *s, bool draw)
                 !s->sim.cities[i].razed) cities++;
         for (size_t i=0;i<s->sim.unit_count;i++)
             if (s->sim.units[i].owner==winner->id && s->sim.units[i].hp>0) armies++;
+        if (!draw && !s->hof_recorded) {
+            int32_t score=(int32_t)(cities*100+armies*10)+(winner->gold/10)+(winner->mana/10);
+            const char *mname=s->sim.map.title && s->sim.map.title[0]?s->sim.map.title:"Scenario";
+            (void)aow_ui_hof_record(s->config.user_dir,
+                                    winner->name && winner->name[0]?winner->name:"Winner",
+                                    mname,score,s->sim.turn);
+            s->hof_recorded=true;
+        }
     }
     char line[192];
     snprintf(line,sizeof line,"Leader: %s (%s, %s)",

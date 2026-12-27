@@ -107,6 +107,7 @@ static void dispatch_update(aow_ui_session_t *s)
     case AOW_SCREEN_HOTSEAT_HANDOVER: aow_ui_hotseat_handover_update(s); break;
     case AOW_SCREEN_EDITOR: aow_ui_editor_update(s); break;
     case AOW_SCREEN_VICTORY: aow_ui_victory_update(s); break;
+    case AOW_SCREEN_HALL_OF_FAME: aow_ui_hall_of_fame_update(s); break;
     }
 }
 
@@ -130,6 +131,7 @@ static void dispatch_render(aow_ui_session_t *s)
     case AOW_SCREEN_HOTSEAT_HANDOVER: aow_ui_hotseat_handover_render(s); break;
     case AOW_SCREEN_EDITOR: aow_ui_editor_render(s); break;
     case AOW_SCREEN_VICTORY: aow_ui_victory_render(s); break;
+    case AOW_SCREEN_HALL_OF_FAME: aow_ui_hall_of_fame_render(s); break;
     }
 }
 
@@ -656,6 +658,7 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
         }
     }
     s->strategic.terrain_baked = false;
+    s->hof_recorded = false;
     s->sim.turn = 1;
     s->has_sim = true;
     udir = aow_user_data_dir(s->config.user_dir);
@@ -966,6 +969,86 @@ bool aow_ui_session_load_file(aow_ui_session_t *s, const char *filename)
     }
     aow_save_free(&save); aow_free(path); aow_free(dir);
     return ok;
+}
+
+static int hof_cmp(const void *a, const void *b)
+{
+    const aow_ui_hof_entry_t *ea = a, *eb = b;
+    if (eb->score != ea->score) return (eb->score > ea->score) - (eb->score < ea->score);
+    return (ea->turns > eb->turns) - (ea->turns < eb->turns);
+}
+
+static void hof_sanitize(char *dst, size_t cap, const char *src, const char *fallback)
+{
+    const char *p = (src && *src) ? src : fallback;
+    size_t n = 0;
+    while (p[n] && n + 1 < cap) {
+        char ch = p[n];
+        dst[n] = (ch == '\t' || ch == '\r' || ch == '\n') ? ' ' : ch;
+        ++n;
+    }
+    dst[n] = '\0';
+}
+
+size_t aow_ui_hof_load(const char *user_dir, aow_ui_hof_entry_t *out, size_t max_entries)
+{
+    if (!out || !max_entries) return 0;
+    char *udir = aow_user_data_dir(user_dir);
+    char *path = udir ? aow_path_join(udir, "hall_of_fame.txt") : NULL;
+    aow_free(udir);
+    if (!path) return 0;
+    FILE *fp = fopen(path, "r");
+    aow_free(path);
+    if (!fp) return 0;
+    size_t count = 0;
+    char line[256];
+    while (count < max_entries && fgets(line, sizeof line, fp)) {
+        aow_ui_hof_entry_t e = {0};
+        char *t1 = strchr(line, '\t');
+        if (!t1) continue;
+        *t1++ = '\0';
+        char *t2 = strchr(t1, '\t');
+        if (!t2) continue;
+        *t2++ = '\0';
+        char *t3 = strchr(t2, '\t');
+        if (!t3) continue;
+        *t3++ = '\0';
+        hof_sanitize(e.winner, sizeof e.winner, line, "Unknown");
+        hof_sanitize(e.map_name, sizeof e.map_name, t1, "Scenario");
+        e.score = (int32_t)strtol(t2, NULL, 10);
+        e.turns = (uint32_t)strtoul(t3, NULL, 10);
+        out[count++] = e;
+    }
+    fclose(fp);
+    if (count > 1) qsort(out, count, sizeof *out, hof_cmp);
+    return count;
+}
+
+bool aow_ui_hof_record(const char *user_dir, const char *winner, const char *map_name,
+                       int32_t score, uint32_t turns)
+{
+    aow_ui_hof_entry_t entries[21];
+    size_t count = aow_ui_hof_load(user_dir, entries, 20);
+    aow_ui_hof_entry_t ne = {0};
+    hof_sanitize(ne.winner, sizeof ne.winner, winner, "Unknown");
+    hof_sanitize(ne.map_name, sizeof ne.map_name, map_name, "Scenario");
+    ne.score = score;
+    ne.turns = turns;
+    entries[count++] = ne;
+    qsort(entries, count, sizeof *entries, hof_cmp);
+    if (count > 20) count = 20;
+    char *udir = aow_user_data_dir(user_dir);
+    if (!udir || !aow_mkdir_p(udir)) { aow_free(udir); return false; }
+    char *path = aow_path_join(udir, "hall_of_fame.txt");
+    aow_free(udir);
+    if (!path) return false;
+    FILE *fp = fopen(path, "w");
+    aow_free(path);
+    if (!fp) return false;
+    for (size_t i = 0; i < count; ++i)
+        fprintf(fp, "%s\t%s\t%" PRId32 "\t%" PRIu32 "\n",
+                entries[i].winner, entries[i].map_name, entries[i].score, entries[i].turns);
+    return fclose(fp) == 0;
 }
 
 bool aow_ui_session_delete_save(aow_ui_session_t *s, const char *filename)

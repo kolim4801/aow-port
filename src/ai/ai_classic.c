@@ -237,6 +237,17 @@ static void diplomacy(aow_ai_turn_t *turn)
                      other->mana >= offer->amount && (int64_t)player->mana + offer->amount <= INT32_MAX);
             else if (offer->kind == AOW_DIPLO_OFFER_ALLIANCE)
                 accept = group >= 0 && group == theirs && player->diplomacy[other->id] == AOW_DIPLOMACY_PEACE;
+            else if (offer->kind == AOW_DIPLO_OFFER_DEMAND_GOLD)
+                accept = offer->amount > 0 && own_power < army_strength(sim, other->id) &&
+                    offer->amount <= player->gold / 2;
+            else if (offer->kind == AOW_DIPLO_OFFER_DEMAND_MANA)
+                accept = offer->amount > 0 && own_power < army_strength(sim, other->id) &&
+                    offer->amount <= player->mana / 2;
+            else if (offer->kind == AOW_DIPLO_OFFER_TRADE_CITY ||
+                     offer->kind == AOW_DIPLO_OFFER_TRADE_SPELL ||
+                     offer->kind == AOW_DIPLO_OFFER_TRADE_ITEM ||
+                     offer->kind == AOW_DIPLO_OFFER_SURRENDER)
+                accept = true;
             if ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD ||
                  offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA) && ai_wants_war(turn, other, NULL) &&
                 !(group >= 0 && group == theirs) &&
@@ -412,6 +423,30 @@ static void heroes(aow_ai_turn_t *turn)
                               .actor_id = unit->id, .value = best})) break;
         }
         equip(turn, unit, hero, role);
+        if (turn->actions && sim->rules && sim->rules->items) {
+            for (int bk = 0; bk < AOW_SIM_BACKPACK_SLOTS && turn->actions; ++bk) {
+                int32_t iid = hero->backpack[bk];
+                if (iid < 0) continue;
+                const aow_item_def_t *idef = aow_ruleset_find_item(sim->rules, iid);
+                if (!idef) continue;
+                if (idef->slot == AOW_ITEM_SCROLL ||
+                    (idef->slot == AOW_ITEM_USABLE && unit->hp * 3 <= unit->max_hp * 2))
+                    (void)aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_HERO_USE_ITEM,
+                        .actor_id = unit->id, .value = iid, .argument = bk});
+            }
+        }
+        if (turn->actions && turn->cfg.smart_ai && hero->skill_points >= 10 && hero->sphere_count < 3) {
+            for (int32_t sp = 0; sp < 7; ++sp) {
+                bool dup = false;
+                for (uint8_t k = 0; k < hero->sphere_count; ++k)
+                    if (hero->spell_spheres[k] == (uint8_t)sp) { dup = true; break; }
+                if (!dup) {
+                    (void)aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_HERO_BUY_ABILITY,
+                        .actor_id = unit->id, .value = sp, .argument = 1});
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -483,7 +518,17 @@ static void cities(aow_ai_turn_t *turn)
         }
         if (upgraded && fortify && turn->cfg.smart_ai) ++turn->stats->smart_garrison_shifts;
         if (!best || (city->action == AOW_CITY_PRODUCE && city->production_cost_remaining > 0 &&
-                      city->production_unit_id == best->resource.id)) continue;
+                      city->production_unit_id == best->resource.id)) {
+            if (!upgraded && city->action == AOW_CITY_NONE && turn->actions) {
+                if (turn->player->gold < 100)
+                    (void)aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_ACTION,
+                        .actor_id = (uint32_t)i, .value = AOW_CITY_TRADE});
+                else if (turn->player->researching_spell_id >= 0 && !defense)
+                    (void)aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_ACTION,
+                        .actor_id = (uint32_t)i, .value = AOW_CITY_RESEARCH});
+            }
+            continue;
+        }
         if (aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_CITY_SET_PRODUCTION,
                          .actor_id = (uint32_t)i, .value = best->resource.id})) {
             spend(&budget->gold, &budget->gold_pool, unit_cost(best), mode);
@@ -1434,6 +1479,112 @@ static int wall_cover_penalty(const aow_tactical_battle_t *b, aow_sim_pos_t from
     return aow_hex_line_of_sight(hex(from), hex(to), wall_cover_blocked, (void *)b) ? 0 : 2;
 }
 
+static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t *actor,
+                                    const tactical_team_t *allies, const tactical_team_t *enemies,
+                                    aow_sim_cmd_t *out)
+{
+    const aow_sim_unit_t *u = actor->unit;
+    if (!sim->rules) return false;
+    if (aow_ai_ability(sim, u, "heal")) {
+        for (size_t i = 0; i < allies->count; ++i) {
+            const tactical_unit_t *a = &allies->units[i];
+            if (tactical_alive(a) && a->unit->hp * 3 <= a->unit->max_hp * 2 &&
+                aow_ai_distance(actor->pos, a->pos) <= 1) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = a->unit->id, .value = 0};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "repair")) {
+        for (size_t i = 0; i < allies->count; ++i) {
+            const tactical_unit_t *a = &allies->units[i];
+            if (tactical_alive(a) && aow_ai_ability(sim, a->unit, "machine") &&
+                a->unit->hp < a->unit->max_hp && aow_ai_distance(actor->pos, a->pos) <= 1) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = a->unit->id, .value = 6};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "raise dead") || aow_ai_ability(sim, u, "animate dead") ||
+        aow_ai_ability(sim, u, "reanimate")) {
+        for (size_t i = 0; i < allies->count; ++i) {
+            const tactical_unit_t *a = &allies->units[i];
+            if (a->unit && a->unit->hp <= 0 && aow_ai_distance(actor->pos, a->pos) <= 3) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = a->unit->id, .value = 4};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "turn undead")) {
+        for (size_t i = 0; i < enemies->count; ++i) {
+            const tactical_unit_t *e = &enemies->units[i];
+            if (tactical_alive(e) && aow_ai_ability(sim, e->unit, "undead") &&
+                aow_ai_distance(actor->pos, e->pos) <= 3) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = AOW_SIM_NO_ID, .value = 5};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "seduce")) {
+        for (size_t i = 0; i < enemies->count; ++i) {
+            const tactical_unit_t *e = &enemies->units[i];
+            if (tactical_alive(e) && !e->unit->is_leader &&
+                !aow_ai_ability(sim, e->unit, "mind immunity") &&
+                !aow_ai_ability(sim, e->unit, "magic immunity") &&
+                aow_ai_distance(actor->pos, e->pos) <= 1) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = e->unit->id, .value = 1};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "stone gaze") || aow_ai_ability(sim, u, "petrify")) {
+        for (size_t i = 0; i < enemies->count; ++i) {
+            const tactical_unit_t *e = &enemies->units[i];
+            if (tactical_alive(e) && !(e->unit->tactical_status & (AOW_TC_ST_PETRIFIED | AOW_TC_ST_PARALYZED | AOW_TC_ST_FROZEN)) &&
+                aow_ai_distance(actor->pos, e->pos) <= 3) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = e->unit->id, .value = 7};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "web") || aow_ai_ability(sim, u, "net") || aow_ai_ability(sim, u, "entangle")) {
+        for (size_t i = 0; i < enemies->count; ++i) {
+            const tactical_unit_t *e = &enemies->units[i];
+            if (tactical_alive(e) && !(e->unit->tactical_status & AOW_TC_ST_WEBBED) &&
+                aow_ai_distance(actor->pos, e->pos) <= 4) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = e->unit->id, .value = 2};
+                return true;
+            }
+        }
+    }
+    if (aow_ai_ability(sim, u, "hurl boulder") || aow_ai_ability(sim, u, "boulder")) {
+        for (size_t i = 0; i < enemies->count; ++i) {
+            const tactical_unit_t *e = &enemies->units[i];
+            if (tactical_alive(e) && aow_ai_distance(actor->pos, e->pos) <= 6) {
+                *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                    .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                    .target_id = e->unit->id, .value = 3};
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
 {
     aow_sim_cmd_t cmd = {.kind = AOW_CMD_TACTICAL_RETREAT,
@@ -1523,6 +1674,11 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
     int safety = unit_safe(actor, actor->pos, &allies, &enemies, posture, secondary);
     int best = 0;
     tactical_move_t move = TACT_FAKE;
+    {
+        aow_sim_cmd_t ab_cmd = {0};
+        if (choose_tactical_ability(sim, actor, &allies, &enemies, &ab_cmd))
+            return ab_cmd;
+    }
     tactical_cone_t cones[6];
     if (breath) {
         for (unsigned dir = 0; dir < 6; ++dir)
