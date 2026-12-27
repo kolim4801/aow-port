@@ -57,24 +57,54 @@ bool aow_campaign_session_init(aow_campaign_session_t *session, const aow_campai
 
 bool aow_campaign_transfer_select_hero(aow_campaign_session_t *session, uint32_t unit_id)
 {
-    if (!session || !session->active || (int64_t)session->transfer_points_spent + 100 > session->transfer_points ||
+    if (!session || !session->active) return false;
+    for (size_t i = 0; i < session->selected_hero_count; ++i)
+        if (session->selected_heroes[i] == unit_id) return false;
+    if (session->transfer_points_spent < 0 || (int64_t)session->transfer_points_spent + 100 > session->transfer_points ||
         session->selected_hero_count >= SIZE_MAX / sizeof(*session->selected_heroes)) return false;
-    for (size_t i = 0; i < session->selected_hero_count; ++i) if (session->selected_heroes[i] == unit_id) return false;
     void *p = aow_realloc(session->selected_heroes, (session->selected_hero_count + 1) * sizeof(*session->selected_heroes));
     if (!p) return false;
     session->selected_heroes = p; session->selected_heroes[session->selected_hero_count++] = unit_id;
     session->transfer_points_spent += 100; return true;
 }
 
+bool aow_campaign_transfer_deselect_hero(aow_campaign_session_t *session, uint32_t unit_id)
+{
+    if (!session || !session->active) return false;
+    for (size_t i = 0; i < session->selected_hero_count; ++i) if (session->selected_heroes[i] == unit_id) {
+        memmove(&session->selected_heroes[i], &session->selected_heroes[i + 1],
+                (session->selected_hero_count - i - 1) * sizeof(*session->selected_heroes));
+        --session->selected_hero_count;
+        session->transfer_points_spent = session->transfer_points_spent >= 100 ? session->transfer_points_spent - 100 : 0;
+        return true;
+    }
+    return false;
+}
+
 bool aow_campaign_transfer_select_item(aow_campaign_session_t *session, int32_t item_id)
 {
-    if (!session || !session->active || item_id < 0 || (int64_t)session->transfer_points_spent + 50 > session->transfer_points ||
+    if (!session || !session->active || item_id < 0) return false;
+    for (size_t i = 0; i < session->selected_item_count; ++i)
+        if (session->selected_items[i] == item_id) return false;
+    if (session->transfer_points_spent < 0 || (int64_t)session->transfer_points_spent + 50 > session->transfer_points ||
         session->selected_item_count >= SIZE_MAX / sizeof(*session->selected_items)) return false;
-    for (size_t i = 0; i < session->selected_item_count; ++i) if (session->selected_items[i] == item_id) return false;
     void *p = aow_realloc(session->selected_items, (session->selected_item_count + 1) * sizeof(*session->selected_items));
     if (!p) return false;
     session->selected_items = p; session->selected_items[session->selected_item_count++] = item_id;
     session->transfer_points_spent += 50; return true;
+}
+
+bool aow_campaign_transfer_deselect_item(aow_campaign_session_t *session, int32_t item_id)
+{
+    if (!session || !session->active || item_id < 0) return false;
+    for (size_t i = 0; i < session->selected_item_count; ++i) if (session->selected_items[i] == item_id) {
+        memmove(&session->selected_items[i], &session->selected_items[i + 1],
+                (session->selected_item_count - i - 1) * sizeof(*session->selected_items));
+        --session->selected_item_count;
+        session->transfer_points_spent = session->transfer_points_spent >= 50 ? session->transfer_points_spent - 50 : 0;
+        return true;
+    }
+    return false;
 }
 
 bool aow_campaign_session_finish_scenario(aow_sim_t *sim, bool victory, int32_t branch_node_id)
@@ -99,9 +129,18 @@ bool aow_campaign_session_finish_scenario(aow_sim_t *sim, bool victory, int32_t 
     aow_free(c->visited_node_ids); aow_free(c->scenario_outcomes); c->visited_node_ids = visited; c->scenario_outcomes = outcomes;
     c->current_node_id = next; node = aow_campaign_find_node(c, next);
     if (!node || node->is_victory_ending || node->is_defeat_ending || !node->has_scenario) c->is_finished = true;
-    if (sim->map.transfer_points > 0) s->transfer_points = sim->map.transfer_points;
-    s->transfer_points_spent = 0; aow_free(s->selected_heroes); aow_free(s->selected_items);
-    s->selected_heroes = NULL; s->selected_items = NULL; s->selected_hero_count = 0; s->selected_item_count = 0;
+    int32_t cap = sim->map.transfer_points > 0 ? sim->map.transfer_points : c->transfer_points;
+    if (cap > 0) {
+        s->transfer_points = cap;
+        while (s->transfer_points_spent > s->transfer_points && s->selected_item_count) {
+            --s->selected_item_count;
+            s->transfer_points_spent = s->transfer_points_spent >= 50 ? s->transfer_points_spent - 50 : 0;
+        }
+        while (s->transfer_points_spent > s->transfer_points && s->selected_hero_count) {
+            --s->selected_hero_count;
+            s->transfer_points_spent = s->transfer_points_spent >= 100 ? s->transfer_points_spent - 100 : 0;
+        }
+    }
     (void)aow_sim_trigger_autosave(sim); return true;
 }
 

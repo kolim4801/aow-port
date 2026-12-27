@@ -82,19 +82,19 @@ static void offer(cast_t *best, int64_t score, int id, uint32_t target, bool dis
 
 /* Dispel targets are scoped by the enchantment's spell category. */
 static void counter_magic(const aow_ai_turn_t *turn, cast_t *best,
-                          const aow_spell_def_t *spell, uint64_t bit)
+                          const aow_spell_def_t *spell, size_t spell_ix)
 {
     const aow_sim_t *sim = turn->sim;
     int64_t value = 100LL + spell->upkeep + 5LL*spell->tier + spell->power;
     for (size_t j = 0; spell->category == AOW_SPELL_CITY && j < sim->city_count; ++j) {
         const aow_sim_city_t *c = &sim->cities[j];
-        if (!c->razed && (c->enchantments & bit) && aow_ai_hostile(turn->player,c->owner))
+        if (!c->razed && aow_sim_city_has_spell(c,spell,spell_ix) && aow_ai_hostile(turn->player,c->owner))
             offer(best, value + c->city_size, spell->id, (uint32_t)j, true);
     }
     for (size_t j = 0; (spell->category == AOW_SPELL_GLOBAL ||
                         spell->category == AOW_SPELL_ENCHANTMENT) && j < sim->player_count; ++j) {
         const aow_sim_player_t *p = &sim->players[j];
-        if (p->id >= 0 && (p->enchantments & bit) &&
+        if (p->id >= 0 && aow_sim_player_has_global_spell(p, spell, spell_ix) &&
             aow_ai_hostile(turn->player,p->id))
             offer(best, value, spell->id, (uint32_t)p->id, true);
     }
@@ -126,20 +126,20 @@ void aow_ai_smart_magic(aow_ai_turn_t *turn)
         for (size_t i = 0; i < sim->rules->spell_count; ++i) {
             const aow_spell_def_t *d = &sim->rules->spells[i];
             if (!aow_ai_known(p,i)) continue;
-            uint64_t bit = UINT64_C(1) << ((uint32_t)d->id % 64);
+            uint64_t bit = UINT64_C(1) << ((uint32_t)d->id % 64u);
             int cost = aow_spell_cast_cost(d);
             if (cost < 0) continue;
             if (!used[0] && aow_spell_dispel_cost(cost,50) <= available)
-                counter_magic(turn, &choices[0], d, bit);
+                counter_magic(turn, &choices[0], d, i);
             if (cost > available) continue;
             if (d->category == AOW_SPELL_GLOBAL || d->category == AOW_SPELL_ENCHANTMENT) {
-                if (!(p->enchantments & bit) && d->upkeep <= available-cost)
+                if (!aow_sim_spell_is_instant_world(d) && !aow_sim_player_has_global_spell(p, d, i) && d->upkeep <= available-cost)
                     offer(&choices[1], 40LL+d->tier, d->id, (uint32_t)p->id, false);
             } else if (d->category == AOW_SPELL_CITY) {
                 for (size_t j = 0; j < sim->city_count; ++j) {
                     const aow_sim_city_t *c = &sim->cities[j];
                     if (c->owner == p->id && !c->razed && c->kind == AOW_STRUCTURE_CITY &&
-                        !(c->enchantments & bit)) {
+                        !aow_sim_city_has_spell(c,d,i)) {
                         int value;
                         if (heat && j < heat_count) {
                             if (heat[j] < 0) heat[j] = aow_ai_heat(turn, c);

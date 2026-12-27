@@ -166,6 +166,8 @@ typedef struct {
     size_t node_count;
 } aow_campaign_t;
 
+#define AOW_SAVE_MAX_SIM_SNAPSHOT_BYTES (64u * 1024u * 1024u)
+
 typedef struct {
     uint32_t format_version;
     bool is_cleanroom_ext;
@@ -178,6 +180,8 @@ typedef struct {
     int32_t campaign_node_id, campaign_transfer_points;
     aow_campaign_difficulty_t campaign_difficulty;
     aow_map_t map;
+    uint8_t *sim_snapshot;
+    size_t sim_snapshot_size;
     uint64_t state_hash;
 } aow_save_t;
 

@@ -173,40 +173,133 @@ static void setup_budget(aow_ai_turn_t *turn)
     budget->mana_pool = positive(player->mana) - budget->mana;
 }
 
+static int alignment_group(aow_alignment_t alignment)
+{
+    if (alignment <= AOW_ALIGN_GOOD) return 0;
+    if (alignment <= AOW_ALIGN_NEUTRAL) return 1;
+    if (alignment <= AOW_ALIGN_PURE_EVIL) return 2;
+    return -1;
+}
+
+static int64_t army_strength(const aow_sim_t *sim, int32_t owner)
+{
+    int64_t power = 0;
+    for (size_t i = 0; i < sim->stack_count; ++i)
+        if (sim->stacks[i].owner == owner) power += aow_ai_power(sim, &sim->stacks[i]);
+    return power;
+}
+
+static bool ai_wants_war(const aow_ai_turn_t *turn, const aow_sim_player_t *other, int64_t *threat_out)
+{
+    const aow_sim_t *sim = turn->sim;
+    int difference = (int)turn->player->alignment - (int)other->alignment;
+    if (difference < 0) difference = -difference;
+    if (turn->player->alignment == AOW_ALIGN_NONE || other->alignment == AOW_ALIGN_NONE)
+        difference = 2;
+    int64_t threat = 0;
+    for (size_t j = 0; j < sim->stack_count; ++j) {
+        const aow_sim_stack_t *army = &sim->stacks[j];
+        if (army->owner != other->id || !army->unit_count) continue;
+        for (size_t k = 0; k < sim->city_count; ++k)
+            if (owned_city(turn, &sim->cities[k]) &&
+                aow_ai_distance(aow_ai_stack_pos(army), aow_ai_city_pos(&sim->cities[k])) <= 3) {
+                threat += aow_ai_power(sim, army);
+                break;
+            }
+    }
+    if (threat_out) *threat_out = threat;
+    return difference >= 4 || (difference >= 2 && threat >= 35);
+}
+
 static void diplomacy(aow_ai_turn_t *turn)
 {
     const aow_sim_t *sim = turn->sim;
     const aow_sim_player_t *player = turn->player;
     if (player->id < 0 || player->id >= AOW_MAP_DIPLOMACY_SLOTS || player->is_independent) return;
+    int group = alignment_group(player->alignment);
+    int64_t own_power = army_strength(sim, player->id);
+    bool truce_accepted[AOW_MAP_DIPLOMACY_SLOTS] = {false};
+    bool declined[AOW_MAP_DIPLOMACY_SLOTS] = {false};
+    for (size_t i = 0; i < sim->diplo_offer_count && i < AOW_SIM_DIPLO_OFFERS_MAX && turn->actions; ++i) {
+        const aow_diplo_offer_t *offer = &sim->diplo_offers[i];
+        if (!offer->pending || offer->to_player != player->id) continue;
+        const aow_sim_player_t *other = aow_ai_player(sim, offer->from_player);
+        bool accept = false;
+        if (other && other->alive && other->id >= 0 && other->id < AOW_MAP_DIPLOMACY_SLOTS) {
+            int theirs = alignment_group(other->alignment);
+            if (offer->kind == AOW_DIPLO_OFFER_PEACE)
+                accept = player->diplomacy[other->id] != AOW_DIPLOMACY_ALLIANCE &&
+                    (own_power < army_strength(sim, other->id) || !ai_wants_war(turn, other, NULL));
+            else if (offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA)
+                accept = offer->amount > 0 &&
+                    (offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD ?
+                     other->gold >= offer->amount && (int64_t)player->gold + offer->amount <= INT32_MAX :
+                     other->mana >= offer->amount && (int64_t)player->mana + offer->amount <= INT32_MAX);
+            else if (offer->kind == AOW_DIPLO_OFFER_ALLIANCE)
+                accept = group >= 0 && group == theirs && player->diplomacy[other->id] == AOW_DIPLOMACY_PEACE;
+            if ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD ||
+                 offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA) && ai_wants_war(turn, other, NULL) &&
+                !(group >= 0 && group == theirs) &&
+                !((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA) && offer->amount >= 50))
+                accept = false;
+        }
+        if (aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_RESPOND,
+                         .target_id = offer->id, .argument = accept}) &&
+            other && other->id >= 0 && other->id < AOW_MAP_DIPLOMACY_SLOTS) {
+            if (accept) truce_accepted[other->id] = true;
+            else declined[other->id] = true;
+        }
+    }
     for (size_t i = 0; i < sim->player_count && turn->actions; ++i) {
         const aow_sim_player_t *other = &sim->players[i];
         if (other == player || !other->alive || other->is_independent ||
             other->id < 0 || other->id >= AOW_MAP_DIPLOMACY_SLOTS) continue;
         aow_diplomacy_t state = player->diplomacy[other->id];
         if (state == AOW_DIPLOMACY_ALLIANCE) continue;
-        int difference = (int)player->alignment - (int)other->alignment;
-        if (difference < 0) difference = -difference;
-        if (player->alignment == AOW_ALIGN_NONE || other->alignment == AOW_ALIGN_NONE)
-            difference = 2;
+        int64_t other_power = army_strength(sim, other->id);
         int64_t threat = 0;
-        for (size_t j = 0; j < sim->stack_count; ++j) {
-            const aow_sim_stack_t *army = &sim->stacks[j];
-            if (army->owner != other->id || !army->unit_count) continue;
-            for (size_t k = 0; k < sim->city_count; ++k)
-                if (owned_city(turn, &sim->cities[k]) &&
-                    aow_ai_distance(aow_ai_stack_pos(army), aow_ai_city_pos(&sim->cities[k])) <= 3) {
-                    threat += aow_ai_power(sim, army);
-                    break;
-                }
-        }
+        bool wants_war = ai_wants_war(turn, other, &threat);
         aow_diplomacy_t desired = state;
-        if (difference >= 4 || (difference >= 2 && threat >= 35))
+        if (!truce_accepted[other->id] && player->truce_until_turn[other->id] <= sim->turn && wants_war && own_power >= other_power)
             desired = AOW_DIPLOMACY_WAR;
-        else if (difference <= 1 && !threat)
+        else if (state == AOW_DIPLOMACY_WAR && !threat && player->alignment != AOW_ALIGN_NONE && other->alignment != AOW_ALIGN_NONE && (int)player->alignment - (int)other->alignment <= 1 && (int)other->alignment - (int)player->alignment <= 1)
             desired = AOW_DIPLOMACY_PEACE;
-        if (desired != state)
-            aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_SET_STATE,
-                         .target_id = (uint32_t)other->id, .value = desired});
+        bool declared_war = false;
+        if (desired != state && aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_SET_STATE,
+                         .target_id = (uint32_t)other->id, .value = desired})) {
+            if (desired == AOW_DIPLOMACY_WAR) declared_war = true;
+            state = desired;
+        }
+        bool pending = false, nearby = threat > 0;
+        for (size_t j = 0; j < sim->diplo_offer_count && j < AOW_SIM_DIPLO_OFFERS_MAX; ++j) {
+            const aow_diplo_offer_t *offer = &sim->diplo_offers[j];
+            if (offer->pending && ((offer->from_player == player->id && offer->to_player == other->id) ||
+                (offer->from_player == other->id && offer->to_player == player->id))) pending = true;
+        }
+        for (size_t j = 0; j < sim->city_count && !nearby; ++j)
+            if (owned_city(turn, &sim->cities[j]))
+                for (size_t k = 0; k < sim->city_count; ++k)
+                    if (sim->cities[k].owner == other->id && !sim->cities[k].razed &&
+                        sim->cities[k].kind == AOW_STRUCTURE_CITY &&
+                        aow_ai_distance(aow_ai_city_pos(&sim->cities[j]), aow_ai_city_pos(&sim->cities[k])) <= 12) {
+                        nearby = true; break;
+                    }
+        uint32_t offer_slot = sim->turn + (uint32_t)player->id + (uint32_t)other->id;
+        if (!declared_war && !pending && !declined[other->id] && nearby && (offer_slot % 4u) == 0u) {
+            int theirs = alignment_group(other->alignment);
+            aow_diplo_offer_kind_t kind = AOW_DIPLO_OFFER_NONE;
+            int amount = 0;
+            if (state == AOW_DIPLOMACY_WAR && (threat >= 35 || own_power < other_power)) {
+                kind = player->gold >= 50 && threat >= 35 ? AOW_DIPLO_OFFER_TRIBUTE_GOLD : AOW_DIPLO_OFFER_PEACE;
+                if (kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD) amount = 50;
+            } else if (state == AOW_DIPLOMACY_PEACE && group >= 0 && group == theirs)
+                kind = AOW_DIPLO_OFFER_ALLIANCE;
+            else if (state == AOW_DIPLOMACY_WAR && (own_power < other_power || !wants_war))
+                kind = AOW_DIPLO_OFFER_PEACE;
+            if (kind != AOW_DIPLO_OFFER_NONE)
+                aow_ai_issue(turn, (aow_sim_cmd_t){.kind = AOW_CMD_DIPLO_OFFER,
+                             .target_id = (uint32_t)other->id, .value = kind, .argument = amount});
+        }
     }
 }
 
@@ -432,11 +525,11 @@ static void classic_magic(aow_ai_turn_t *turn)
         switch (spell->category) {
         case AOW_SPELL_GLOBAL:
         case AOW_SPELL_ENCHANTMENT:
-            if (!(player->enchantments & bit)) benefit = 40LL + spell->tier;
+            if (!aow_sim_spell_is_instant_world(spell) && !aow_sim_player_has_global_spell(player, spell, i)) benefit = 40LL + spell->tier;
             break;
         case AOW_SPELL_CITY:
             for (size_t j = 0; j < sim->city_count; ++j)
-                if (owned_city(turn, &sim->cities[j]) && !(sim->cities[j].enchantments & bit) &&
+                if (owned_city(turn, &sim->cities[j]) && !aow_sim_city_has_spell(&sim->cities[j], spell, i) &&
                     25LL + sim->cities[j].city_size > benefit) {
                     target = (uint32_t)j;
                     benefit = 25LL + sim->cities[j].city_size;
@@ -608,6 +701,8 @@ static army_goal_t army_goal(const aow_ai_turn_t *turn, const aow_sim_stack_t *s
         const aow_sim_city_t *c = &sim->cities[i];
         if (!owned_city(turn, c)) continue;
         int dist = goal_distance(from, aow_ai_city_pos(c));
+        if (city_threat(turn, c, 3) > 0)
+            offer_goal(&best, aow_ai_city_pos(c), 300 - 4LL * dist);
         if (dist < home_dist) {
             home_dist = dist;
             home = c;
@@ -901,16 +996,16 @@ static void army_step(aow_ai_turn_t *turn, const aow_sim_stack_t *stack, army_pl
 bool aow_ai_strategy(aow_ai_turn_t *turn)
 {
     if (turn->sim->rules) {
-        setup_budget(turn);
         diplomacy(turn);
+        setup_budget(turn);
         research(turn);
         heroes(turn);
         cities(turn);
         if (turn->cfg.smart_ai) aow_ai_smart_magic(turn);
         else classic_magic(turn);
     } else {
-        setup_budget(turn);
         diplomacy(turn);
+        setup_budget(turn);
     }
 
     static const behavior_ag_t table[10] = {
@@ -1153,6 +1248,7 @@ static int eval_breath(const tactical_cone_t cones[6], const tactical_unit_t *ac
             direction = dir;
         }
     }
+    if (nearest != 0) return 0;
     const tactical_cone_t *cone = &cones[direction];
     int score = 0;
     for (size_t i = 0; i < enemies->count; ++i) {
@@ -1182,18 +1278,43 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
             !aow_ai_known(player, i) || cost < 0 || cost > player->mana ||
             cost > player->casting_points) continue;
 
-        /* Combat argument 1 restores HP. The hostile branch only deals damage. */
+        if (contains_name(spell->description, "summon") ||
+            contains_name(spell->description, "resurrect") ||
+            contains_name(spell->description, "animate dead") ||
+            contains_name(spell->description, "dispel")) continue;
+        uint32_t buff_bit = 0;
+        if (contains_name(spell->description, "bless")) buff_bit |= AOW_TC_ST_BLESSED;
+        if (contains_name(spell->description, "haste")) buff_bit |= AOW_TC_ST_HASTED;
+        if (contains_name(spell->description, "stone skin")) buff_bit |= AOW_TC_ST_STONE_SKIN;
+        if (contains_name(spell->description, "fire halo")) buff_bit |= AOW_TC_ST_FIRE_HALO;
+        bool debuff = contains_name(spell->description, "curse") ||
+                      contains_name(spell->description, "slow") ||
+                      contains_name(spell->description, "freeze") ||
+                      contains_name(spell->description, "paralyze") ||
+                      contains_name(spell->description, "petrify") ||
+                      contains_name(spell->description, "web") ||
+                      contains_name(spell->description, "entangle") ||
+                      contains_name(spell->description, "panic");
+        bool buff = buff_bit != 0 && !debuff;
         bool healing = contains_name(spell->description, "heal") ||
                        contains_name(spell->description, "restoration") ||
-                       contains_name(spell->description, "cure");
-        const tactical_team_t *targets = healing ? allies : enemies;
+                       contains_name(spell->description, "cure") ||
+                       contains_name(spell->description, "mend") ||
+                       contains_name(spell->description, "rejuvenat") ||
+                       contains_name(spell->description, "regenerate") ||
+                       contains_name(spell->description, "repair");
+        healing = healing && !buff && !debuff;
+        const tactical_team_t *targets = (healing || buff) ? allies : enemies;
         for (size_t j = 0; j < targets->count; ++j) {
             const tactical_unit_t *entry = &targets->units[j];
             if (!tactical_alive(entry)) continue;
             const aow_sim_unit_t *target = entry->unit;
             int score;
-            if (healing) {
-                int64_t hp = minimum(spell->damage, (int64_t)target->max_hp - target->hp);
+            if (buff) {
+                if ((target->tactical_status & buff_bit) == buff_bit) continue;
+                score = 20 + 10 * target->is_leader + (smart ? 10 : 0);
+            } else if (healing) {
+                int64_t hp = minimum(spell->damage > 0 ? spell->damage : 6, (int64_t)target->max_hp - target->hp);
                 if (hp <= 0) continue;
                 score = (int)(12 * minimum(hp, 49)) + 18 * target->is_leader;
                 if (smart && nearest > 1 && nearest < 7) score += 24;
@@ -1214,6 +1335,20 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
             cmd->destination = (aow_sim_pos_t){0};
         }
     }
+}
+
+static bool wall_cover_blocked(aow_hex_t tile, void *userdata)
+{
+    const aow_tactical_battle_t *b = userdata;
+    return tile.x >= 0 && tile.x < AOW_SIM_TACTICAL_WIDTH &&
+           tile.y >= 0 && tile.y < AOW_SIM_TACTICAL_HEIGHT &&
+           b->wall_hp_grid[tile.y][tile.x] > 0 &&
+           (b->obstacle[tile.y][tile.x] & (AOW_TC_OBS_WALL | AOW_TC_OBS_GATE)) != 0;
+}
+
+static int wall_cover_penalty(const aow_tactical_battle_t *b, aow_sim_pos_t from, aow_sim_pos_t to)
+{
+    return aow_hex_line_of_sight(hex(from), hex(to), wall_cover_blocked, (void *)b) ? 0 : 2;
 }
 
 aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
@@ -1244,9 +1379,13 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
     const aow_sim_unit_t *unit = actor->unit;
     cmd.actor_id = unit->id;
     cmd.player = unit->owner;
+    if (unit->tactical_status & (AOW_TC_ST_FROZEN | AOW_TC_ST_PARALYZED | AOW_TC_ST_PETRIFIED | AOW_TC_ST_WEBBED | AOW_TC_ST_PANICKED)) { cmd.kind = AOW_CMD_TACTICAL_DEFEND; return cmd; }
     bool breath = aow_ai_ability(sim, unit, "breath");
     bool ranged = breath || aow_ai_ability(sim, unit, "ranged") ||
-                  aow_ai_ability(sim, unit, "archery") || aow_ai_ability(sim, unit, "marksmanship");
+                  aow_ai_ability(sim, unit, "archery") || aow_ai_ability(sim, unit, "marksmanship") ||
+                  aow_ai_ability(sim, unit, "shoot") || aow_ai_ability(sim, unit, "throw") ||
+                  aow_ai_ability(sim, unit, "bolt") || aow_ai_ability(sim, unit, "hurl") ||
+                  aow_ai_ability(sim, unit, "sling") || aow_ai_ability(sim, unit, "dart");
     battle_posture_t posture = eval_battle(battle, &allies, &enemies, ranged, smart);
     if (posture == BATTLE_RETREAT) return cmd;
 
@@ -1254,7 +1393,44 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
     cmd.kind = AOW_CMD_TACTICAL_DEFEND;
     if (nearest == INT_MAX / 4) return cmd;
 
-    bool wall = !battle->wall_breached && battle->wall_hp > 0;
+    bool wall = battle->wall_hp > 0;
+    int wall_dist = INT_MAX / 4;
+    if (wall && side == 0) {
+        for (int y = 0; y < AOW_SIM_TACTICAL_HEIGHT; ++y)
+            for (int x = 0; x < AOW_SIM_TACTICAL_WIDTH; ++x)
+                if (battle->wall_hp_grid[y][x] > 0 &&
+                    (battle->obstacle[y][x] & (AOW_TC_OBS_WALL | AOW_TC_OBS_GATE))) {
+                    int distance = aow_ai_distance(actor->pos, (aow_sim_pos_t){x, y, 0});
+                    if (distance < wall_dist) wall_dist = distance;
+                }
+    }
+    bool rules_missing = !sim->rules;
+    bool has_true_ranged = false;
+    bool unlimited_ranged = false;
+    int32_t ranged_limit = 0;
+    if (sim->rules) {
+        const aow_unit_def_t *def = unit->def_index >= 0 &&
+            (size_t)unit->def_index < sim->rules->unit_count ? &sim->rules->units[unit->def_index] : NULL;
+        for (size_t i = 0; i < sim->rules->ability_count; ++i) {
+            const aow_ability_def_t *ab = &sim->rules->abilities[i];
+            if (ab->id < 0) continue;
+            size_t id = (size_t)ab->id;
+            if (!(def && def->abilities.bits && id < def->abilities.bit_count &&
+                  (def->abilities.bits[id / 8] & (1u << (id % 8)))) &&
+                !bit_set(&unit->abilities, id)) continue;
+            if (contains_name(ab->description, "ranged") || contains_name(ab->description, "archery") ||
+                contains_name(ab->description, "marksmanship") || contains_name(ab->description, "shoot") ||
+                contains_name(ab->description, "throw") || contains_name(ab->description, "bolt") ||
+                contains_name(ab->description, "hurl") || contains_name(ab->description, "sling") ||
+                contains_name(ab->description, "dart")) {
+                has_true_ranged = true;
+                int32_t limit = aow_combat_ranged_limit(ab->value);
+                if (limit <= 0) unlimited_ranged = true;
+                if (limit > ranged_limit) ranged_limit = limit;
+            }
+        }
+    }
+    if (unlimited_ranged) ranged_limit = 0;
     bool secondary = ranged && !unit->is_leader;
     int safety = unit_safe(actor, actor->pos, &allies, &enemies, posture, secondary);
     int best = 0;
@@ -1271,24 +1447,29 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
         const tactical_unit_t *target = &enemies.units[i];
         if (!tactical_alive(target)) continue;
         int dist = aow_ai_distance(actor->pos, target->pos);
-        int penalty = dist / 4 + (wall ? 2 : 0);
-        int score = dist ? tactical_attack_score(unit, target->unit, dist == 1 ? 0 : penalty) : 0;
+        if (dist > 1 && !ranged && !(wall && side == 0 && wall_dist == 1) &&
+            !rules_missing && !has_true_ranged && !breath) continue;
+        int penalty = dist / 4 + wall_cover_penalty(battle, actor->pos, target->pos);
+        int score = dist && (dist <= 1 || ((rules_missing || has_true_ranged) &&
+                    (ranged_limit <= 0 || (uint64_t)dist <= (uint64_t)ranged_limit))) ?
+                    tactical_attack_score(unit, target->unit, dist == 1 ? 0 : penalty) : 0;
         tactical_move_t attack = dist == 1 ? TACT_MELEE : TACT_RANGED;
         int argument = 0;
         if (dist == 1 && score > 0) {
             score *= 2;
             if (smart) score -= tactical_attack_score(target->unit, unit, 0) / 2;
         }
-        if (breath && dist > 1) {
+        if (breath) {
             int area = eval_breath(cones, actor, target, &allies, &enemies, penalty);
             if (area > score) {
                 score = area;
                 argument = 2;
             }
         }
-        if (wall && side == 0 && (dist <= 1 || ranged || nearest <= 3) && score < 34) {
+        if (wall && side == 0 && (wall_dist == 1 ||
+            ((rules_missing || has_true_ranged) && (ranged_limit <= 0 || wall_dist <= ranged_limit))) && score < 34) {
             score = 34;
-            attack = dist <= 1 ? TACT_WALL_TOUCH : TACT_WALL_RANGED;
+            attack = wall_dist == 1 ? TACT_WALL_TOUCH : TACT_WALL_RANGED;
             argument = 1;
         }
         if (score <= best) continue;
@@ -1302,6 +1483,12 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
         for (int dir = 0; dir < 6; ++dir) {
             aow_sim_pos_t to = neighbor(actor->pos, dir);
             if (!tactical_open(to, &allies, &enemies)) continue;
+            aow_sim_path_t path = {0};
+            bool reachable = aow_sim_combat_find_path(sim, unit->id, to, &path);
+            bool affordable = reachable && path.total_cost &&
+                              path.total_cost <= (uint64_t)(unit->mp > 0 ? unit->mp : 0);
+            aow_free(path.steps);
+            if (!affordable) continue;
             int next = tactical_nearest(&enemies, to);
             bool advancing = next < nearest;
             int safer = (unit_safe(actor, to, &allies, &enemies, posture, secondary) - safety) / 32;
@@ -1331,6 +1518,9 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
             case BATTLE_RETREAT:
                 break;
             }
+            if (!ranged && advancing && nearest > 1 && best < 24 &&
+                (posture != BATTLE_DEFEND_WALLS || !wall || nearest > 3 || battle->round >= 2))
+                score = 35;
             if (score <= best) continue;
             best = score;
             move = advance;

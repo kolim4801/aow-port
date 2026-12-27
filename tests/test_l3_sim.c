@@ -218,9 +218,20 @@ static void test_strategic_turn_economy_magic_diplomacy_heroes(void)
     cmd.kind = AOW_CMD_DIPLO_SET_STATE;
     cmd.target_id = 1;
     cmd.value = AOW_DIPLOMACY_ALLIANCE;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    cmd = (aow_sim_cmd_t){.player = 0, .kind = AOW_CMD_DIPLO_OFFER,
+                          .target_id = 1, .value = AOW_DIPLO_OFFER_ALLIANCE, .argument = 0};
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(aow_sim_end_turn(&sim, 0));
+    cmd = (aow_sim_cmd_t){.player = 1, .kind = AOW_CMD_DIPLO_RESPOND,
+                          .target_id = sim.diplo_offers[0].id, .argument = 1};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(aow_sim_end_turn(&sim, 1));
     CHECK(sim.players[0].diplomacy[1] == AOW_DIPLOMACY_ALLIANCE);
-    cmd.value = AOW_DIPLOMACY_WAR;
+    CHECK(sim.active_player == 0);
+    CHECK(!sim.players[0].turn_ended);
+    cmd = (aow_sim_cmd_t){.player = 0, .actor_id = 0, .kind = AOW_CMD_DIPLO_SET_STATE,
+                          .target_id = 1, .value = AOW_DIPLOMACY_WAR};
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.players[1].diplomacy[0] == AOW_DIPLOMACY_WAR);
     cmd.value = AOW_DIPLOMACY_PEACE;
@@ -539,13 +550,15 @@ static void test_power_leak_income(void)
     aow_ruleset_t rules = {.spells = &spell, .spell_count = 1};
     aow_sim_player_t players[2] = {{.id = 0, .alive = true},
                                    {.id = 1, .alive = true}};
+    uint8_t p1_bits[1] = {0};
+    players[1].active_global_spells = (aow_sim_bitset_t){p1_bits, 1};
     aow_sim_city_t city = {.owner = 0, .kind = AOW_STRUCTURE_CITY, .mana_bonus = 10};
     aow_sim_t sim = {.rules = &rules, .players = players, .player_count = 2,
                      .cities = &city, .city_count = 1};
     int32_t gold, power, mana;
     aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
     CHECK(power == 10 && mana == 10);
-    players[1].enchantments = UINT64_C(1) << 1;
+    p1_bits[0] = 1;
     aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
     CHECK(power == 10 && mana == 5);
     city.mana_bonus = 9;
@@ -561,7 +574,7 @@ static void test_power_leak_income(void)
     spell.description = "Counters Power Leak";
     players[1].alive = true;
     spell.category = AOW_SPELL_GLOBAL;
-    players[1].enchantments = UINT64_C(1) << 1;
+    p1_bits[0] = 1;
     aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
     CHECK(mana == 9);
 }
@@ -664,6 +677,8 @@ static void test_economy_magic_rebellion_autosave(void)
     sim.cities[1].owner = 1;
     sim.map.structures[sim.cities[1].structure_index].owner_player = 1;
     sim.cities[1].enchantments = AOW_CITY_GOLD_RUSH;
+    sim.cities[1].named_enchantments = AOW_CITY_WALL_OF_FIRE;
+    sim.cities[1].active_spells.bits[0] = 1;
     sim.cities[1].production_unit_id = 1;
     sim.cities[1].production_cost_remaining = 1;
     sim.cities[1].production_turns = 1;
@@ -680,7 +695,7 @@ static void test_economy_magic_rebellion_autosave(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.cities[1].razed && sim.cities[1].action == AOW_CITY_RAZE);
     CHECK(sim.cities[1].owner == 0 && sim.map.structures[sim.cities[1].structure_index].owner_player == 0);
-    CHECK(sim.cities[1].enchantments == 0 && sim.cities[1].production_unit_id == -1);
+    CHECK(sim.cities[1].enchantments == 0 && sim.cities[1].named_enchantments == 0 && sim.cities[1].active_spells.bits[0] == 0 && sim.cities[1].production_unit_id == -1);
     CHECK(sim.cities[1].production_cost_remaining == 0 && sim.cities[1].production_turns == 0);
     CHECK(sim.cities[1].migration_turns == 0 && !sim.cities[1].anarchy);
     CHECK(sim.cities[1].walls == AOW_WALL_NONE && sim.cities[1].wall_hp == 0 && sim.cities[1].population == 0);
@@ -713,9 +728,9 @@ static void test_economy_magic_rebellion_autosave(void)
     cmd.argument = 2;
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     sim.players[0].mana = 0;
-    sim.players[0].enchantments = (UINT64_C(1) << 62) | (UINT64_C(1) << 63);
+    sim.players[0].active_global_spells.bits[7] = 0xc0;
     CHECK(aow_sim_end_round(&sim));
-    CHECK(sim.players[0].enchantments != ((UINT64_C(1) << 62) | (UINT64_C(1) << 63)));
+    CHECK(sim.players[0].active_global_spells.bits[7] != 0xc0);
     CHECK(sim.players[0].mana >= 0);
     sim.ngplus.modifiers |= AOW_NGPLUS_CORRUPTED_DOMAINS;
     aow_rng_t r1, r2;
@@ -818,39 +833,39 @@ static void test_disjunction_and_upkeep(void)
     int32_t mana = sim.players[0].mana, points = sim.players[0].casting_points;
     CHECK(!aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.players[0].mana == mana && sim.players[0].casting_points == points);
-    sim.players[0].enchantments = 1;
+    sim.players[0].active_global_spells.bits[0] = 1;
     CHECK(!aow_sim_exec_cmd(&sim, &cmd));
-    CHECK(sim.players[0].enchantments == 1);
-    sim.players[0].enchantments = 0;
-    sim.cities[0].enchantments = 1;
+    CHECK(sim.players[0].active_global_spells.bits[0] == 1);
+    sim.players[0].active_global_spells.bits[0] = 0;
+    sim.cities[0].active_spells.bits[0] = 1u << 0;
     rules.spells[0].category = AOW_SPELL_GLOBAL;
     CHECK(!aow_sim_exec_cmd(&sim, &cmd));
     rules.spells[0].category = AOW_SPELL_ENCHANTMENT;
     CHECK(!aow_sim_exec_cmd(&sim, &cmd));
     rules.spells[0].category = AOW_SPELL_COMBAT;
     CHECK(!aow_sim_exec_cmd(&sim, &cmd));
-    CHECK(sim.cities[0].enchantments == 1);
+    CHECK(sim.cities[0].active_spells.bits[0] == (1u << 0));
     CHECK(sim.players[0].mana == mana && sim.players[0].casting_points == points);
-    sim.cities[0].enchantments = 0;
+    sim.cities[0].active_spells.bits[0] = 0;
     rules.spells[0].category = AOW_SPELL_CITY;
     cmd.target_id = 1;
     CHECK(!aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.players[0].mana == mana && sim.players[0].casting_points == points);
     cmd.target_id = 0;
-    sim.cities[0].enchantments = 1;
+    sim.cities[0].active_spells.bits[0] = 1u << 0;
     sim.cities[0].morale = 15;
     sim.cities[0].civil_status = AOW_CIVIL_CHEERFUL;
-    for (unsigned i = 0; i < 50 && sim.cities[0].enchantments; ++i)
+    for (unsigned i = 0; i < 50 && sim.cities[0].active_spells.bits[0]; ++i)
         CHECK(aow_sim_exec_cmd(&sim, &cmd));
-    CHECK(!sim.cities[0].enchantments && sim.cities[0].morale == 5);
+    CHECK(!sim.cities[0].active_spells.bits[0] && sim.cities[0].morale == 5);
     CHECK(sim.cities[0].civil_status == AOW_CIVIL_STABLE);
-    sim.cities[0].enchantments = 1; sim.cities[0].morale = -5;
-    for (unsigned i = 0; i < 50 && sim.cities[0].enchantments; ++i) CHECK(aow_sim_exec_cmd(&sim, &cmd));
-    CHECK(!sim.cities[0].enchantments && sim.cities[0].morale == -15);
+    sim.cities[0].active_spells.bits[0] = 1u << 0; sim.cities[0].morale = -5;
+    for (unsigned i = 0; i < 50 && sim.cities[0].active_spells.bits[0]; ++i) CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(!sim.cities[0].active_spells.bits[0] && sim.cities[0].morale == -15);
     sim.players[0].mana = 100000;
-    sim.players[0].enchantments = 7;
+    sim.players[0].active_global_spells.bits[0] = 7;
     CHECK(aow_sim_end_round(&sim));
-    CHECK(sim.players[0].enchantments == 3);
+    CHECK(sim.players[0].active_global_spells.bits[0] == 3);
     aow_sim_free(&sim);
     rules.spells = orig_spells;
     rules.spell_count = orig_count;
@@ -870,20 +885,21 @@ static void test_spell_effects(void)
     map.structures[0].kind = AOW_STRUCTURE_CITY;
     CHECK(aow_ruleset_init_synthetic(&rules, false));
     CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    sim.players[0].unlocked_spells.bits[0] |= 1;
     aow_spell_def_t *spell = &rules.spells[0];
     aow_sim_cmd_t cmd = {.player=0, .kind=AOW_CMD_CAST_STRATEGIC_SPELL,
-                         .argument=1, .value=spell->id, .target_id=0};
+                         .argument=0, .value=spell->id, .target_id=0};
     spell->category=AOW_SPELL_CITY; spell->sphere=1;
     sim.cities[0].morale=95;
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
-    CHECK(sim.cities[0].morale==100 && sim.cities[0].enchantments);
+    CHECK(sim.cities[0].morale==100 && sim.cities[0].active_spells.bits[0]);
     CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].morale==100);
-    sim.cities[0].enchantments=0;
+    sim.cities[0].active_spells.bits[0]=0;
     spell->sphere=3;
     int gold=sim.cities[0].gold_bonus;
     CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].gold_bonus==gold+2);
     CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].gold_bonus==gold+2);
-    sim.cities[0].enchantments=0;
+    sim.cities[0].active_spells.bits[0]=0;
     spell->sphere=0;
     int mana=sim.cities[0].mana_bonus;
     CHECK(aow_sim_exec_cmd(&sim, &cmd) && sim.cities[0].mana_bonus==mana+2);
@@ -894,6 +910,7 @@ static void test_spell_effects(void)
     CHECK(sim.units[cmd.target_id].hp<hp);
     sim.units[cmd.target_id].hp=sim.units[cmd.target_id].max_hp;
     CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.players[0].unlocked_spells.bits[0] |= 1;
     cmd.kind=AOW_CMD_TACTICAL_CAST; cmd.actor_id=sim.battle.attacker.unit_ids[0];
     cmd.target_id=sim.battle.defender.unit_ids[0]; cmd.combat_id=sim.battle.combat_id; cmd.argument=0;
     spell->sphere=5; sim.units[cmd.target_id].immunities=AOW_DAMAGE_FIRE;
@@ -904,9 +921,55 @@ static void test_spell_effects(void)
     CHECK(!aow_sim_combat_step(&sim, &cmd));
     sim.units[cmd.actor_id].hp=sim.units[cmd.actor_id].max_hp-3;
     spell->damage=0; cmd.argument=1;
+    const char *saved_desc = spell->description; spell->description = "Heal";
     CHECK(aow_sim_combat_step(&sim, &cmd));
+    spell->description = saved_desc;
     CHECK(sim.units[cmd.actor_id].hp==sim.units[cmd.actor_id].max_hp);
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
+static void test_phase3_world_spells(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0}, restored = {0};
+    uint8_t *bytes = NULL;
+    size_t size = 0, cell = 100 + 5 * 10 + 5;
+    make_map(&map, 2);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    sim.players[0].unlocked_spells.bits[0] |= 1;
+    aow_spell_def_t *spell = &rules.spells[0];
+    const char *name = spell->description;
+    aow_sim_cmd_t cmd = {.player=0, .kind=AOW_CMD_CAST_STRATEGIC_SPELL,
+                         .argument=0, .value=spell->id, .target_id=0,
+                         .destination={5,5,1}};
+    spell->category = AOW_SPELL_GLOBAL;
+    spell->description = "Domain of Winter";
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.hex_overlays[cell] == AOW_HEX_OV_ICE);
+    sim.players[0].shroud.bits[cell/8] |= (uint8_t)(1u << (cell%8));
+    spell->description = "Scrying";
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(!(sim.players[0].shroud.bits[cell/8] & (1u << (cell%8))));
+    spell->description = "Wall of Fire";
+    spell->category = AOW_SPELL_CITY;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
+    CHECK(aow_sim_snapshot_export(&sim, &bytes, &size));
+    CHECK(size >= 12 && bytes[8] == 4);
+    CHECK(aow_sim_snapshot_import(&restored, bytes, size, &rules));
+    CHECK(restored.hex_overlays[cell] == AOW_HEX_OV_ICE);
+    CHECK(restored.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
+    CHECK(aow_sim_hash_fnv64(&sim) == aow_sim_hash_fnv64(&restored));
+    aow_free(bytes);
+    aow_sim_free(&restored); aow_sim_free(&sim);
+    spell->description = name;
+    aow_ruleset_free(&rules); aow_map_free(&map);
 }
 
 static void test_interactive_combat_and_spell_guard(void)
@@ -928,16 +991,26 @@ static void test_interactive_combat_and_spell_guard(void)
     aow_sim_t *sims[] = {&a, &b};
     for (size_t i = 0; i < 2; ++i) {
         aow_sim_t *s = sims[i];
+        s->players[0].unlocked_spells.bits[0] |= 1;
         CHECK(aow_sim_combat_begin(s, 0, 1, NULL));
         uint32_t actor = s->battle.attacker.unit_ids[0], target = s->battle.defender.unit_ids[0];
         aow_sim_cmd_t attack = {.player = 0, .actor_id = actor, .target_id = target,
                                 .kind = AOW_CMD_TACTICAL_ATTACK, .argument = 1};
+        s->battle.attacker.positions[0] = (aow_sim_pos_t){32, 31, 0};
         int32_t wall_hp = s->battle.wall_hp;
         CHECK(wall_hp > 0 && aow_sim_combat_step(s, &attack));
         CHECK(s->battle.wall_hp < wall_hp);
         s->units[actor].acted = false; s->battle.active_side = 0;
         attack.argument = 0;
-        CHECK(aow_sim_combat_step(s, &attack));
+        const char *description = rules.abilities[0].description;
+        aow_sim_bitset_t abilities = s->units[actor].abilities;
+        uint8_t ranged_bit = 1;
+        rules.abilities[0].description = "ranged";
+        s->units[actor].abilities = (aow_sim_bitset_t){&ranged_bit, 1};
+        bool shot = aow_sim_combat_step(s, &attack);
+        s->units[actor].abilities = abilities;
+        rules.abilities[0].description = description;
+        CHECK(shot);
         s->units[actor].acted = false; s->battle.active_side = 0;
         s->battle.attacker.positions[0] = (aow_sim_pos_t){1, 0, 0};
         s->battle.defender.positions[0] = (aow_sim_pos_t){0, 0, 0};
@@ -955,6 +1028,8 @@ static void test_interactive_combat_and_spell_guard(void)
         CHECK(!aow_sim_combat_step(s, &cmd));
         cmd.combat_id = s->battle.combat_id;
         CHECK(aow_sim_combat_step(s, &cmd));
+        cmd.player = s->battle.active_side == 0 ? s->battle.attacker_player : s->battle.defender_player;
+        cmd.actor_id = s->battle.active_side == 0 ? s->battle.attacker.unit_ids[0] : s->battle.defender.unit_ids[0];
         cmd.kind = AOW_CMD_TACTICAL_RETREAT;
         CHECK(aow_sim_combat_step(s, &cmd));
     }
@@ -1103,10 +1178,272 @@ static void test_event_log_ring_and_site_events(void)
     aow_map_free(&map);
 }
 
+static void test_deployment_and_wall_baseline(void)
+{
+    aow_map_t map, tactical = {0};
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].x = map.structures[0].y = 8;
+    map.structures[0].owner_player = 1;
+    map.structures[0].walls = AOW_WALL_STONE;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    sim.cities[0].wall_hp = 12;
+    tactical.level_count = 1;
+    tactical.levels[0].width = AOW_SIM_TACTICAL_WIDTH;
+    tactical.levels[0].height = AOW_SIM_TACTICAL_HEIGHT;
+    tactical.levels[0].hexes = aow_calloc(AOW_SIM_TACTICAL_WIDTH * AOW_SIM_TACTICAL_HEIGHT,
+                                          sizeof(*tactical.levels[0].hexes));
+    CHECK(tactical.levels[0].hexes);
+    for (int i = 0; i < AOW_SIM_TACTICAL_WIDTH * AOW_SIM_TACTICAL_HEIGHT; ++i)
+        tactical.levels[0].hexes[i].terrain_id = 1;
+    aow_hex_t preferred = aow_sim_def_pos[3][0];
+    preferred.y += 4;
+    tactical.levels[0].hexes[preferred.y * AOW_SIM_TACTICAL_WIDTH + preferred.x].terrain_id = 7;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, &tactical));
+    aow_sim_pos_t deployed = sim.battle.attacker.positions[0];
+    CHECK(aow_hex_distance(preferred, (aow_hex_t){deployed.x, deployed.y}) == 1);
+    CHECK(!(sim.battle.obstacle[deployed.y][deployed.x] & AOW_TC_OBS_IMPASSABLE));
+    CHECK(sim.battle.wall_hp == 12);
+    check_snapshot(&sim, &rules);
+    CHECK(aow_sim_combat_end(&sim, AOW_COMBAT_DRAW));
+    CHECK(sim.cities[0].wall_hp == 12);
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&tactical); aow_map_free(&map);
+}
+
+static void test_tactical_phase1(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    uint32_t actor = sim.battle.attacker.unit_ids[0];
+    uint32_t enemy = sim.battle.defender.unit_ids[0];
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){30, 30, 0};
+    sim.battle.obstacle[10][11] = AOW_TC_OBS_IMPASSABLE;
+    aow_sim_path_t path = {0};
+    CHECK(aow_sim_combat_find_path(&sim, actor, (aow_sim_pos_t){12, 10, 0}, &path));
+    for (size_t i = 0; i < path.count; ++i)
+        CHECK(path.steps[i].x != 11 || path.steps[i].y != 10);
+    aow_free(path.steps);
+    sim.battle.obstacle[10][11] = AOW_TC_OBS_WALL;
+    sim.battle.wall_hp_grid[10][11] = 7;
+    sim.battle.wall_max_hp_grid[10][11] = 7;
+    CHECK(aow_sim_combat_find_path(&sim, actor, (aow_sim_pos_t){12, 10, 0}, &path));
+    for (size_t i = 0; i < path.count; ++i)
+        CHECK(path.steps[i].x != 11 || path.steps[i].y != 10);
+    aow_free(path.steps);
+    CHECK(!aow_sim_combat_find_path(&sim, actor, (aow_sim_pos_t){11, 10, 0}, &path));
+    sim.units[actor].movement |= AOW_MOVE_FLY;
+    CHECK(aow_sim_combat_find_path(&sim, actor, (aow_sim_pos_t){11, 10, 0}, &path));
+    CHECK(path.count == 1);
+    aow_free(path.steps);
+    sim.units[actor].movement &= (uint8_t)~AOW_MOVE_FLY;
+    sim.battle.obstacle[10][11] = 0;
+    sim.battle.wall_hp_grid[10][11] = 0;
+    sim.battle.wall_max_hp_grid[10][11] = 0;
+
+    aow_sim_cmd_t cmd = {.player = 0, .actor_id = actor, .kind = AOW_CMD_TACTICAL_MOVE,
+                         .destination = {9, 10, 0}};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    for (int i = 0; i < 4; ++i) {
+        sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+        sim.units[actor].hp = sim.units[actor].max_hp = 1000;
+        sim.units[actor].mp = 100;
+        sim.units[enemy].aoo_used = false;
+        sim.units[enemy].tactical_status = i == 1 ? AOW_TC_ST_FROZEN : i == 2 ? AOW_TC_ST_WEBBED : 0;
+        if (i == 3) sim.units[actor].movement |= AOW_MOVE_FLY;
+        CHECK(aow_sim_combat_step(&sim, &cmd));
+        CHECK(sim.units[enemy].aoo_used == (i == 0));
+    }
+    sim.units[actor].movement &= (uint8_t)~AOW_MOVE_FLY;
+    sim.units[enemy].tactical_status = 0;
+    sim.battle.obstacle[20][20] = AOW_TC_OBS_WALL;
+    sim.battle.wall_hp_grid[20][20] = 1;
+    sim.battle.wall_max_hp_grid[20][20] = 1;
+    sim.battle.obstacle[20][21] = AOW_TC_OBS_WALL;
+    sim.battle.wall_hp_grid[20][21] = 7;
+    sim.battle.wall_max_hp_grid[20][21] = 7;
+    cmd.kind = AOW_CMD_TACTICAL_ATTACK; cmd.argument = 3;
+    cmd.destination = (aow_sim_pos_t){20, 20, 0};
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){19, 20, 0};
+    CHECK(aow_sim_combat_step(&sim, &cmd));
+    CHECK(sim.battle.wall_hp_grid[20][20] == 0 && sim.battle.wall_breached);
+    CHECK(sim.battle.wall_hp_grid[20][21] == 7 && sim.battle.wall_hp > 0);
+
+    aow_spell_def_t *spell = &rules.spells[0];
+    const char *orig_desc = spell->description;
+    spell->category = AOW_SPELL_COMBAT; spell->power = 10000; spell->damage = 1;
+    sim.players[0].unlocked_spells.bits[0] |= 1;
+    sim.players[0].mana = sim.players[0].casting_points = 100000;
+    cmd.kind = AOW_CMD_TACTICAL_CAST; cmd.value = spell->id;
+    cmd.combat_id = sim.battle.combat_id; cmd.argument = 0;
+    const char *names[] = {"Bless", "Curse", "Haste", "Slow", "Stone Skin", "Fire Halo", "Dispel", "Fireball", "Summon"};
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i) {
+        spell->description = names[i];
+        sim.units[actor].acted = false; sim.battle.active_side = 0;
+        cmd.target_id = (i == 1 || i == 3 || i == 7) ? enemy : actor;
+        if (i == 6) sim.units[actor].tactical_status |= AOW_TC_ST_CURSED;
+        if (i == 8) { spell->category = AOW_SPELL_SUMMON; spell->power = rules.units[0].resource.id; }
+        int target_hp = sim.units[enemy].hp;
+        size_t unit_count = sim.unit_count;
+        CHECK(aow_sim_combat_step(&sim, &cmd));
+        if (i == 0) CHECK(sim.units[actor].tactical_status & AOW_TC_ST_BLESSED);
+        if (i == 1) CHECK(sim.units[enemy].tactical_status & AOW_TC_ST_CURSED);
+        if (i == 6) CHECK(!(sim.units[actor].tactical_status & AOW_TC_ST_CURSED) &&
+                          (sim.units[actor].tactical_status & AOW_TC_ST_BLESSED));
+        if (i == 7) CHECK(sim.units[enemy].hp < target_hp);
+        if (i == 8) CHECK(sim.unit_count == unit_count + 1);
+    }
+    sim.units[actor].tactical_status = AOW_TC_ST_BLESSED | AOW_TC_ST_CURSED | AOW_TC_ST_HASTED |
+        AOW_TC_ST_SLOWED | AOW_TC_ST_POISONED | AOW_TC_ST_FROZEN | AOW_TC_ST_STONE_SKIN | AOW_TC_ST_FIRE_HALO;
+    memset(sim.units[actor].tactical_status_turns, 2, sizeof sim.units[actor].tactical_status_turns);
+    sim.units[actor].aoo_used = true;
+    int hp = sim.units[actor].hp;
+    cmd = (aow_sim_cmd_t){.player = 1, .actor_id = enemy, .kind = AOW_CMD_TACTICAL_DEFEND};
+    sim.battle.active_side = 1; sim.units[enemy].acted = false;
+    CHECK(aow_sim_combat_step(&sim, &cmd));
+    CHECK(sim.units[actor].hp == hp && sim.units[actor].aoo_used);
+    for (size_t i = 0; i < sizeof sim.units[actor].tactical_status_turns; ++i)
+        CHECK(sim.units[actor].tactical_status_turns[i] == 2);
+    for (unsigned i = 0; i < sim.battle.attacker.unit_count; ++i) {
+        uint32_t uid = sim.battle.attacker.unit_ids[i];
+        if (uid < sim.unit_count && sim.units[uid].hp > 0 && !sim.units[uid].acted) {
+            cmd = (aow_sim_cmd_t){.player = 0, .actor_id = uid, .kind = AOW_CMD_TACTICAL_DEFEND};
+            CHECK(aow_sim_combat_step(&sim, &cmd));
+        }
+    }
+    CHECK(sim.units[actor].hp == hp - 2 && !sim.units[actor].aoo_used);
+    for (size_t i = 0; i < sizeof sim.units[actor].tactical_status_turns; ++i)
+        CHECK(sim.units[actor].tactical_status_turns[i] == 1);
+    sim.units[actor].aoo_used = true;
+    sim.battle.obstacle[57][64] = AOW_TC_OBS_GATE;
+    sim.battle.wall_hp_grid[57][64] = 1234;
+    sim.battle.wall_max_hp_grid[57][64] = 200;
+    check_snapshot(&sim, &rules);
+    uint64_t hash = aow_sim_hash_fnv64(&sim);
+    sim.battle.wall_hp_grid[57][64]++;
+    CHECK(aow_sim_hash_fnv64(&sim) != hash);
+    sim.battle.wall_hp_grid[57][64]--;
+    sim.battle.obstacle[57][64] ^= AOW_TC_OBS_WALL;
+    CHECK(aow_sim_hash_fnv64(&sim) != hash);
+    sim.battle.obstacle[57][64] ^= AOW_TC_OBS_WALL;
+    sim.battle.wall_max_hp_grid[57][64]++;
+    CHECK(aow_sim_hash_fnv64(&sim) != hash);
+    sim.battle.wall_max_hp_grid[57][64]--;
+    sim.units[actor].tactical_status_turns[0]++;
+    CHECK(aow_sim_hash_fnv64(&sim) != hash);
+    sim.units[actor].tactical_status_turns[0]--;
+    sim.units[actor].aoo_used = false;
+    CHECK(aow_sim_hash_fnv64(&sim) != hash);
+    sim.units[actor].aoo_used = true;
+    sim.units[actor].tactical_status ^= AOW_TC_ST_BLESSED;
+    CHECK(aow_sim_hash_fnv64(&sim) != hash);
+    sim.units[actor].tactical_status ^= AOW_TC_ST_BLESSED;
+    CHECK(aow_sim_combat_end(&sim, AOW_COMBAT_DRAW));
+    CHECK(sim.units[actor].tactical_status == 0 && !sim.units[actor].aoo_used);
+    for (size_t i = 0; i < sizeof sim.units[actor].tactical_status_turns; ++i)
+        CHECK(sim.units[actor].tactical_status_turns[i] == 0);
+    spell->description = orig_desc;
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
+static void test_compact_fallback_wall(void)
+{
+    aow_map_t map, tactical = {0};
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof *map.structures);
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    map.structures[0].x = map.structures[0].y = 8;
+    map.structures[0].owner_player = 1;
+    map.structures[0].walls = AOW_WALL_STONE;
+    tactical.level_count = 1;
+    tactical.levels[0].width = tactical.levels[0].height = 16;
+    tactical.levels[0].hexes = aow_calloc(16 * 16, sizeof *tactical.levels[0].hexes);
+    CHECK(tactical.levels[0].hexes);
+    for (int i = 0; i < 16 * 16; ++i) tactical.levels[0].hexes[i].terrain_id = 1;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, &tactical));
+    for (int x = 3; x <= 13; ++x) {
+        CHECK(sim.battle.obstacle[8][x] & (x == 8 ? AOW_TC_OBS_GATE : AOW_TC_OBS_WALL));
+        CHECK(sim.battle.wall_hp_grid[8][x] > 0);
+    }
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&tactical); aow_map_free(&map);
+}
+
+static void test_simultaneous_turn_intercept(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sims[2] = {0};
+    aow_sim_path_t path = {0};
+    const aow_sim_pos_t goal = {5, 0, 0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    for (size_t i = 0; i < 2; ++i) {
+        CHECK(aow_sim_init_from_map(&sims[i], &map, &rules, 123, false));
+        sims[i].simultaneous_turns = true;
+        sims[i].players[0].diplomacy[1] = AOW_DIPLOMACY_WAR;
+        uint32_t turn = sims[i].turn;
+        CHECK(aow_sim_end_turn(&sims[i], 1));
+        CHECK(!aow_sim_end_turn(&sims[i], 1));
+        CHECK(sims[i].turn == turn);
+        CHECK(aow_sim_end_turn(&sims[i], 0));
+        CHECK(sims[i].turn == turn + 1);
+        for (size_t j = 0; j < sims[i].unit_count; ++j)
+            sims[i].units[j].mp = sims[i].units[j].max_mp = 100;
+    }
+    CHECK(aow_sim_find_path(&sims[0], &sims[0].stacks[0], goal, &path));
+    CHECK(path.count > 2);
+    aow_sim_pos_t intercept = path.steps[1];
+    aow_free(path.steps);
+    for (size_t i = 0; i < 2; ++i) {
+        aow_sim_t *s = &sims[i];
+        aow_sim_stack_t *enemy = &s->stacks[1];
+        enemy->x = intercept.x; enemy->y = intercept.y; enemy->level = intercept.level;
+        for (size_t j = 0; j < enemy->unit_count; ++j) {
+            aow_sim_unit_t *u = &s->units[enemy->unit_indices[j]];
+            u->x = intercept.x; u->y = intercept.y; u->level = intercept.level;
+        }
+        aow_sim_cmd_t cmd = {.player = 0, .actor_id = s->stacks[0].id,
+                             .kind = AOW_CMD_MOVE_STACK, .destination = goal};
+        CHECK(aow_sim_exec_cmd(s, &cmd));
+        CHECK(s->battle.active);
+        CHECK(s->stacks[0].x == intercept.x && s->stacks[0].y == intercept.y &&
+              s->stacks[0].level == intercept.level);
+        for (size_t j = 0; j < s->stacks[0].unit_count; ++j) {
+            aow_sim_unit_t *u = &s->units[s->stacks[0].unit_indices[j]];
+            CHECK(u->x == intercept.x && u->y == intercept.y && u->level == intercept.level);
+        }
+    }
+    CHECK(aow_sim_hash_fnv64(&sims[0]) == aow_sim_hash_fnv64(&sims[1]));
+    for (size_t i = 0; i < 2; ++i) aow_sim_free(&sims[i]);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
+    test_simultaneous_turn_intercept();
     test_unit_vision_abilities();
+    test_deployment_and_wall_baseline();
+    test_tactical_phase1();
+    test_compact_fallback_wall();
     test_hero_award_xp();
     test_event_log_ring_and_site_events();
     test_multilayer_pathfinding_and_gate_guard();
@@ -1121,6 +1458,7 @@ int main(void)
     test_economy_magic_rebellion_autosave();
     test_disjunction_and_upkeep();
     test_spell_effects();
+    test_phase3_world_spells();
     test_interactive_combat_and_spell_guard();
     test_campaign_branching();
     test_owner_corpus();

@@ -39,6 +39,154 @@ static const aow_unit_def_t *unit_def(const aow_sim_t *s, int32_t id)
 { if(s->rules) for(size_t i=0;i<s->rules->unit_count;i++) if(s->rules->units[i].resource.id==id) return &s->rules->units[i]; return NULL; }
 static bool bit_get(const aow_sim_bitset_t *b, size_t n)
 { return b->bits && n<b->bit_count && (b->bits[n/8] & (1u<<(n%8)))!=0; }
+static void remove_player_global_spell(aow_sim_t *s, aow_sim_player_t *tp,
+                                       size_t spell_ix, int32_t spell_id)
+{
+    if (tp->active_global_spells.bits && spell_ix < tp->active_global_spells.bit_count)
+        tp->active_global_spells.bits[spell_ix / 8] &= (uint8_t)~(1u << (spell_ix % 8));
+    if (spell_id >= 0 && s->hex_overlays && s->hex_overlay_owner && s->hex_overlay_spell) {
+        for (size_t i = 0; i < s->hex_count; ++i) {
+            if (s->hex_overlay_owner[i] == tp->id && s->hex_overlay_spell[i] == spell_id) {
+                s->hex_overlays[i] = AOW_HEX_OV_NONE;
+                s->hex_overlay_owner[i] = -1;
+                s->hex_overlay_spell[i] = -1;
+            }
+        }
+    }
+}
+static bool contains_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a=text, *b=part;
+        while (*a && *b && tolower((unsigned char)*a)==tolower((unsigned char)*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
+uint64_t aow_sim_city_spell_bit(const char *name)
+{
+    if (contains_ci(name,"spy")) return AOW_CITY_CITY_SPY;
+    if (contains_ci(name,"wall of fire")) return AOW_CITY_WALL_OF_FIRE;
+    if (contains_ci(name,"thorn")) return AOW_CITY_WALL_OF_THORNS;
+    if (contains_ci(name,"enchanted road")) return AOW_CITY_ENCHANTED_ROADS;
+    return 0;
+}
+bool aow_sim_city_has_spell(const aow_sim_city_t *c, const aow_spell_def_t *d, size_t spell_ix)
+{
+    return c && d && bit_get(&c->active_spells, spell_ix);
+}
+bool aow_sim_player_has_global_spell(const aow_sim_player_t *p,
+                                     const aow_spell_def_t *d, size_t spell_ix)
+{
+    return p && d && bit_get(&p->active_global_spells, spell_ix);
+}
+bool aow_sim_spell_is_instant_world(const aow_spell_def_t *d)
+{
+    if (!d || (d->category != AOW_SPELL_GLOBAL && d->category != AOW_SPELL_ENCHANTMENT))
+        return false;
+    return contains_ci(d->description, "scry") || contains_ci(d->description, "clairvoyance") ||
+           contains_ci(d->description, "reveal") || contains_ci(d->description, "vision") ||
+           contains_ci(d->description, "animate ruin") || contains_ci(d->description, "raise ruin");
+}
+static uint8_t world_spell_overlay(const char *name)
+{
+    if (contains_ci(name,"winter") || contains_ci(name,"blizzard") || contains_ci(name,"freeze")) return AOW_HEX_OV_ICE;
+    if (contains_ci(name,"dehydrate") || contains_ci(name,"desert") || contains_ci(name,"barren")) return AOW_HEX_OV_BARREN;
+    if (contains_ci(name,"fertile") || contains_ci(name,"bloom") || contains_ci(name,"green")) return AOW_HEX_OV_FERTILE;
+    if (contains_ci(name,"desecrate") || contains_ci(name,"unholy") || contains_ci(name,"curse land")) return AOW_HEX_OV_UNHOLY;
+    if (contains_ci(name,"consecrate") || contains_ci(name,"sanctify") || contains_ci(name,"holy")) return AOW_HEX_OV_HOLY;
+    if (contains_ci(name,"blight") || contains_ci(name,"poison") || contains_ci(name,"plague")) return AOW_HEX_OV_POISON;
+    return AOW_HEX_OV_NONE;
+}
+static bool world_spell(aow_sim_t *s, aow_sim_player_t *p, const char *name, int32_t spell_id, aow_sim_pos_t dst, bool validate_only)
+{
+    uint8_t overlay = world_spell_overlay(name);
+    bool vision=contains_ci(name,"scry") || contains_ci(name,"clairvoyance") || contains_ci(name,"reveal") || contains_ci(name,"vision");
+    bool ruins=contains_ci(name,"animate ruin") || contains_ci(name,"raise ruin");
+    if (!overlay && !vision && !ruins) return true;
+    if (dst.level<0 || dst.level>=s->map.level_count || dst.level>=AOW_MAP_MAX_LEVELS) return false;
+    const aow_map_level_t *level=&s->map.levels[dst.level];
+    if (dst.x<0 || dst.y<0 || dst.x>=level->width || dst.y>=level->height) return false;
+    if (ruins) {
+        bool found=false;
+        for (size_t i=0; i<s->city_count; ++i) {
+            const aow_sim_city_t *site=&s->cities[i];
+            if (!site->explored && site->x==dst.x && site->y==dst.y && site->level==dst.level &&
+                (site->kind==AOW_STRUCTURE_EXPLORATION || site->kind==AOW_STRUCTURE_DUNGEON || site->kind==AOW_STRUCTURE_ITEM_SITE || site->kind==AOW_STRUCTURE_ITEM)) { found=true; break; }
+        }
+        if (!found) return false;
+    }
+    if (validate_only) return true;
+    size_t offset=0;
+    for (int32_t z=0; z<dst.level; ++z) offset+=(size_t)s->map.levels[z].width*s->map.levels[z].height;
+    int radius=vision?3:1;
+    struct { int32_t owner; int32_t spell_id; } displaced[16];
+    size_t displaced_count = 0;
+    for (int64_t y=(int64_t)dst.y-radius; y<=(int64_t)dst.y+radius; ++y) {
+        if (y<0 || y>=level->height) continue;
+        for (int64_t x=(int64_t)dst.x-radius; x<=(int64_t)dst.x+radius; ++x) {
+            if (x<0 || x>=level->width) continue;
+            uint64_t distance=aow_hex_distance((aow_hex_t){dst.x,dst.y},(aow_hex_t){(int32_t)x,(int32_t)y});
+            size_t cell=offset+(size_t)y*level->width+(size_t)x;
+            if (cell>=s->hex_count) continue;
+            if (overlay && s->hex_overlays && distance<=1) {
+                if (s->hex_overlays[cell] != AOW_HEX_OV_NONE && s->hex_overlay_owner &&
+                    s->hex_overlay_spell && s->hex_overlay_spell[cell] >= 0 &&
+                    (s->hex_overlay_owner[cell] != p->id || s->hex_overlay_spell[cell] != spell_id)) {
+                    size_t k = 0;
+                    while (k < displaced_count &&
+                           (displaced[k].owner != s->hex_overlay_owner[cell] ||
+                            displaced[k].spell_id != s->hex_overlay_spell[cell])) ++k;
+                    if (k == displaced_count && displaced_count < 16) {
+                        displaced[displaced_count].owner = s->hex_overlay_owner[cell];
+                        displaced[displaced_count].spell_id = s->hex_overlay_spell[cell];
+                        ++displaced_count;
+                    }
+                }
+                s->hex_overlays[cell] = overlay;
+                if (s->hex_overlay_owner) s->hex_overlay_owner[cell] = p->id;
+                if (s->hex_overlay_spell) s->hex_overlay_spell[cell] = spell_id;
+            }
+            if (vision && distance<=3) {
+                if (p->shroud.bits && cell<p->shroud.bit_count) p->shroud.bits[cell/8]&=(uint8_t)~(1u<<(cell%8));
+                if (p->fog && p->fog[cell]<UINT32_MAX) ++p->fog[cell];
+            }
+        }
+    }
+    for (size_t k = 0; k < displaced_count; ++k) {
+        bool remains = false;
+        for (size_t c = 0; c < s->hex_count; ++c) {
+            if (s->hex_overlay_owner[c] == displaced[k].owner &&
+                s->hex_overlay_spell[c] == displaced[k].spell_id) {
+                remains = true;
+                break;
+            }
+        }
+        if (!remains) {
+            aow_sim_player_t *dp = player(s, displaced[k].owner);
+            size_t dix = 0;
+            const aow_spell_def_t *ds = spell(s, displaced[k].spell_id, &dix);
+            if (dp && ds && world_spell_overlay(ds->description) != AOW_HEX_OV_NONE &&
+                !contains_ci(ds->description,"scry") && !contains_ci(ds->description,"clairvoyance") &&
+                !contains_ci(ds->description,"reveal") && !contains_ci(ds->description,"vision") &&
+                !contains_ci(ds->description,"animate ruin") && !contains_ci(ds->description,"raise ruin")) {
+                if (dp->active_global_spells.bits && dix < dp->active_global_spells.bit_count)
+                    dp->active_global_spells.bits[dix / 8] &= (uint8_t)~(1u << (dix % 8));
+            }
+        }
+    }
+    if (ruins) for (size_t i=0; i<s->city_count; ++i) {
+        aow_sim_city_t *site=&s->cities[i];
+        if ((site->kind==AOW_STRUCTURE_EXPLORATION || site->kind==AOW_STRUCTURE_DUNGEON || site->kind==AOW_STRUCTURE_ITEM_SITE || site->kind==AOW_STRUCTURE_ITEM) && site->x==dst.x && site->y==dst.y && site->level==dst.level && !site->explored) {
+            site->explored=true;
+            size_t cell=offset+(size_t)dst.y*level->width+(size_t)dst.x;
+            if (p->shroud.bits && cell<p->shroud.bit_count) p->shroud.bits[cell/8]&=(uint8_t)~(1u<<(cell%8));
+            aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_MANA,dst,0,"Ruins revealed");
+        }
+    }
+    return true;
+}
 static int32_t leader_spellcasting_level(const aow_sim_t *s, const aow_sim_unit_t *u)
 {
     int32_t level = 0;
@@ -96,9 +244,8 @@ static bool power_leak_active(const aow_sim_t *s)
         while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
         while (isspace((unsigned char)*a)) ++a;
         if (*a || *b) continue;
-        uint64_t bit = UINT64_C(1) << ((uint32_t)d->id % 64);
         for (size_t j = 0; j < s->player_count; ++j)
-            if (s->players[j].alive && (s->players[j].enchantments & bit)) return true;
+            if (s->players[j].alive && aow_sim_player_has_global_spell(&s->players[j], d, i)) return true;
     }
     return false;
 }
@@ -195,14 +342,48 @@ static void visit(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p)
         }
     }
 }
+static bool stack_alive(const aow_sim_t *s, const aow_sim_stack_t *st)
+{
+    for (size_t k = 0; k < st->unit_count; ++k) {
+        uint32_t n = st->unit_indices[k];
+        if (n < s->unit_count && s->units[n].hp > 0) return true;
+    }
+    return false;
+}
 static bool movement(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p,aow_sim_pos_t goal)
 {
-    aow_sim_path_t path={0}; if(!aow_sim_find_path(s,st,goal,&path)) return false;
+    aow_sim_path_t path={0};
+    aow_diplomacy_t diplomacy[AOW_MAP_DIPLOMACY_SLOTS];
+    if(s->simultaneous_turns) {
+        memcpy(diplomacy,p->diplomacy,sizeof diplomacy);
+        for(size_t i=0;i<AOW_MAP_DIPLOMACY_SLOTS;i++) if(p->diplomacy[i]==AOW_DIPLOMACY_WAR) p->diplomacy[i]=AOW_DIPLOMACY_PEACE;
+    }
+    bool found=aow_sim_find_path(s,st,goal,&path);
+    if(s->simultaneous_turns) memcpy(p->diplomacy,diplomacy,sizeof diplomacy);
+    if(!found) return false;
+    bool moved_any=false;
     for(size_t i=0;i<path.count;i++) { aow_sim_pos_t from=pos(st), to=path.steps[i]; uint8_t cost=aow_sim_stack_move_cost(s,st,from,to); int32_t before_mp=mp(s,st); if(cost==AOW_MOVE_IMPASSABLE || before_mp<cost) break;
         aow_turn_progress_t before={from.x,from.y,from.level,before_mp,st->id,0}, after={to.x,to.y,to.level,before_mp-cost,st->id,0}; if(aow_sim_gate_step_guard(s,before,after,true,false)!=AOW_GATE_CONTINUE) break;
-        bool combat=false; for(size_t j=0;j<s->stack_count;j++) { aow_sim_stack_t *other=&s->stacks[j]; if(other->unit_count && other->owner!=st->owner && at(other->x,other->y,other->level,to)) { combat=aow_sim_combat_begin(s,st->id,other->id,NULL); break; } } if(combat || s->battle.active) break;
-        move_stack(s,st,to,cost); visit(s,st,p);
-    } aow_free(path.steps); aow_sim_update_vision(s); return true;
+        bool moved=false, failed=false;
+        for(size_t j=0;j<s->stack_count && !s->battle.active && !moved;j++) {
+            aow_sim_stack_t *other=&s->stacks[j];
+            if(other->unit_count && stack_alive(s,other) && other->owner!=st->owner && (other->owner<0 || other->owner>=AOW_MAP_DIPLOMACY_SLOTS || p->diplomacy[other->owner]==AOW_DIPLOMACY_WAR) && at(other->x,other->y,other->level,to)) {
+                struct { aow_sim_pos_t pos; int32_t mp; bool moved; } saved[AOW_SIM_STACK_MAX];
+                for(size_t k=0;k<st->unit_count;k++) { uint32_t n=st->unit_indices[k]; if(n<s->unit_count) { aow_sim_unit_t *u=&s->units[n]; saved[k].pos=(aow_sim_pos_t){u->x,u->y,u->level}; saved[k].mp=u->mp; saved[k].moved=u->moved; } }
+                move_stack(s,st,to,cost); moved=true;
+                if(!aow_sim_combat_begin(s,st->id,other->id,NULL)) {
+                    st->x=from.x; st->y=from.y; st->level=from.level;
+                    for(size_t k=0;k<st->unit_count;k++) { uint32_t n=st->unit_indices[k]; if(n<s->unit_count) { aow_sim_unit_t *u=&s->units[n]; u->x=saved[k].pos.x; u->y=saved[k].pos.y; u->level=saved[k].pos.level; u->mp=saved[k].mp; u->moved=saved[k].moved; } }
+                    failed=true;
+                }
+            }
+        }
+        if(failed) break;
+        moved_any=true;
+        if(s->battle.active) break;
+        if(!moved) move_stack(s,st,to,cost);
+        visit(s,st,p);
+    } aow_free(path.steps); aow_sim_update_vision(s); return moved_any;
 }
 static const aow_item_def_t *item_def(const aow_sim_t *s,int32_t id)
 { if(id<0 || !s->rules) return NULL; for(size_t i=0;i<s->rules->item_count;i++) if(s->rules->items[i].id==id) return &s->rules->items[i]; return NULL; }
@@ -224,7 +405,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
     case AOW_CMD_GUARD: case AOW_CMD_WAIT: if(!st || st->owner!=p->id) return false; for(size_t i=0;i<st->unit_count;i++) if(st->unit_indices[i]<s->unit_count) { aow_sim_unit_t *v=&s->units[st->unit_indices[i]]; if(cmd->kind==AOW_CMD_GUARD) v->guarding=true; else v->waiting=true; } return true;
     case AOW_CMD_ENTER_CAVE: if(!st || st->owner!=p->id || mp(s,st)<2) return false; for(size_t i=0;i<s->city_count;i++) { aow_sim_city_t *v=&s->cities[i]; if((v->kind==AOW_STRUCTURE_CAVE || v->kind==AOW_STRUCTURE_TELEPORT) && at(v->x,v->y,v->level,pos(st))) { aow_sim_pos_t dst=v->has_link?(aow_sim_pos_t){v->dst_x,v->dst_y,v->dst_level}:(aow_sim_pos_t){v->x,v->y,v->level==0?1:v->level-1}; if(dst.level<0 || dst.level>=s->map.level_count || dst.x<0 || dst.y<0 || dst.x>=s->map.levels[dst.level].width || dst.y>=s->map.levels[dst.level].height) return false; move_stack(s,st,dst,2); visit(s,st,p); aow_sim_update_vision(s); return true; } } return false;
     case AOW_CMD_CITY_SET_PRODUCTION: { if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed) return false; const aow_unit_def_t *d=unit_def(s,cmd->value); c->action=AOW_CITY_PRODUCE; c->production_unit_id=cmd->value; c->production_cost_remaining=d && d->gold_cost>0?d->gold_cost:60; c->production_turns=aow_city_production_turns(c->production_cost_remaining,10+c->city_size*10); return true; }
-    case AOW_CMD_CITY_UPGRADE: { static const int32_t costs[4]={40,80,140,220}; if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed || c->city_size<0 || c->city_size>=4) return false; bool wall=cmd->argument==1; if((wall && c->walls>=AOW_WALL_STONE) || (!wall && c->city_size>=3)) return false; int32_t cost=aow_city_upgrade_cost((uint8_t)c->city_size,wall?AOW_CITY_FORTIFY:AOW_CITY_UPGRADE,wall?NULL:costs); if(cost<0 || p->gold<cost) return false; p->gold-=cost; if(wall) { c->walls=(aow_wall_type_t)(c->walls+1); c->wall_hp=c->walls==AOW_WALL_WOOD?7:13; c->action=AOW_CITY_FORTIFY; } else { c->city_size++; c->crops+=2; c->population+=100; c->action=AOW_CITY_UPGRADE; } aow_sim_update_city_morale(s,c); return true; }
+    case AOW_CMD_CITY_UPGRADE: { static const int32_t costs[4]={40,80,140,220}; if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed || c->city_size<0 || c->city_size>=4) return false; bool wall=cmd->argument==1; if((wall && c->walls>=AOW_WALL_STONE) || (!wall && c->city_size>=3)) return false; int32_t cost=aow_city_upgrade_cost((uint8_t)c->city_size,wall?AOW_CITY_FORTIFY:AOW_CITY_UPGRADE,wall?NULL:costs); if(cost<0 || p->gold<cost) return false; p->gold-=cost; if(wall) { c->walls=(aow_wall_type_t)(c->walls+1); c->wall_hp=c->walls==AOW_WALL_WOOD?7:13; aow_free(c->wall_cells); c->wall_cells=NULL; c->wall_cell_count=0; c->wall_cell_cap=0; c->action=AOW_CITY_FORTIFY; } else { c->city_size++; c->crops+=2; c->population+=100; c->action=AOW_CITY_UPGRADE; } aow_sim_update_city_morale(s,c); return true; }
     case AOW_CMD_CITY_MIGRATE: {
         if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed || c->race_id==cmd->value) return false;
         uint64_t nearest=UINT64_MAX;
@@ -239,15 +420,22 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         c->production_cost_remaining=0; c->production_turns=0;
         p->alignment=aow_alignment_shift(p->alignment,-1); return true;
     }
-    case AOW_CMD_CITY_RAZE: case AOW_CMD_CITY_PILLAGE: if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed) return false; if(cmd->kind==AOW_CMD_CITY_RAZE) { c->razed=true; c->action=AOW_CITY_RAZE; c->enchantments=0; c->production_unit_id=-1; c->production_cost_remaining=0; c->production_turns=0; c->migration_turns=0; c->anarchy=false; c->walls=AOW_WALL_NONE; c->wall_hp=0; c->population=0; owner(s,c,0); p->gold+=25+c->city_size*15; p->alignment=aow_alignment_shift(p->alignment,-2); aow_sim_update_vision(s); } else { c->action=AOW_CITY_PILLAGE; p->gold+=15+c->city_size*10; c->population=c->population>20?c->population-20:0; c->morale-=10; p->alignment=aow_alignment_shift(p->alignment,-1); c->civil_status=aow_city_civil_status(c->morale,city_relation_tier(s,c)); } return true;
+    case AOW_CMD_CITY_RAZE: case AOW_CMD_CITY_PILLAGE: if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed) return false; if(cmd->kind==AOW_CMD_CITY_RAZE) { c->razed=true; c->action=AOW_CITY_RAZE; c->enchantments=0; c->named_enchantments=0; if (c->active_spells.bits) memset(c->active_spells.bits, 0, (c->active_spells.bit_count + 7u) / 8u); c->production_unit_id=-1; c->production_cost_remaining=0; c->production_turns=0; c->migration_turns=0; c->anarchy=false; c->walls=AOW_WALL_NONE; c->wall_hp=0; aow_free(c->wall_cells); c->wall_cells=NULL; c->wall_cell_count=0; c->wall_cell_cap=0; c->population=0; owner(s,c,0); p->gold+=25+c->city_size*15; p->alignment=aow_alignment_shift(p->alignment,-2); aow_sim_update_vision(s); } else { c->action=AOW_CITY_PILLAGE; p->gold+=15+c->city_size*10; c->population=c->population>20?c->population-20:0; c->morale-=10; p->alignment=aow_alignment_shift(p->alignment,-1); c->civil_status=aow_city_civil_status(c->morale,city_relation_tier(s,c)); } return true;
     case AOW_CMD_SET_RESEARCH: { const aow_spell_def_t *d=spell(s,cmd->value,NULL); p->researching_spell_id=cmd->value; p->research_remaining=d && d->research_cost>0?d->research_cost:50; if(p->research_pool>=p->research_remaining) { p->research_pool-=p->research_remaining; p->research_remaining=0; } else { p->research_remaining-=p->research_pool; p->research_pool=0; } return true; }
-    case AOW_CMD_CAST_STRATEGIC_SPELL: { size_t ix=0; const aow_spell_def_t *d=spell(s,cmd->value,&ix); if(!d || (cmd->argument!=1 && !bit_get(&p->unlocked_spells,ix))) return false; int32_t cost=aow_spell_cast_cost(d); if(cmd->argument==2) cost=aow_spell_dispel_cost(cost,50); if(p->mana<cost || p->casting_points<cost) return false; uint64_t bit=UINT64_C(1)<<((uint32_t)d->id%64); aow_sim_city_t *target=city(s,cmd->target_id); aow_sim_unit_t *tu=unit(s,cmd->target_id); aow_sim_player_t *tp=player(s,(int32_t)cmd->target_id);
+    case AOW_CMD_CAST_STRATEGIC_SPELL: { size_t ix=0; const aow_spell_def_t *d=spell(s,cmd->value,&ix); if(!d || !bit_get(&p->unlocked_spells,ix)) return false; int32_t cost=aow_spell_cast_cost(d); if(cmd->argument==2) cost=aow_spell_dispel_cost(cost,50); if(cost<0 || p->mana<cost || p->casting_points<cost) return false; uint64_t bit=UINT64_C(1)<<((uint32_t)d->id%64);
+        uint64_t city_bit=aow_sim_city_spell_bit(d->description); aow_sim_city_t *target=city(s,cmd->target_id); aow_sim_unit_t *tu=unit(s,cmd->target_id); aow_sim_player_t *tp=player(s,(int32_t)cmd->target_id);
         if(cmd->argument==2) {
             aow_sim_city_t *dispel_city=NULL;
             if(d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) {
-                if(!tp || !(tp->enchantments&bit)) return false;
+                bool in_active_bits = tp && bit_get(&tp->active_global_spells, ix);
+                bool has_spell_overlay = false;
+                if (tp && s->hex_overlays && s->hex_overlay_owner && s->hex_overlay_spell)
+                    for (size_t i = 0; i < s->hex_count; ++i)
+                        if (s->hex_overlay_owner[i] == tp->id && s->hex_overlay_spell[i] == d->id)
+                            has_spell_overlay = true;
+                if (!tp || !(in_active_bits || has_spell_overlay)) return false;
             } else if(d->category==AOW_SPELL_CITY) {
-                if(!target || !(target->enchantments&bit)) return false;
+                if (!target || target->razed || target->kind != AOW_STRUCTURE_CITY || !aow_sim_city_has_spell(target,d,ix)) return false;
                 dispel_city=target;
             } else return false;
             p->mana-=cost; p->casting_points-=cost;
@@ -259,20 +447,41 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
                         dispel_city->morale=dispel_city->morale<INT32_MIN+10?INT32_MIN:dispel_city->morale-10;
                         dispel_city->civil_status=aow_city_civil_status(dispel_city->morale,city_relation_tier(s,dispel_city));
                     }
-                    dispel_city->enchantments&=~bit;
-                } else tp->enchantments&=~bit;
+                    if (dispel_city->active_spells.bits && ix < dispel_city->active_spells.bit_count)
+                        dispel_city->active_spells.bits[ix / 8] &= (uint8_t)~(1u << (ix % 8));
+                    if (city_bit) {
+                        bool remaining = false;
+                        for (size_t j = 0; j < s->rules->spell_count; ++j)
+                            if (s->rules->spells[j].category == AOW_SPELL_CITY &&
+                                aow_sim_city_spell_bit(s->rules->spells[j].description) == city_bit &&
+                                bit_get(&dispel_city->active_spells, j)) {
+                                remaining = true;
+                                break;
+                            }
+                        if (!remaining) dispel_city->named_enchantments &= ~(uint32_t)city_bit;
+                    }
+                } else {
+                    remove_player_global_spell(s, tp, ix, d->id);
+                }
             }
             return true;
         }
+        bool is_world_cat = d->category == AOW_SPELL_GLOBAL || d->category == AOW_SPELL_ENCHANTMENT;
+        bool is_instant_world = aow_sim_spell_is_instant_world(d);
+        if (is_world_cat && !is_instant_world && bit_get(&p->active_global_spells, ix))
+            return false;
+        if(is_world_cat && !world_spell(s,p,d->description,d->id,cmd->destination,true)) return false;
         if(d->category==AOW_SPELL_CITY) {
-            if(!target || target->owner!=p->id) return false;
-            if(!(target->enchantments&bit)) {
+            if(!target || target->owner!=p->id || target->razed || target->kind != AOW_STRUCTURE_CITY) return false;
+            bool active=aow_sim_city_has_spell(target,d,ix);
+            if(!active) {
                 if(d->sphere==1 || d->sphere==6) target->morale=(int64_t)target->morale+10>100?100:target->morale+10;
                 else if(d->sphere==3) target->gold_bonus+=2;
                 else if(d->sphere==0) target->mana_bonus+=2;
             }
-            target->enchantments|=bit;
-        } else if(d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) p->enchantments|=bit;
+            bit_set(&target->active_spells, ix);
+            if(city_bit) target->named_enchantments |= (uint32_t)city_bit;
+        } else if(d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) { if (!is_instant_world) bit_set(&p->active_global_spells, ix); }
         else if(d->category==AOW_SPELL_UNIT) {
             if(!tu || tu->owner!=p->id || tu->hp<=0) return false;
             tu->enchantments|=bit;
@@ -290,8 +499,86 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
                 aow_combat_apply_damage(&tu->hp,damage);
             }
         } else return false;
+        if(is_world_cat) (void)world_spell(s,p,d->description,d->id,cmd->destination,false);
         p->mana-=cost; p->casting_points-=cost; return true; }
-    case AOW_CMD_DIPLO_SET_STATE: { aow_sim_player_t *other=player(s,(int32_t)cmd->target_id); if(!other || other==p || p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS || other->id<0 || other->id>=AOW_MAP_DIPLOMACY_SLOTS || cmd->value<AOW_DIPLOMACY_PEACE || cmd->value>AOW_DIPLOMACY_ALLIANCE) return false; if(cmd->value==AOW_DIPLOMACY_WAR && p->diplomacy[other->id]==AOW_DIPLOMACY_ALLIANCE) p->alignment=aow_alignment_shift(p->alignment,-1); p->diplomacy[other->id]=other->diplomacy[p->id]=(aow_diplomacy_t)cmd->value; return true; }
+    case AOW_CMD_DIPLO_OFFER: {
+        if(p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS || cmd->target_id>=AOW_MAP_DIPLOMACY_SLOTS ||
+           cmd->value<AOW_DIPLO_OFFER_PEACE || cmd->value>AOW_DIPLO_OFFER_TRIBUTE_MANA) return false;
+        aow_sim_player_t *other=player(s,(int32_t)cmd->target_id);
+        if(!other || !other->alive || other==p) return false;
+        if(cmd->value==AOW_DIPLO_OFFER_ALLIANCE && cmd->argument>=0 && (p->diplomacy[other->id]==AOW_DIPLOMACY_WAR || other->diplomacy[p->id]==AOW_DIPLOMACY_WAR)) return false;
+        for(size_t i=0;i<s->diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++) {
+            aow_diplo_offer_t *offer=&s->diplo_offers[i];
+            if(offer->pending && offer->from_player==p->id && offer->to_player==other->id && offer->kind==(aow_diplo_offer_kind_t)cmd->value) {
+                if(cmd->argument<0) offer->pending=false;
+                else {
+                    if(offer->amount!=cmd->argument) {
+                        if(!s->next_offer_id) s->next_offer_id=1;
+                        offer->id=s->next_offer_id++;
+                    }
+                    offer->amount=cmd->argument; offer->turn_sent=s->turn;
+                }
+                return true;
+            }
+        }
+        if(cmd->argument<0) return false;
+        size_t slot=s->diplo_offer_count;
+        if(slot>=AOW_SIM_DIPLO_OFFERS_MAX) {
+            slot=AOW_SIM_DIPLO_OFFERS_MAX;
+            for(size_t i=0;i<AOW_SIM_DIPLO_OFFERS_MAX;i++)
+                if(!s->diplo_offers[i].pending && (slot==AOW_SIM_DIPLO_OFFERS_MAX ||
+                   s->diplo_offers[i].turn_sent<s->diplo_offers[slot].turn_sent)) slot=i;
+            if(slot==AOW_SIM_DIPLO_OFFERS_MAX) return false;
+        } else s->diplo_offer_count++;
+        if(!s->next_offer_id) s->next_offer_id=1;
+        s->diplo_offers[slot]=(aow_diplo_offer_t){.id=s->next_offer_id++, .turn_sent=s->turn,
+            .from_player=p->id, .to_player=other->id, .amount=cmd->argument>=0?cmd->argument:0,
+            .kind=(aow_diplo_offer_kind_t)cmd->value, .pending=true};
+        return true;
+    }
+    case AOW_CMD_DIPLO_RESPOND: {
+        for(size_t i=0;i<s->diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++) {
+            aow_diplo_offer_t *offer=&s->diplo_offers[i];
+            if(!offer->pending || offer->id!=cmd->target_id || offer->to_player!=p->id) continue;
+            aow_sim_player_t *from=player(s,offer->from_player);
+            if(!cmd->argument) { offer->pending=false; return true; }
+            if(!from || !from->alive || from->defeated) return false;
+            if(from==p || from->id<0 || from->id>=AOW_MAP_DIPLOMACY_SLOTS ||
+               p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS) { offer->pending=false; return true; }
+            if(offer->kind==AOW_DIPLO_OFFER_PEACE || offer->kind==AOW_DIPLO_OFFER_ALLIANCE) {
+                if(offer->kind==AOW_DIPLO_OFFER_ALLIANCE && (p->diplomacy[from->id]==AOW_DIPLOMACY_WAR || from->diplomacy[p->id]==AOW_DIPLOMACY_WAR)) return false;
+                aow_diplomacy_t state=offer->kind==AOW_DIPLO_OFFER_PEACE?AOW_DIPLOMACY_PEACE:AOW_DIPLOMACY_ALLIANCE;
+                if(state!=AOW_DIPLOMACY_PEACE || (p->diplomacy[from->id]!=AOW_DIPLOMACY_ALLIANCE && from->diplomacy[p->id]!=AOW_DIPLOMACY_ALLIANCE))
+                    p->diplomacy[from->id]=from->diplomacy[p->id]=state;
+            } else if(offer->kind==AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind==AOW_DIPLO_OFFER_TRIBUTE_MANA) {
+                int32_t *source=offer->kind==AOW_DIPLO_OFFER_TRIBUTE_GOLD?&from->gold:&from->mana;
+                int32_t *dest=offer->kind==AOW_DIPLO_OFFER_TRIBUTE_GOLD?&p->gold:&p->mana;
+                int32_t amount=offer->amount>0?offer->amount:0;
+                if(amount>0 && (*source<amount || *dest>INT32_MAX-amount)) return false;
+                *source-=amount; *dest+=amount;
+                if(amount>0 && (p->diplomacy[from->id]==AOW_DIPLOMACY_WAR || from->diplomacy[p->id]==AOW_DIPLOMACY_WAR))
+                    p->diplomacy[from->id]=from->diplomacy[p->id]=AOW_DIPLOMACY_PEACE;
+            }
+            if (offer->kind == AOW_DIPLO_OFFER_PEACE ||
+                ((offer->kind == AOW_DIPLO_OFFER_TRIBUTE_GOLD || offer->kind == AOW_DIPLO_OFFER_TRIBUTE_MANA) && offer->amount > 0)) {
+                uint32_t truce_end = s->turn <= UINT32_MAX - 5u ? s->turn + 5u : UINT32_MAX;
+                if (p->truce_until_turn[from->id] < truce_end) p->truce_until_turn[from->id] = truce_end;
+                if (from->truce_until_turn[p->id] < truce_end) from->truce_until_turn[p->id] = truce_end;
+            }
+            offer->pending=false;
+            return true;
+        }
+        return false;
+    }
+    case AOW_CMD_DIPLO_SET_STATE: { aow_sim_player_t *other=player(s,(int32_t)cmd->target_id); if(!other || other==p || p->id<0 || p->id>=AOW_MAP_DIPLOMACY_SLOTS || other->id<0 || other->id>=AOW_MAP_DIPLOMACY_SLOTS || cmd->value<AOW_DIPLOMACY_PEACE || cmd->value>AOW_DIPLOMACY_ALLIANCE) return false; bool entering_war = cmd->value == AOW_DIPLOMACY_WAR &&
+        p->diplomacy[other->id] != AOW_DIPLOMACY_WAR &&
+        other->diplomacy[p->id] != AOW_DIPLOMACY_WAR;
+        if (entering_war && (p->truce_until_turn[other->id] > s->turn || other->truce_until_turn[p->id] > s->turn)) return false;
+        if (cmd->value == AOW_DIPLOMACY_ALLIANCE &&
+            (p->diplomacy[other->id] != AOW_DIPLOMACY_ALLIANCE ||
+             other->diplomacy[p->id] != AOW_DIPLOMACY_ALLIANCE)) return false;
+        if(cmd->value==AOW_DIPLOMACY_WAR && p->diplomacy[other->id]==AOW_DIPLOMACY_ALLIANCE) p->alignment=aow_alignment_shift(p->alignment,-1);
+        if(entering_war) { p->truce_until_turn[other->id]=0; other->truce_until_turn[p->id]=0; for(size_t i=0;i<s->diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++) { aow_diplo_offer_t *offer=&s->diplo_offers[i]; if(offer->pending && ((offer->from_player==p->id && offer->to_player==other->id) || (offer->from_player==other->id && offer->to_player==p->id))) offer->pending=false; } } p->diplomacy[other->id]=other->diplomacy[p->id]=(aow_diplomacy_t)cmd->value; return true; }
     case AOW_CMD_HERO_UPGRADE_STAT: {
         if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count) return false;
         aow_sim_hero_t *h=&s->heroes[u->hero_index];
@@ -346,6 +633,12 @@ bool aow_sim_end_round(aow_sim_t *s)
 {
     if(!s || s->game_over) return false;
     s->turn++;
+    for(size_t i=0;i<s->diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++) {
+        aow_diplo_offer_t *offer=&s->diplo_offers[i];
+        aow_sim_player_t *from=player(s,offer->from_player), *to=player(s,offer->to_player);
+        if(offer->pending && (!from || !from->alive || from->defeated || !to || !to->alive || to->defeated ||
+           (s->turn>offer->turn_sent && s->turn-offer->turn_sent>10u))) offer->pending=false;
+    }
     for(size_t i=0;i<s->player_count;i++) {
         aow_sim_player_t *p=&s->players[i];
         p->turn_ended=false; p->casting_points=p->casting_limit;
@@ -366,7 +659,12 @@ bool aow_sim_end_round(aow_sim_t *s)
         if(u->hp<u->max_hp) u->hp=(int64_t)u->hp+heal>u->max_hp?u->max_hp:u->hp+heal;
     }
     for(size_t i=0;i<s->player_count;i++) {
-        aow_sim_player_t *p=&s->players[i]; if(!p->alive) continue;
+        size_t player_index=i;
+        if(s->simultaneous_turns) for(size_t j=0;j<s->player_count;j++) {
+            size_t rank=0; for(size_t k=0;k<s->player_count;k++) if(s->players[k].id<s->players[j].id || (s->players[k].id==s->players[j].id && k<j)) rank++;
+            if(rank==i) { player_index=j; break; }
+        }
+        aow_sim_player_t *p=&s->players[player_index]; if(!p->alive) continue;
         aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
         p->gold=add_income(p->gold,p->gold_income);
         aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,power_leak_active(s));
@@ -385,19 +683,27 @@ bool aow_sim_end_round(aow_sim_t *s)
             if(u->owner==p->id && u->hp>0 && u->def_index>=0 && (size_t)u->def_index<s->rules->unit_count && s->rules->units[u->def_index].upkeep>0) unit_upkeep+=s->rules->units[u->def_index].upkeep;
         }
         for(;;) {
-            const aow_spell_def_t *active[64]; aow_spell_def_t defaults[64]; unsigned bits[64]; size_t count=0;
-            for(unsigned b=0;b<64;b++) if(p->enchantments&(UINT64_C(1)<<b)) {
-                defaults[count]=(aow_spell_def_t){.upkeep=5}; active[count]=&defaults[count]; bits[count]=b;
-                if(s->rules) for(size_t j=0;j<s->rules->spell_count;j++) if((uint32_t)s->rules->spells[j].id%64==b) { active[count]=&s->rules->spells[j]; break; }
-                count++;
+            int64_t total_upkeep=0;
+            size_t cancel_ix=SIZE_MAX;
+            int32_t cancel_upkeep=0, cancel_id=-1;
+            for(size_t j=0;j<p->active_global_spells.bit_count;j++) if(bit_get(&p->active_global_spells,j)) {
+                const aow_spell_def_t *spell=s->rules && s->rules->spells && j<s->rules->spell_count?&s->rules->spells[j]:NULL;
+                int32_t up=spell?spell->upkeep:5;
+                if(up>0) total_upkeep=total_upkeep>INT64_MAX-up?INT64_MAX:total_upkeep+up;
+                if(up>0 && (cancel_ix==SIZE_MAX || up<=cancel_upkeep)) {
+                    cancel_ix=j; cancel_upkeep=up; cancel_id=spell?spell->id:-1;
+                }
             }
-            int64_t upkeep=unit_upkeep+aow_spell_total_upkeep(active,count);
-            if(p->mana>=upkeep) { p->mana-=(int32_t)upkeep; break; }
-            size_t positive=0;
-            for(size_t j=0;j<count;j++) if(active[j]->upkeep>0) { active[positive]=active[j]; bits[positive++]=bits[j]; }
-            if(!positive) { p->mana=0; break; }
-            size_t cancel=aow_spell_upkeep_cancel(active,positive);
-            p->enchantments&=~(UINT64_C(1)<<bits[cancel]);
+            int64_t upkeep=unit_upkeep>INT64_MAX-total_upkeep?INT64_MAX:unit_upkeep+total_upkeep;
+            if(p->mana>=upkeep) {
+                p->mana-=(int32_t)upkeep;
+                break;
+            }
+            if(cancel_ix==SIZE_MAX) {
+                p->mana=0;
+                break;
+            }
+            remove_player_global_spell(s,p,cancel_ix,cancel_id);
         }
     }
     for(size_t i=0;i<s->city_count;i++) {
@@ -420,7 +726,12 @@ bool aow_sim_end_round(aow_sim_t *s)
     }
     size_t total=0, alive=0; int32_t last=-1;
     for(size_t i=0;i<s->player_count;i++) {
-        aow_sim_player_t *p=&s->players[i]; if(p->is_independent) continue; total++;
+        size_t index=i;
+        if(s->simultaneous_turns) for(size_t j=0;j<s->player_count;j++) {
+            size_t rank=0; for(size_t k=0;k<s->player_count;k++) if(s->players[k].id<s->players[j].id || (s->players[k].id==s->players[j].id && k<j)) rank++;
+            if(rank==i) { index=j; break; }
+        }
+        aow_sim_player_t *p=&s->players[index]; if(p->is_independent) continue; total++;
         if(!p->alive) continue;
         size_t cities=0, units=0;
         for(size_t j=0;j<s->city_count;j++) if(s->cities[j].owner==p->id && s->cities[j].kind==AOW_STRUCTURE_CITY && !s->cities[j].razed) cities++;

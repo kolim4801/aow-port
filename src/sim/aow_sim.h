@@ -14,7 +14,19 @@
 #define AOW_SIM_REINFORCEMENTS_MAX 6
 #define AOW_SIM_COMBAT_LOG_MAX 64
 #define AOW_SIM_EVENT_LOG_MAX 16
+#define AOW_SIM_DIPLO_OFFERS_MAX 32
 #define AOW_SIM_NO_ID UINT32_MAX
+
+typedef enum {
+    AOW_DIPLO_OFFER_NONE = 0, AOW_DIPLO_OFFER_PEACE, AOW_DIPLO_OFFER_ALLIANCE,
+    AOW_DIPLO_OFFER_TRIBUTE_GOLD, AOW_DIPLO_OFFER_TRIBUTE_MANA
+} aow_diplo_offer_kind_t;
+typedef struct {
+    uint32_t id, turn_sent;
+    int32_t from_player, to_player, amount;
+    aow_diplo_offer_kind_t kind;
+    bool pending;
+} aow_diplo_offer_t;
 
 typedef enum { AOW_RANK_NONE, AOW_RANK_SILVER, AOW_RANK_GOLD } aow_unit_rank_t;
 typedef enum {
@@ -40,6 +52,15 @@ typedef struct {
  * spell-table indices. Shroud uses map-level order, then row-major order. */
 typedef struct { uint8_t *bits; size_t bit_count; } aow_sim_bitset_t;
 
+typedef enum {
+    AOW_TC_ST_POISONED = 1u << 0, AOW_TC_ST_FROZEN = 1u << 1,
+    AOW_TC_ST_PARALYZED = 1u << 2, AOW_TC_ST_PETRIFIED = 1u << 3,
+    AOW_TC_ST_WEBBED = 1u << 4, AOW_TC_ST_PANICKED = 1u << 5,
+    AOW_TC_ST_BLESSED = 1u << 6, AOW_TC_ST_CURSED = 1u << 7,
+    AOW_TC_ST_HASTED = 1u << 8, AOW_TC_ST_SLOWED = 1u << 9,
+    AOW_TC_ST_STONE_SKIN = 1u << 10, AOW_TC_ST_FIRE_HALO = 1u << 11
+} aow_tactical_status_t;
+
 typedef struct {
     uint32_t id, stack_id;
     int32_t def_index, resource_id, owner, x, y, level, facing;
@@ -53,6 +74,9 @@ typedef struct {
     int32_t vision;
     bool dark_vision, true_sight;
     bool guarding, waiting, acted, moved;
+    uint32_t tactical_status;
+    uint8_t tactical_status_turns[12];
+    bool aoo_used;
     bool is_leader;
     int32_t map_unit_index; /* Source record, or -1 for a new unit. */
 } aow_sim_unit_t;
@@ -66,9 +90,18 @@ typedef struct {
 } aow_sim_stack_t;
 
 typedef enum {
+    AOW_HEX_OV_NONE = 0, AOW_HEX_OV_ICE, AOW_HEX_OV_BARREN,
+    AOW_HEX_OV_FERTILE, AOW_HEX_OV_HOLY, AOW_HEX_OV_UNHOLY, AOW_HEX_OV_POISON
+} aow_hex_overlay_t;
+
+typedef enum {
     AOW_CITY_FOUNTAIN_OF_LIFE = 1u << 0, AOW_CITY_GOLD_RUSH = 1u << 1,
-    AOW_CITY_ANTI_MAGIC_SHELL = 1u << 2, AOW_CITY_WARMONGER = 1u << 3
+    AOW_CITY_ANTI_MAGIC_SHELL = 1u << 2, AOW_CITY_WARMONGER = 1u << 3,
+    AOW_CITY_CITY_SPY = 1u << 4, AOW_CITY_WALL_OF_FIRE = 1u << 5,
+    AOW_CITY_WALL_OF_THORNS = 1u << 6, AOW_CITY_ENCHANTED_ROADS = 1u << 7
 } aow_city_enchantment_t;
+
+typedef struct { uint8_t x, y, flags, max_hp; int16_t hp; } aow_city_wall_cell_t;
 
 typedef struct {
     size_t structure_index;
@@ -87,8 +120,13 @@ typedef struct {
     int32_t morale;
     bool anarchy, razed, explored;
     uint64_t enchantments;
+    uint32_t named_enchantments; /* AOW_CITY_CITY_SPY..AOW_CITY_ENCHANTED_ROADS; legacy flags remain in enchantments. */
+    aow_sim_bitset_t active_spells;
     bool has_link;
     int32_t dst_x, dst_y, dst_level;
+    aow_city_wall_cell_t *wall_cells;
+    size_t wall_cell_count;
+    size_t wall_cell_cap;
 } aow_sim_city_t;
 
 typedef struct {
@@ -100,9 +138,11 @@ typedef struct {
     int32_t gold, mana, power_income, gold_income, mana_income;
     int32_t researching_spell_id, research_remaining, research_pool;
     aow_sim_bitset_t unlocked_spells;
+    aow_sim_bitset_t active_global_spells;
     int32_t casting_points, casting_limit;
-    uint64_t enchantments;
+    uint64_t enchantments; /* Deprecated legacy field (unused by sim; active global spells live in active_global_spells). */
     aow_diplomacy_t diplomacy[AOW_MAP_DIPLOMACY_SLOTS]; /* Indexed by player ID. */
+    uint32_t truce_until_turn[AOW_MAP_DIPLOMACY_SLOTS];
     uint32_t leader_unit_id;
     bool leader_alive;
     aow_sim_bitset_t shroud; /* A set bit means the hex is still unexplored. */
@@ -135,11 +175,19 @@ typedef struct {
     uint32_t event;
 } aow_combat_log_entry_t;
 
+typedef enum {
+    AOW_TC_OBS_NONE = 0, AOW_TC_OBS_WALL = 1, AOW_TC_OBS_GATE = 2,
+    AOW_TC_OBS_IMPASSABLE = 4, AOW_TC_OBS_WATER = 8
+} aow_tactical_obstacle_t;
+
 typedef struct {
     bool active, has_map;
     uint64_t combat_id;
     aow_map_t map;
     uint8_t terrain[AOW_SIM_TACTICAL_HEIGHT][AOW_SIM_TACTICAL_WIDTH];
+    uint8_t obstacle[AOW_SIM_TACTICAL_HEIGHT][AOW_SIM_TACTICAL_WIDTH];
+    int16_t wall_hp_grid[AOW_SIM_TACTICAL_HEIGHT][AOW_SIM_TACTICAL_WIDTH];
+    uint8_t wall_max_hp_grid[AOW_SIM_TACTICAL_HEIGHT][AOW_SIM_TACTICAL_WIDTH];
     int32_t attacker_player, defender_player;
     aow_tactical_stack_t attacker, defender;
     aow_tactical_stack_t attacker_reinforcements[AOW_SIM_REINFORCEMENTS_MAX];
@@ -207,9 +255,14 @@ typedef struct {
     aow_sim_hero_t *heroes;
     size_t hero_count;
     size_t hex_count;
+    uint8_t *hex_overlays;
+    int32_t *hex_overlay_owner;
+    int32_t *hex_overlay_spell;
     aow_tactical_battle_t battle;
     aow_ngplus_carryover_t ngplus;
     aow_campaign_session_t campaign;
+    aow_diplo_offer_t diplo_offers[AOW_SIM_DIPLO_OFFERS_MAX];
+    uint32_t diplo_offer_count, next_offer_id;
     /* Observational UI ring buffer, excluded from gameplay hash/snapshot. */
     aow_sim_event_t events[AOW_SIM_EVENT_LOG_MAX];
     size_t event_count;
@@ -222,7 +275,8 @@ typedef enum {
     AOW_CMD_SET_RESEARCH, AOW_CMD_DIPLO_SET_STATE, AOW_CMD_HERO_UPGRADE_STAT,
     AOW_CMD_HERO_EQUIP_ITEM, AOW_CMD_TACTICAL_MOVE, AOW_CMD_TACTICAL_ATTACK,
     AOW_CMD_TACTICAL_DEFEND, AOW_CMD_TACTICAL_WAIT, AOW_CMD_TACTICAL_CAST,
-    AOW_CMD_TACTICAL_RETREAT, AOW_CMD_TACTICAL_AUTO_RESOLVE, AOW_CMD_END_TURN
+    AOW_CMD_TACTICAL_RETREAT, AOW_CMD_TACTICAL_AUTO_RESOLVE, AOW_CMD_END_TURN,
+    AOW_CMD_DIPLO_OFFER, AOW_CMD_DIPLO_RESPOND
 } aow_sim_cmd_kind_t;
 
 typedef struct {
@@ -245,11 +299,13 @@ uint64_t aow_sim_hash_fnv64(const aow_sim_t *sim);
 void aow_sim_hash_sha256(const aow_sim_t *sim, uint8_t out[32]);
 /* Snapshot bytes are released with aow_free. Autosave settings are restored
  * from snapshots but are excluded from the gameplay digests. */
+/* Internal exact-version wire snapshot (AOWSIM01 v4) for PBEM/network sync and determinism tests;
+ * intentional exact-version bump from v1 (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size);
 bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
                              const aow_ruleset_t *rules);
-/* SAV holds the strategic state representable by aow_save_t. Snapshots
- * preserve additional runtime state, including active tactical combat. */
+/* Clean-room .sav files embed the full AOWSIM01 v4 snapshot, falling back
+ * to map state for legacy .asg saves. */
 bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save);
 bool aow_sim_import_save(aow_sim_t *sim, const aow_save_t *save,
                          const aow_ruleset_t *rules, bool vanilla_rules);
@@ -274,11 +330,19 @@ void aow_sim_push_event(aow_sim_t *sim, int32_t player, aow_sim_event_kind_t kin
                         aow_sim_pos_t pos, int32_t value, const char *text);
 
 /* Entry points for later turn, combat, and campaign execution. */
+uint64_t aow_sim_city_spell_bit(const char *name);
+bool aow_sim_city_has_spell(const aow_sim_city_t *c, const aow_spell_def_t *d, size_t spell_ix);
+bool aow_sim_player_has_global_spell(const aow_sim_player_t *p,
+                                     const aow_spell_def_t *d, size_t spell_ix);
+bool aow_sim_spell_is_instant_world(const aow_spell_def_t *d);
 bool aow_sim_exec_cmd(aow_sim_t *sim, const aow_sim_cmd_t *cmd);
 bool aow_sim_end_turn(aow_sim_t *sim, int32_t player);
 bool aow_sim_end_round(aow_sim_t *sim);
 bool aow_sim_combat_begin(aow_sim_t *sim, uint32_t attacker_stack, uint32_t defender_stack,
                           const aow_map_t *tactical_map);
+/* Returns a route independent of current MP. The caller owns out->steps. */
+bool aow_sim_combat_find_path(const aow_sim_t *sim, uint32_t unit_id,
+                              aow_sim_pos_t goal, aow_sim_path_t *out);
 bool aow_sim_combat_step(aow_sim_t *sim, const aow_sim_cmd_t *cmd);
 bool aow_sim_combat_auto_resolve(aow_sim_t *sim);
 bool aow_sim_combat_end(aow_sim_t *sim, aow_combat_result_t result);
@@ -286,7 +350,9 @@ uint64_t aow_sim_combat_hash(const aow_tactical_battle_t *battle);
 bool aow_campaign_session_init(aow_campaign_session_t *session, const aow_campaign_t *campaign);
 bool aow_campaign_session_finish_scenario(aow_sim_t *sim, bool victory, int32_t branch_node_id);
 bool aow_campaign_transfer_select_hero(aow_campaign_session_t *session, uint32_t unit_id);
+bool aow_campaign_transfer_deselect_hero(aow_campaign_session_t *session, uint32_t unit_id);
 bool aow_campaign_transfer_select_item(aow_campaign_session_t *session, int32_t item_id);
+bool aow_campaign_transfer_deselect_item(aow_campaign_session_t *session, int32_t item_id);
 bool aow_ngplus_start_next_realm(aow_sim_t *sim, const aow_map_t *map);
 bool aow_sim_run_script(aow_sim_t *sim, aow_input_ctx_t *input, aow_input_script_t *script);
 bool aow_sim_run_replay(aow_sim_t *sim, aow_input_ctx_t *input, aow_replay_t *replay);

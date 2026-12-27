@@ -330,7 +330,7 @@ static bool test_smart_spell_synergy_and_logistics(void)
     sim.players[0].unlocked_spells.bits[idx / 8] |= 1u << (idx % 8);
     sim.players[0].mana = 10000; sim.players[0].casting_points = 1000;
     rules.spells[idx].category = AOW_SPELL_CITY;
-    sim.cities[1].enchantments |= UINT64_C(1) << ((uint32_t)rules.spells[idx].id % 64);
+    sim.cities[1].active_spells.bits[idx / 8] |= 1u << (idx % 8);
     CHECK(aow_ai_play_strategic_turn(&sim, 0, &cfg, &stats));
     CHECK(stats.smart_synergy_casts > 0 && stats.dispels > 0 && stats.city_upgrades > 0);
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
@@ -407,9 +407,60 @@ static bool test_owner_corpus(void)
     return true;
 }
 
+static bool test_diplomacy_offers(void)
+{
+    aow_map_t map = {0};
+    aow_sim_t sim = {0}, copy = {0}, restored = {0};
+    aow_ai_config_t cfg = aow_ai_config_defaults(false);
+    uint8_t *snapshot = NULL;
+    size_t size = 0;
+    make_map(&map, 8, 8, 1, 2, 0);
+    CHECK(map.players && map.levels[0].hexes && map.units);
+    make_hostile(&map);
+    CHECK(init_sim(&sim, &map, NULL, 42));
+    aow_sim_cmd_t cmd = {.kind=AOW_CMD_DIPLO_OFFER, .player=0, .target_id=1,
+        .value=AOW_DIPLO_OFFER_TRIBUTE_GOLD, .argument=50};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.diplo_offer_count == 1 && sim.diplo_offers[0].pending);
+    int32_t gold0 = sim.players[0].gold, gold1 = sim.players[1].gold;
+    sim.active_player = 1;
+    cmd = (aow_sim_cmd_t){.kind=AOW_CMD_DIPLO_RESPOND, .player=1,
+        .target_id=sim.diplo_offers[0].id, .argument=1};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[0].gold == gold0-50 && sim.players[1].gold == gold1+50);
+    CHECK(sim.players[0].diplomacy[1] == AOW_DIPLOMACY_PEACE &&
+          sim.players[1].diplomacy[0] == AOW_DIPLOMACY_PEACE && !sim.diplo_offers[0].pending);
+    sim.active_player = 0;
+    cmd = (aow_sim_cmd_t){.kind=AOW_CMD_DIPLO_OFFER, .player=0, .target_id=1,
+        .value=AOW_DIPLO_OFFER_PEACE};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    sim.active_player = 1;
+    CHECK(aow_sim_snapshot_export(&sim, &snapshot, &size));
+    CHECK(size >= 12 && snapshot[8] == 4 && snapshot[9] == 0 && snapshot[10] == 0 && snapshot[11] == 0);
+    CHECK(aow_sim_snapshot_import(&restored, snapshot, size, NULL));
+    CHECK(restored.diplo_offer_count == sim.diplo_offer_count &&
+          restored.next_offer_id == sim.next_offer_id);
+    for (size_t i = 0; i < sim.diplo_offer_count; ++i) {
+        const aow_diplo_offer_t *a = &sim.diplo_offers[i], *b = &restored.diplo_offers[i];
+        CHECK(a->id == b->id && a->turn_sent == b->turn_sent && a->from_player == b->from_player &&
+              a->to_player == b->to_player && a->amount == b->amount && a->kind == b->kind &&
+              a->pending == b->pending);
+    }
+    CHECK(aow_sim_hash_fnv64(&sim) == aow_sim_hash_fnv64(&restored));
+    CHECK(aow_sim_snapshot_import(&copy, snapshot, size, NULL));
+    CHECK(aow_ai_play_strategic_turn(&sim, 1, &cfg, NULL));
+    CHECK(aow_ai_play_strategic_turn(&copy, 1, &cfg, NULL));
+    CHECK(!sim.diplo_offers[1].pending && !copy.diplo_offers[1].pending);
+    CHECK(aow_sim_hash_fnv64(&sim) == aow_sim_hash_fnv64(&copy));
+    aow_free(snapshot);
+    aow_sim_free(&sim); aow_sim_free(&copy); aow_sim_free(&restored); aow_map_free(&map);
+    return true;
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_diplomacy_offers() && ok;
     ok = test_classic_determinism_and_tactics() && ok;
     ok = test_blocked_gate_stress() && ok;
     ok = test_smart_hero_leveling_and_gear() && ok;

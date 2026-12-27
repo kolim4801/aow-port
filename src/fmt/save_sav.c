@@ -22,6 +22,7 @@ void aow_save_free(aow_save_t *save)
     aow_free(save->save_name);
     aow_free(save->campaign_filename);
     aow_map_free(&save->map);
+    aow_free(save->sim_snapshot);
     aow_save_init(save);
 }
 
@@ -49,6 +50,11 @@ uint64_t aow_save_compute_hash(const aow_save_t *save)
     NUM(save->sim_tick); NUM(save->has_campaign_state); STR(save->campaign_filename);
     NUM(save->campaign_node_id); NUM(save->campaign_transfer_points);
     NUM(save->campaign_difficulty); NUM(aow_map_compute_hash(&save->map));
+    if (save->sim_snapshot && save->sim_snapshot_size > 0) {
+        NUM(save->sim_snapshot_size);
+        for (size_t i = 0; i < save->sim_snapshot_size; ++i)
+            h = (h ^ save->sim_snapshot[i]) * UINT64_C(1099511628211);
+    }
 #undef NUM
 #undef STR
     return h;
@@ -104,6 +110,21 @@ static bool read_extension(aow_pfs_reader_t *r, aow_save_t *s)
           aow_pfs_read_i32(r, 11, &s->campaign_node_id) &&
           aow_pfs_read_i32(r, 12, &s->campaign_transfer_points) &&
           aow_pfs_read_i32(r, 13, &difficulty));
+    uint32_t snap_size = 0;
+    aow_fmt_bytes_t snap_size_prop = {0};
+    if (aow_pfs_reader_property(r, 14, &snap_size_prop) && snap_size_prop.data) {
+        CHECK(read_u32(r, 14, &snap_size));
+    }
+    if (snap_size > 0) {
+        aow_fmt_bytes_t blob = {0};
+        CHECK(snap_size <= AOW_SAVE_MAX_SIM_SNAPSHOT_BYTES &&
+              aow_pfs_reader_property(r, 15, &blob) &&
+              blob.data && blob.size >= snap_size);
+        s->sim_snapshot = aow_malloc(snap_size);
+        CHECK(s->sim_snapshot);
+        memcpy(s->sim_snapshot, blob.data, snap_size);
+        s->sim_snapshot_size = snap_size;
+    }
     s->campaign_difficulty = (aow_campaign_difficulty_t)difficulty;
     s->is_cleanroom_ext = true;
     return true;
@@ -121,7 +142,12 @@ static bool write_extension(aow_pfs_writer_t *w, const aow_save_t *s)
            write_string(w, 10, s->campaign_filename) &&
            aow_pfs_write_i32(w, 11, s->campaign_node_id) &&
            aow_pfs_write_i32(w, 12, s->campaign_transfer_points) &&
-           aow_pfs_write_i32(w, 13, (int32_t)s->campaign_difficulty) && aow_pfs_writer_pop(w);
+           aow_pfs_write_i32(w, 13, (int32_t)s->campaign_difficulty) &&
+           (!(s->sim_snapshot && s->sim_snapshot_size > 0) ||
+            (s->sim_snapshot_size <= AOW_SAVE_MAX_SIM_SNAPSHOT_BYTES &&
+             write_u32(w, 14, (uint32_t)s->sim_snapshot_size) &&
+             aow_pfs_write_raw_bytes(w, 15, s->sim_snapshot, s->sim_snapshot_size))) &&
+           aow_pfs_writer_pop(w);
 }
 
 static uint32_t le32(const uint8_t *p)
