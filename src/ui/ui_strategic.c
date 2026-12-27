@@ -1207,8 +1207,24 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     aow_ui_tooltip(u,tabs[2],"Spellbook & Research");
     if (strategic_tab(u,tabs[3],"Relations")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY); }
     aow_ui_tooltip(u,tabs[3],"Diplomacy & Alignment");
-    if (strategic_tab(u,tabs[4],"Events")) st->show_grid=!st->show_grid;
-    aow_ui_tooltip(u,tabs[4],"Toggle hex grid");
+    if (strategic_tab(u,tabs[4],"Events")) {
+        for (size_t i=s->sim.event_count;i>0;--i) {
+            const aow_sim_event_t *ev=&s->sim.events[i-1];
+            if (ev->player!=s->sim.active_player) continue;
+            if (ev->level>=0 && ev->level<s->sim.map.level_count && ev->level<AOW_MAP_MAX_LEVELS &&
+                ev->x>=0 && ev->y>=0 && (uint32_t)ev->x<s->sim.map.levels[ev->level].width &&
+                (uint32_t)ev->y<s->sim.map.levels[ev->level].height) {
+                s->sim.map.viewed_layer=(uint8_t)ev->level;
+                aow_ui_session_sync_music_cue(s);
+                st->selection=(aow_sim_pos_t){ev->x,ev->y,ev->level};
+                pan_center_hex(&s->renderer.camera,ev->x,ev->y,false);
+            }
+            snprintf(s->status,sizeof s->status,"%s",ev->text);
+            s->status_until_ms=aow_time_ms()+3500;
+            break;
+        }
+    }
+    aow_ui_tooltip(u,tabs[4],"Show latest event");
     aow_rect_t next_rect={(int)w-78,map_pane_h+5,26,38};
     bool next_unit=aow_ui_button(u,next_rect,tb->loaded?"":">");
     aow_ui_tooltip(u,next_rect,"Next Stack with Moves (Space)");
@@ -1258,6 +1274,45 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 aow_sim_player_t *now=strategic_player(s);
                 if (!now || !now->is_ai || !s->ai_hook.run_strategic_turn) break;
                 if (!s->ai_hook.run_strategic_turn(&s->sim,now->id,s->config.smart_ai,s->ai_hook.user)) break;
+            }
+            if (old!=s->sim.active_player) {
+                p=strategic_player(s);
+                aow_sim_stack_t *focus=NULL;
+                bool leader_found=false;
+                for (size_t i=0;i<s->sim.stack_count && !leader_found;i++) {
+                    aow_sim_stack_t *candidate=&s->sim.stacks[i];
+                    if (candidate->owner!=s->sim.active_player || !candidate->unit_count) continue;
+                    if (!focus) focus=candidate;
+                    for (size_t j=0;p && j<candidate->unit_count;j++) {
+                        size_t index=candidate->unit_indices[j];
+                        if (index<s->sim.unit_count && s->sim.units[index].id==p->leader_unit_id &&
+                            s->sim.units[index].hp>0) {
+                            focus=candidate; leader_found=true; break;
+                        }
+                    }
+                }
+                st->stack_id=focus?focus->id:AOW_SIM_NO_ID;
+                aow_sim_pos_t focus_pos={0,0,(int32_t)s->sim.map.viewed_layer};
+                bool have_focus=false;
+                if (focus) {
+                    focus_pos=(aow_sim_pos_t){focus->x,focus->y,focus->level};
+                    have_focus=true;
+                } else for (size_t i=0;i<s->sim.city_count;i++) {
+                    const aow_sim_city_t *city=&s->sim.cities[i];
+                    if (city->owner==s->sim.active_player && city->kind==AOW_STRUCTURE_CITY && !city->razed) {
+                        focus_pos=(aow_sim_pos_t){city->x,city->y,city->level};
+                        have_focus=true; break;
+                    }
+                }
+                st->selection=focus_pos;
+                if (have_focus && focus_pos.level>=0 && focus_pos.level<s->sim.map.level_count)
+                    s->sim.map.viewed_layer=(uint8_t)focus_pos.level;
+                aow_ui_session_sync_music_cue(s);
+                st->hover_path_valid=false;
+                aow_free(st->path.steps); st->path=(aow_sim_path_t){0};
+                st->map.path_count=0;
+                s->hex_renderer.has_minimap_cache=false;
+                if (have_focus) pan_center_hex(&s->renderer.camera,focus_pos.x,focus_pos.y,true);
             }
             if (s->sim.game_over) aow_ui_session_set_screen(s,AOW_SCREEN_VICTORY);
             else if (s->sim.battle.active) {
@@ -1336,7 +1391,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
         aow_sim_stack_t *chosen=NULL;
         for(size_t i=0;i<s->sim.stack_count;i++) if(s->sim.stacks[i].x==col && s->sim.stacks[i].y==row && s->sim.stacks[i].level==pos.level) { chosen=&s->sim.stacks[i]; break; }
-        if (st->stack_id && chosen && chosen->id==st->stack_id) {
+        aow_sim_stack_t *selected=strategic_stack(s,st->stack_id);
+        bool selected_owned=selected && selected->unit_count>0 && selected->owner==s->sim.active_player;
+        if (selected_owned && chosen && chosen->id==st->stack_id) {
             if (!st->hover_path_valid || st->hover_path_stack_id!=chosen->id ||
                 st->hover_path_tick!=s->sim.sim_tick || st->hover_path_goal.x!=pos.x ||
                 st->hover_path_goal.y!=pos.y || st->hover_path_goal.level!=pos.level) {
@@ -1347,13 +1404,11 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 st->hover_path_tick=s->sim.sim_tick;
                 st->hover_path_valid=true;
             }
-        } else if (st->stack_id && (chosen || col>=0)) {
-            aow_sim_stack_t *moving=strategic_stack(s,st->stack_id);
-            if (moving && moving->owner==s->sim.active_player) {
-                bool gate=false;
-                for(size_t i=0;i<s->sim.city_count;i++) if(s->sim.cities[i].x==col && s->sim.cities[i].y==row && s->sim.cities[i].level==pos.level && (s->sim.cities[i].kind==AOW_STRUCTURE_CAVE || s->sim.cities[i].kind==AOW_STRUCTURE_TELEPORT)) gate=true;
-                strategic_command(s,gate?AOW_CMD_ENTER_CAVE:AOW_CMD_MOVE_STACK,moving->id,pos);
-            }
+        } else if (selected_owned && (chosen || col>=0)) {
+            aow_sim_stack_t *moving=selected;
+            bool gate=false;
+            for(size_t i=0;i<s->sim.city_count;i++) if(s->sim.cities[i].x==col && s->sim.cities[i].y==row && s->sim.cities[i].level==pos.level && (s->sim.cities[i].kind==AOW_STRUCTURE_CAVE || s->sim.cities[i].kind==AOW_STRUCTURE_TELEPORT)) gate=true;
+            strategic_command(s,gate?AOW_CMD_ENTER_CAVE:AOW_CMD_MOVE_STACK,moving->id,pos);
         } else if (chosen && chosen->owner==s->sim.active_player) { st->stack_id=chosen->id; st->selection=pos; }
     }
     if (!block_background && st->map.has_hover && stack && stack->owner==s->sim.active_player &&
@@ -1505,7 +1560,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 {box.x+10,box.y+bh-16,bw-20,16},{box.x+bw-10,box.y+bh-16,10,16}};
             for (uint32_t i=0;i<8;i++) (void)aow_ui_draw_asset_slot(u,menus,i,slices[i]);
         } else aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
-        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_DRAGMENU],0,(aow_rect_t){box.x+18,box.y+16,32,32});
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_EVENTICN],18,(aow_rect_t){box.x+18,box.y+16,32,32});
         aow_ui_draw_label(u,(aow_rect_t){box.x+52,box.y+16,bw-70,32},"Menu",(aow_color_t){246,235,201,255});
         u->item_count=0;
         if (!was_paused && !draw) { u->focus=0; u->previous_items=0; }
@@ -1651,7 +1706,11 @@ static bool detail_button(detail_page_t page, int row, int col, int columns, con
 
 static void detail_back(aow_ui_session_t *s, detail_page_t page)
 {
-    if (strategic_tab(page.ui,detail_area(page,11,1,0,1),"Back") || (page.ui->interactive && page.ui->cancel)) {
+    int bw=aow_ui_scaled(page.ui,160);
+    if (bw>page.w-16) bw=page.w-16;
+    int bh=aow_ui_scaled(page.ui,30);
+    aow_rect_t r={(page.w-bw)/2,page.h-bh-10,bw,bh};
+    if (aow_ui_button(page.ui,r,"Back") || (page.ui->interactive && page.ui->cancel)) {
         page.ui->cancel=false;
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
     }
@@ -1829,8 +1888,10 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     }
     char buf[256];
     aow_color_t ink={255,240,200,255};
-    snprintf(buf,sizeof buf,"Mana %d   Casting Points %d/%d   Research Remaining %d   Active Enchantments 0x%016" PRIx64,
-             p->mana,p->casting_points,p->casting_limit,p->research_remaining,p->enchantments);
+    unsigned enchantments=0;
+    for (uint64_t bits=p->enchantments;bits;bits>>=1) enchantments+=(unsigned)(bits & 1u);
+    snprintf(buf,sizeof buf,"Mana %d   Casting Points %d/%d   Research Remaining %d   Active Enchantments %u",
+             p->mana,p->casting_points,p->casting_limit,p->research_remaining,enchantments);
     aow_ui_draw_panel(u,(aow_rect_t){0,0,w,28},(aow_color_t){12,16,24,220});
     aow_ui_draw_label(u,(aow_rect_t){4,0,w-8,28},buf,ink);
     static const char *const spheres[]={"Cosmos","Life","Death","Earth","Air","Fire","Water"};
@@ -1868,7 +1929,14 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     for (size_t i=0;i<s->rules.spell_count;i++) {
         const aow_spell_def_t *d=&s->rules.spells[i];
         if (d->sphere!=book->tab) continue;
-        snprintf(buf,sizeof buf,"      %s  (%d mana)",d->description?d->description:"Spell",d->cast_cost);
+        const char *description=d->description?d->description:"Spell";
+        size_t len=strcspn(description,"\n\r.");
+        bool truncated=len>34;
+        if (truncated) len=34;
+        if (truncated) while (len>0 && description[len]!=' ' && description[len-1]!=' ') --len;
+        if (truncated && !len) len=34;
+        while (len>0 && description[len-1]==' ') --len;
+        snprintf(buf,sizeof buf,"      %.*s%s  (%d mana)",(int)len,description,truncated?"...":"",d->cast_cost);
         if (aow_ui_list_item(u,row,buf,i==selected)) selected=i;
         if (row>=u->list_first && row-u->list_first<u->list_rows && icons->loaded && icons->library.slot_count) {
             uint32_t slot=(uint32_t)d->id%icons->library.slot_count;
