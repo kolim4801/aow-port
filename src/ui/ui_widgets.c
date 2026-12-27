@@ -311,6 +311,44 @@ bool aow_ui_draw_asset_slot_crop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint3
     return true;
 }
 
+static void tile_h_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot, aow_rect_t dst)
+{
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", asset->sprite_key);
+    aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &asset->library, prefix, slot);
+    if (!sp || !sp->surface.rgba || !sp->surface.width || !sp->surface.height) return;
+    while (dst.w > 0) {
+        int width = sp->surface.width < (uint32_t)dst.w ? (int)sp->surface.width : dst.w;
+        aow_sprite_t tile = *sp;
+        tile.surface.width = (uint32_t)width;
+        tile.surface.owned = false;
+        tile.gl_tex = 0;
+        aow_renderer_draw_sprite(ctx->renderer, &tile, (aow_rect_t){dst.x, dst.y, width, dst.h},
+                                 (aow_color_t){255,255,255,255});
+        dst.x += width;
+        dst.w -= width;
+    }
+}
+
+static void tile_v_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot, aow_rect_t dst)
+{
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", asset->sprite_key);
+    aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &asset->library, prefix, slot);
+    if (!sp || !sp->surface.rgba || !sp->surface.width || !sp->surface.height) return;
+    while (dst.h > 0) {
+        int height = sp->surface.height < (uint32_t)dst.h ? (int)sp->surface.height : dst.h;
+        aow_sprite_t tile = *sp;
+        tile.surface.height = (uint32_t)height;
+        tile.surface.owned = false;
+        tile.gl_tex = 0;
+        aow_renderer_draw_sprite(ctx->renderer, &tile, (aow_rect_t){dst.x, dst.y, dst.w, height},
+                                 (aow_color_t){255,255,255,255});
+        dst.y += height;
+        dst.h -= height;
+    }
+}
+
 void aow_ui_draw_stone_frame(aow_ui_ctx_t *ctx, aow_ui_asset_t *genericf, aow_rect_t rect, bool greek_key)
 {
     if (!paint(ctx) || rect.w < 8 || rect.h < 8) return;
@@ -320,17 +358,31 @@ void aow_ui_draw_stone_frame(aow_ui_ctx_t *ctx, aow_ui_asset_t *genericf, aow_re
         return;
     }
     uint32_t base = greek_key ? 8 : 0;
-    int t = greek_key ? 8 : 6;
+    int t = greek_key ? 10 : 6;
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", genericf->sprite_key);
+    aow_sprite_t *edge = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &genericf->library, prefix, base + 1);
+    if (edge && edge->surface.height < (uint32_t)t) t = (int)edge->surface.height;
+    edge = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &genericf->library, prefix, base + 3);
+    if (edge && edge->surface.width < (uint32_t)t) t = (int)edge->surface.width;
     if (t > rect.w / 2) t = rect.w / 2;
     if (t > rect.h / 2) t = rect.h / 2;
-    aow_ui_draw_asset_slot(ctx, genericf, base + 1, (aow_rect_t){rect.x + t, rect.y, rect.w - 2*t, t});
-    aow_ui_draw_asset_slot(ctx, genericf, base + 6, (aow_rect_t){rect.x + t, rect.y + rect.h - t, rect.w - 2*t, t});
-    aow_ui_draw_asset_slot(ctx, genericf, base + 3, (aow_rect_t){rect.x, rect.y + t, t, rect.h - 2*t});
-    aow_ui_draw_asset_slot(ctx, genericf, base + 4, (aow_rect_t){rect.x + rect.w - t, rect.y + t, t, rect.h - 2*t});
+    if (t <= 0) return;
+    aow_gles2_t *gles2 = ctx->renderer->gles2;
+    aow_scale_filter_t filter = ctx->renderer->config.scale_filter;
+    ctx->renderer->gles2 = NULL;
+    ctx->renderer->config.scale_filter = AOW_FILTER_NEAREST;
+    ctx->renderer->sw_dirty = true;
+    tile_h_slot(ctx, genericf, base + 1, (aow_rect_t){rect.x + t, rect.y, rect.w - 2*t, t});
+    tile_h_slot(ctx, genericf, base + 6, (aow_rect_t){rect.x + t, rect.y + rect.h - t, rect.w - 2*t, t});
+    tile_v_slot(ctx, genericf, base + 3, (aow_rect_t){rect.x, rect.y + t, t, rect.h - 2*t});
+    tile_v_slot(ctx, genericf, base + 4, (aow_rect_t){rect.x + rect.w - t, rect.y + t, t, rect.h - 2*t});
     aow_ui_draw_asset_slot(ctx, genericf, base + 0, (aow_rect_t){rect.x, rect.y, t, t});
     aow_ui_draw_asset_slot(ctx, genericf, base + 2, (aow_rect_t){rect.x + rect.w - t, rect.y, t, t});
     aow_ui_draw_asset_slot(ctx, genericf, base + 5, (aow_rect_t){rect.x, rect.y + rect.h - t, t, t});
     aow_ui_draw_asset_slot(ctx, genericf, base + 7, (aow_rect_t){rect.x + rect.w - t, rect.y + rect.h - t, t, t});
+    ctx->renderer->config.scale_filter = filter;
+    ctx->renderer->gles2 = gles2;
 }
 
 /* Defer navigation until the caller has selected the pass flags. */
