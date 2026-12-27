@@ -299,6 +299,7 @@ typedef struct {
     uint8_t attack_anim_kind;
     uint8_t attack_anim_frames;
     uint8_t active_ability; /* 0 = none, 1..9 = AOW_CMD_TACTICAL_ABILITY value+1 */
+    struct { uint32_t unit_id; uint8_t frames; } dying[4];
 } aow_ui_tactical_state_t;
 
 typedef struct {

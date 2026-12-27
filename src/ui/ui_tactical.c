@@ -192,6 +192,14 @@ static uint8_t pips(int value, int maximum)
     return value>=maximum?8:(uint8_t)(((int64_t)value*8+maximum-1)/maximum);
 }
 
+static uint8_t dying_frames_for(const aow_ui_tactical_state_t *t, uint32_t unit_id)
+{
+    for (size_t i = 0; i < 4; ++i)
+        if (t->dying[i].frames > 0 && t->dying[i].unit_id == unit_id)
+            return t->dying[i].frames;
+    return 0;
+}
+
 static void sync_field(aow_ui_session_t *s, field_t *field)
 {
     aow_ui_tactical_state_t *t=&s->tactical;
@@ -212,12 +220,17 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
     for (int i=0;i<field->count;i++) {
         const fighter_t *f=&field->roster[i];
         const aow_sim_unit_t *u=f->unit;
-        if (u->hp<=0) continue;
+        uint8_t dframes=u->hp<=0?dying_frames_for(t,u->id):0;
+        if (u->hp<=0 && !dframes) continue;
         const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,u):NULL;
         int32_t race=def?def->race_id:owner_race(&s->sim,u->owner);
         if (race<0) race=owner_race(&s->sim,u->owner);
         aow_unit_anim_state_t anim=AOW_UNIT_ANIM_IDLE;
-        if (t->attack_anim_frames && u->id==t->attack_anim_unit_id)
+        uint32_t anim_tick=(uint32_t)s->frame_count;
+        if (dframes) {
+            anim=AOW_UNIT_ANIM_DEATH;
+            anim_tick=(uint32_t)(18u - dframes);
+        } else if (t->attack_anim_frames && u->id==t->attack_anim_unit_id)
             anim=(aow_unit_anim_state_t)t->attack_anim_kind;
         else if (t->move_active && u->id==t->move_unit_id)
             anim=AOW_UNIT_ANIM_WALK;
@@ -228,7 +241,7 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
             .flip_x=u->facing==AOW_HEX_SW || u->facing==AOW_HEX_NW,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
             .hp_max=8,.mp_max=8,.stack_count=1,
-            .sprite_key=resolve_unit_sprite_key_anim(s, u, anim, (uint32_t)s->frame_count)};
+            .sprite_key=resolve_unit_sprite_key_anim(s, u, anim, anim_tick)};
         if (t->move_active && u->id==t->move_unit_id) {
             float remaining=1.0f-t->move_t;
             double inv=(double)(remaining*remaining*remaining);
@@ -348,6 +361,12 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
             }
             if (!later_hit && kind!=AOW_TC_FX_DEATH)
                 spawn_fx(t,AOW_TC_FX_DEATH,a->pos.x,a->pos.y,d->pos.x,d->pos.y,0,30);
+            if (!heal && !later_hit && !dying_frames_for(t,d->unit->id)) {
+                size_t dslot=0;
+                for (size_t di=0;di<4;di++) if (t->dying[di].frames==0) { dslot=di; break; }
+                t->dying[dslot].unit_id=d->unit->id;
+                t->dying[dslot].frames=18;
+            }
             if (!heal && (e->value>0 || e->event==AOW_CMD_TACTICAL_ATTACK) && !later_hit)
                 aow_ui_session_play_ui_sfx(s,"Sfx/Hit_Death/D_Norm1.WAV");
         }
@@ -462,6 +481,7 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         double x,y;
         aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,&x,&y);
         if (f->unit->hp<=0) {
+            if (dying_frames_for(&s->tactical,f->unit->id)) continue;
             const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/UNITS/DeadUnit.ILB",0);
             if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/UNITS/DeadUnit.ILB",UINT32_MAX);
             aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
@@ -865,6 +885,8 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
         if (s->tactical.flash_frames>0) --s->tactical.flash_frames;
         if (s->tactical.lunge_frames>0) --s->tactical.lunge_frames;
         if (s->tactical.attack_anim_frames>0) --s->tactical.attack_anim_frames;
+        for (size_t di=0;di<4;di++)
+            if (s->tactical.dying[di].frames>0) --s->tactical.dying[di].frames;
     }
     field_t field={0};
     sync_field(s,&field);

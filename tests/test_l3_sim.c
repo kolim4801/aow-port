@@ -2066,10 +2066,40 @@ static void test_tactical_active_and_passive_abilities(void)
     aow_map_free(&map);
 }
 
+static void test_tactical_retreat_and_reinforcement_edges(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.unit_count = 3;
+    aow_free(map.units);
+    map.units = aow_calloc(3, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 5, .y = 5, .hp = 15, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 1, .x = 5, .y = 5, .hp = 15, .mp = 20, .is_leader = true};
+    /* Adjacent reinforcement to the north of (5,5) */
+    map.units[2] = (aow_map_unit_t){.owner_player = 0, .x = 5, .y = 4, .hp = 15, .mp = 20};
+    CHECK(aow_sim_init_from_map(&sim, &map, NULL, 97, false));
+    /* Move attacker stack 0 onto (5,5) via combat_begin */
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    CHECK(sim.battle.attacker_reinforcement_count == 1);
+    /* Northern reinforcement should deploy near the top edge of the tactical arena */
+    CHECK(sim.battle.attacker_reinforcements[0].positions[0].y < 12);
+    /* Retreat attacker: should step back to an adjacent safe strategic hex with 0 MP */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_RETREAT,
+        .player = 0, .actor_id = sim.units[0].id}));
+    CHECK(!sim.battle.active && sim.battle.result == AOW_COMBAT_FLED);
+    CHECK(aow_hex_distance((aow_hex_t){sim.stacks[0].x, sim.stacks[0].y}, (aow_hex_t){5, 5}) == 1u);
+    CHECK(sim.units[0].mp == 0);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_tactical_retreat_and_reinforcement_edges();
     test_tactical_active_and_passive_abilities();
     test_deeper_diplomacy_and_allies();
     test_hero_abilities_offers_and_capture_victory();

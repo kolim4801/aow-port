@@ -931,6 +931,9 @@ static bool combat_begin_internal(aow_sim_t *s, uint32_t attacker_stack, uint32_
             init_wall(b, (int)x, (int)y, c->wall_cells[i].flags & WALL_FLAGS, b->wall_max_hp_grid[y][x], hp);
         }
     }
+    const aow_map_level_t *lvl = map && map->level_count ? &map->levels[0] : NULL;
+    int mw = (lvl && lvl->hexes && lvl->width > 0 && lvl->width < AOW_SIM_TACTICAL_WIDTH) ? lvl->width : AOW_SIM_TACTICAL_WIDTH;
+    int mh = (lvl && lvl->hexes && lvl->height > 0 && lvl->height < AOW_SIM_TACTICAL_HEIGHT) ? lvl->height : AOW_SIM_TACTICAL_HEIGHT;
     sync_wall_summary(b);
     bool occupied[TILE_COUNT] = {false};
     fill_stack(s,&b->attacker,a,3,4); fill_stack(s,&b->defender,d,0,0);
@@ -938,8 +941,31 @@ static bool combat_begin_internal(aow_sim_t *s, uint32_t attacker_stack, uint32_
         if (r==a || r==d || !r->unit_count || r->level!=d->level || aow_hex_distance((aow_hex_t){r->x,r->y},(aow_hex_t){d->x,d->y})!=1) continue;
         bool atk_side = r->owner==a->owner || (players_allied(s,a->owner,r->owner) && !players_allied(s,d->owner,r->owner));
         bool def_side = !atk_side && (r->owner==d->owner || (players_allied(s,d->owner,r->owner) && !players_allied(s,a->owner,r->owner)));
-        if (atk_side && b->attacker_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { unsigned n=b->attacker_reinforcement_count++; fill_stack(s,&b->attacker_reinforcements[n],r,(n+1)%6,6+(int)n*2); }
-        else if (def_side && b->defender_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { unsigned n=b->defender_reinforcement_count++; fill_stack(s,&b->defender_reinforcements[n],r,(n+1)%6,-4-(int)n*2); }
+        aow_tactical_stack_t *dst_r = NULL;
+        unsigned n = 0;
+        if (atk_side && b->attacker_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { n=b->attacker_reinforcement_count++; dst_r=&b->attacker_reinforcements[n]; fill_stack(s,dst_r,r,(n+1)%6,6+(int)n*2); }
+        else if (def_side && b->defender_reinforcement_count<AOW_SIM_REINFORCEMENTS_MAX) { n=b->defender_reinforcement_count++; dst_r=&b->defender_reinforcements[n]; fill_stack(s,dst_r,r,(n+1)%6,-4-(int)n*2); }
+        if (dst_r) {
+            int32_t rdir = hex_dir_between(d->x, d->y, r->x, r->y);
+            int off = (int)(n % 3);
+            for (unsigned k = 0; k < dst_r->unit_count; ++k) {
+                int rx = mw / 2, ry = mh / 2;
+                switch (rdir) {
+                case AOW_HEX_N:  rx = mw / 2 - 3 + (int)k; ry = 2 + off; break;
+                case AOW_HEX_S:  rx = mw / 2 - 3 + (int)k; ry = mh - 3 - off; break;
+                case AOW_HEX_NE: rx = mw - 3 - off; ry = mh / 3 - 2 + (int)k; break;
+                case AOW_HEX_SE: rx = mw - 3 - off; ry = (mh * 2) / 3 - 2 + (int)k; break;
+                case AOW_HEX_NW: rx = 2 + off; ry = mh / 3 - 2 + (int)k; break;
+                case AOW_HEX_SW: rx = 2 + off; ry = (mh * 2) / 3 - 2 + (int)k; break;
+                default: break;
+                }
+                if (rx < 0) rx = 0;
+                if (rx >= mw) rx = mw - 1;
+                if (ry < 0) ry = 0;
+                if (ry >= mh) ry = mh - 1;
+                dst_r->positions[k] = (aow_sim_pos_t){rx, ry, 0};
+            }
+        }
     }
     if (!map || !map->level_count || !map->levels[0].hexes) {
         bool has_water = false, has_land_unit = false, has_swim_only = false;
@@ -979,9 +1005,6 @@ static bool combat_begin_internal(aow_sim_t *s, uint32_t attacker_stack, uint32_
                     }
         }
     }
-    const aow_map_level_t *lvl = map && map->level_count ? &map->levels[0] : NULL;
-    int mw = (lvl && lvl->hexes && lvl->width > 0 && lvl->width < AOW_SIM_TACTICAL_WIDTH) ? lvl->width : AOW_SIM_TACTICAL_WIDTH;
-    int mh = (lvl && lvl->hexes && lvl->height > 0 && lvl->height < AOW_SIM_TACTICAL_HEIGHT) ? lvl->height : AOW_SIM_TACTICAL_HEIGHT;
     bool allowed[2][TILE_COUNT];
     compute_deploy_zones(b, mw, mh, allowed);
     aow_sim_pos_t preferred[2][AOW_SIM_REINFORCEMENTS_MAX + 1][AOW_SIM_STACK_MAX];
@@ -1712,6 +1735,42 @@ bool aow_sim_combat_end(aow_sim_t *s, aow_combat_result_t result)
             if (city->structure_index < s->map.structure_count)
                 s->map.structures[city->structure_index].owner_player = (uint8_t)b->attacker_player;
             aow_sim_update_city_morale(s, city);
+        }
+    }
+    if (result == AOW_COMBAT_FLED) {
+        aow_sim_stack_t *fleeing = b->active_side == 0 ? stack(s, b->attacker.stack_id) : defender;
+        if (fleeing && fleeing->unit_count > 0 && fleeing->level >= 0 &&
+            fleeing->level < s->map.level_count && fleeing->level < AOW_MAP_MAX_LEVELS) {
+            const aow_map_level_t *flvl = &s->map.levels[fleeing->level];
+            aow_sim_pos_t cur = {fleeing->x, fleeing->y, fleeing->level};
+            for (int dir = 0; dir < 6; ++dir) {
+                aow_hex_t nh = aow_hex_neighbor((aow_hex_t){cur.x, cur.y}, (aow_hex_direction_t)dir);
+                if (nh.x < 0 || nh.y < 0 || nh.x >= flvl->width || nh.y >= flvl->height) continue;
+                aow_sim_pos_t nb = {nh.x, nh.y, fleeing->level};
+                if (aow_sim_stack_move_cost(s, fleeing, cur, nb) == AOW_MOVE_IMPASSABLE) continue;
+                bool blocked_nb = false;
+                for (size_t si = 0; si < s->stack_count && !blocked_nb; ++si) {
+                    const aow_sim_stack_t *o = &s->stacks[si];
+                    if (o->unit_count && o->owner != fleeing->owner &&
+                        o->x == nb.x && o->y == nb.y && o->level == nb.level) blocked_nb = true;
+                }
+                for (size_t ci = 0; ci < s->city_count && !blocked_nb; ++ci) {
+                    const aow_sim_city_t *oc = &s->cities[ci];
+                    if (oc->kind == AOW_STRUCTURE_CITY && !oc->razed && oc->owner != fleeing->owner &&
+                        oc->x == nb.x && oc->y == nb.y && oc->level == nb.level) blocked_nb = true;
+                }
+                if (!blocked_nb) {
+                    fleeing->x = nb.x; fleeing->y = nb.y;
+                    break;
+                }
+            }
+            for (unsigned i = 0; i < fleeing->unit_count; ++i) {
+                uint32_t ix = fleeing->unit_indices[i];
+                if (ix < s->unit_count && s->units[ix].hp > 0) {
+                    s->units[ix].x = fleeing->x; s->units[ix].y = fleeing->y;
+                    s->units[ix].mp = 0;
+                }
+            }
         }
     }
     b->active = false; b->result = result;
