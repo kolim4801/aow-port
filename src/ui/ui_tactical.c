@@ -424,12 +424,30 @@ static void do_victory(aow_ui_session_t *s, bool draw)
     if (!s || !s->has_sim) return;
     aow_rect_t page=begin_page(s,draw);
     aow_ui_ctx_t *u=&s->ui;
-    aow_ui_draw_backdrop(u,&s->assets[AOW_UI_ASSET_VICTORY],page);
+    bool victory=s->sim.winner_player>=0;
+    if (draw && (victory || !aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_ENDSCENE],30,page)) &&
+        !aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_VICTORY],0,page))
+        aow_ui_draw_backdrop(u,&s->assets[AOW_UI_ASSET_VICTORY],page);
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],page,false);
     bool campaign=s->sim.campaign.active || s->campaign.active;
     aow_campaign_session_t *transfer=s->sim.campaign.active?&s->sim.campaign:&s->campaign;
     const aow_sim_player_t *winner=find_player(&s->sim,s->sim.winner_player);
-    aow_ui_draw_banner(u,(aow_rect_t){page.w/4,12,page.w/2,44},
-                       s->sim.winner_player>=0?"Victory":"Defeat");
+    const char *title_text=victory?"Victory":"Defeat";
+    const aow_ilb_t *gold=s->assets[AOW_UI_ASSET_FONT_GOLD].loaded ?
+        &s->assets[AOW_UI_ASSET_FONT_GOLD].library : NULL;
+    int title_w=aow_ui_measure_text(u,gold,title_text);
+    aow_ui_draw_text_shadowed(u,gold,(page.w-title_w)/2,20,title_text,text_color);
+    if (draw && winner) {
+        uint32_t race=(uint32_t)(winner->race_id>=0 ? winner->race_id : 0);
+        const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",race%12);
+        if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+        aow_sprite_t *portrait=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+        aow_rect_t face={page.w/16,60,page.w/8,page.h/4};
+        if (portrait) aow_renderer_draw_sprite(&s->renderer,portrait,face,(aow_color_t){255,255,255,255});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],face,false);
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],26+race%13,
+                                    (aow_rect_t){page.w*13/16,60,page.w/8,page.w/8});
+    }
     char line[192];
     snprintf(line,sizeof line,"Winner: %s",winner && winner->name?winner->name:"Unknown");
     aow_ui_draw_label(u,(aow_rect_t){page.w/4,60,page.w/2,28},line,text_color);

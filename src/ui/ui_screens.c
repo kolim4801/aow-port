@@ -32,7 +32,7 @@ static aow_rect_t area(Page p, int col, int row, int width, int height)
                          p.width * width / 12 - 4, height * p.step - 3};
 }
 
-static Page page(Session *s, bool draw, const char *title)
+static Page scene_page(Session *s, bool draw, const char *title, aow_ui_asset_id_t asset, int slot)
 {
     aow_ui_ctx_t *u = &s->ui;
     u->drawing = draw;
@@ -44,12 +44,23 @@ static Page page(Session *s, bool draw, const char *title)
     int width = aow_ui_scaled(u, 860);
     if (width > w - 24) width = w - 24;
     Page p = {s, u, (w-width)/2, 6, width, (h-12)/13};
-    aow_ui_draw_backdrop(u, &s->assets[AOW_UI_ASSET_WMBACKG], (aow_rect_t){0,0,w,h});
-    aow_ui_draw_panel(u, area(p,0,0,12,13), (aow_color_t){25,28,34,235});
+    aow_rect_t full = {0,0,w,h};
+    if (asset == AOW_UI_ASSET_WMBACKG)
+        aow_ui_draw_backdrop(u, &s->assets[asset], full);
+    else if (draw && !aow_ui_draw_asset_slot(u, &s->assets[asset], (uint32_t)slot, full) &&
+        !aow_ui_draw_asset_slot(u, &s->assets[asset], 0, full))
+        aow_ui_draw_backdrop(u, &s->assets[AOW_UI_ASSET_WMBACKG], full);
+    aow_ui_draw_panel(u, area(p,0,0,12,13), (aow_color_t){25,28,34,asset == AOW_UI_ASSET_WMBACKG ? 235 : 180});
+    aow_ui_draw_stone_frame(u, &s->assets[AOW_UI_ASSET_GENERICF], area(p,0,0,12,13), false);
     aow_ui_draw_banner(u, area(p,0,0,12,1), aow_ui_tr(s,title));
     if (draw && s->status_until_ms > aow_time_ms())
         aow_ui_draw_label(u, area(p,0,12,9,1), s->status, (aow_color_t){255,220,140,255});
     return p;
+}
+
+static Page page(Session *s, bool draw, const char *title)
+{
+    return scene_page(s, draw, title, AOW_UI_ASSET_WMBACKG, 0);
 }
 
 static Page title_page(Session *s, bool draw, const char *title)
@@ -227,7 +238,10 @@ static void scan_campaigns(Session *s)
 static void briefing(Page p, const char *str, int *scroll)
 {
     if (!str) return;
-    aow_rect_t r = area(p,6,3,6,7);
+    aow_rect_t r = area(p,8,3,4,7);
+    aow_ui_draw_panel(p.ui, r, (aow_color_t){35,29,25,220});
+    aow_ui_draw_stone_frame(p.ui, &p.s->assets[AOW_UI_ASSET_GENERICF], r, false);
+    r.x += 8; r.y += 8; r.w -= 16; r.h -= 16;
     int chars = (r.w-10)/aow_ui_scaled(p.ui,8);
     if (chars < 1) return;
     int lines = r.h/aow_ui_scaled(p.ui,20);
@@ -261,9 +275,14 @@ static void briefing(Page p, const char *str, int *scroll)
 
 static void do_campaign(Session *s, bool draw)
 {
-    Page p = page(s,draw,"Campaign");
     aow_ui_campaign_state_t *c = &s->campaign_ui;
     if (!draw && !c->scanned) scan_campaigns(s);
+    Page p = scene_page(s,draw,"Campaign",AOW_UI_ASSET_FACTIONS,c->selected ? 2 : 1);
+    aow_rect_t crest = area(p,5,2,2,1);
+    (void)aow_ui_draw_asset_slot(p.ui,&s->assets[AOW_UI_ASSET_FACTIONS],c->selected ? 4 : 3,crest);
+    aow_rect_t map = area(p,4,3,4,7);
+    (void)aow_ui_draw_asset_slot(p.ui,&s->assets[c->selected ? AOW_UI_ASSET_UCMAP : AOW_UI_ASSET_FSMAP],0,map);
+    aow_ui_draw_stone_frame(p.ui,&s->assets[AOW_UI_ASSET_GENERICF],map,false);
     for (int i = 0; i < 2; ++i) {
         const char *name = c->entries[i].data.title;
         if (button(p,6*i,1,6,name ? name : i ? "Storm" : "Keepers")) {
@@ -274,9 +293,9 @@ static void do_campaign(Session *s, bool draw)
     aow_ui_campaign_entry_t *e = &c->entries[c->selected];
     aow_campaign_t *cam = &e->data;
     if (e->loaded) {
-        label(p,6,2,6,cam->title ? cam->title : e->path);
+        label(p,8,2,4,cam->title ? cam->title : e->path);
         briefing(p,cam->description,&c->briefing_scroll);
-        aow_ui_list_begin(p.ui,area(p,0,2,6,8),(int)cam->node_count,&c->node_scroll);
+        aow_ui_list_begin(p.ui,area(p,0,2,4,8),(int)cam->node_count,&c->node_scroll);
         const char *file = NULL;
         for (size_t i = 0; i < cam->node_count; ++i) {
             aow_campaign_node_t *node = &cam->nodes[i];
@@ -345,7 +364,7 @@ static void scan_maps(Session *s)
 
 static void do_scenario(Session *s, bool draw)
 {
-    Page p = page(s,draw,"Scenarios");
+    Page p = scene_page(s,draw,"Scenarios",AOW_UI_ASSET_LSETUP,0);
     aow_ui_scenario_state_t *b = &s->scenario;
     if (!draw && !b->scanned) scan_maps(s);
     aow_ui_list_begin(p.ui,area(p,0,1,6,10),(int)b->files.count,&b->scroll);
@@ -371,7 +390,7 @@ static void do_scenario(Session *s, bool draw)
 
 static void do_rmg(Session *s, bool draw)
 {
-    Page p = page(s,draw,"Random Map Setup");
+    Page p = scene_page(s,draw,"Random Map Setup",AOW_UI_ASSET_LSETUP,0);
     aow_ui_rmg_state_t *u = &s->rmg;
     if (!u->initialized) { aow_rmg_config_defaults(&s->rmg_config); snprintf(u->seed,sizeof u->seed,"%" PRIu64,s->rmg_config.seed); u->initialized=true; }
     if (button(p,0,1,2,u->tab ? "General" : "World")) u->tab = !u->tab;

@@ -200,6 +200,12 @@ static bool hashes(Session *s, Hashes *out)
 
 static bool corpus(Session *s)
 {
+    const aow_ui_asset_id_t scene_assets[] = { AOW_UI_ASSET_FSMAP, AOW_UI_ASSET_UCMAP,
+        AOW_UI_ASSET_LSETUP, AOW_UI_ASSET_ENDSCENE };
+    for (size_t i = 0; i < sizeof scene_assets / sizeof scene_assets[0]; ++i)
+        CHECK(s->assets[scene_assets[i]].loaded && s->assets[scene_assets[i]].library.slot_count > 0);
+    CHECK(screen(s, AOW_SCREEN_CAMPAIGN));
+    CHECK(screen(s, AOW_SCREEN_SCENARIO));
     CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
     CHECK(s->assets[AOW_UI_ASSET_CURSORS].loaded && s->assets[AOW_UI_ASSET_CURSORS].library.slot_count > 0);
     const aow_ui_asset_id_t city_assets[] = { AOW_UI_ASSET_GENERICB, AOW_UI_ASSET_CITYWIN,
@@ -218,6 +224,8 @@ static bool corpus(Session *s)
     CHECK(aow_ui_measure_text(&s->ui, bold, "iiii") < aow_ui_measure_text(&s->ui, bold, "WWWW"));
     CHECK(aow_ui_tr(s, "OK") != NULL);
     CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Custom/Reign of Chaos.hsm"));
+    CHECK(screen(s, AOW_SCREEN_VICTORY));
+    CHECK(screen(s, AOW_SCREEN_STRATEGIC));
     s->ui.mouse_valid = true;
     s->ui.mouse_x = 20;
     s->ui.mouse_y = 20;

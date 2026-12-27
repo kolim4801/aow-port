@@ -641,7 +641,11 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_GEMPILE] = "Int/GemPile.ILB",
         [AOW_UI_ASSET_UNITWIN] = "Int/UnitWin.ILB",
         [AOW_UI_ASSET_UNITBGS] = "Int/UnitBgs.ILB",
-        [AOW_UI_ASSET_ICONS] = "Int/Icons.ILB"
+        [AOW_UI_ASSET_ICONS] = "Int/Icons.ILB",
+        [AOW_UI_ASSET_FSMAP] = "Int/Scenes/FSMap.ILB",
+        [AOW_UI_ASSET_UCMAP] = "Int/Scenes/UCMap.ILB",
+        [AOW_UI_ASSET_LSETUP] = "Int/Scenes/LSetup.ILB",
+        [AOW_UI_ASSET_ENDSCENE] = "Int/Scenes/EndScene.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);
