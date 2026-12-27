@@ -1,6 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "aow_rules.h"
 
+int32_t aow_combat_rank_for_xp(int32_t xp, int32_t base)
+{
+    if ((int64_t)xp < 2 * (int64_t)base) return 0;
+    if ((int64_t)xp < 6 * (int64_t)base) return 1;
+    return 2;
+}
+
+aow_unit_stats_t aow_combat_rank_bonuses(int32_t rank)
+{
+    if (rank <= 0) return (aow_unit_stats_t){0};
+    if (rank == 1) return (aow_unit_stats_t){.hp = 1, .attack = 1, .defense = 1};
+    return (aow_unit_stats_t){.hp = 2, .attack = 1, .defense = 1, .damage = 1, .resistance = 1};
+}
+
 static int64_t hit_threshold(int32_t attack, int32_t defense)
 {
     return 10 - 2 * ((int64_t)attack - defense);

@@ -306,6 +306,8 @@ typedef struct {
     int32_t damage_to_attacker, damage_to_defender;
 } aow_melee_result_t;
 
+int32_t aow_combat_rank_for_xp(int32_t xp, int32_t base);
+aow_unit_stats_t aow_combat_rank_bonuses(int32_t rank);
 uint32_t aow_combat_hit_chance(int32_t attack, int32_t defense);
 int32_t aow_combat_damage_for_roll(int32_t damage, int32_t attack,
                                    int32_t defense, uint32_t roll);

@@ -61,8 +61,9 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
     int morale = aow_unit_morale(u->morale, 0, 0, false);
     int mod = morale <= 20 ? -2 : morale <= 40 ? -1 : 0;
     c.stats.defense += mod + (defending ? 2 : 0); c.stats.resistance += mod;
-    if (u->rank >= AOW_RANK_SILVER) { ++c.stats.attack; ++c.stats.defense; }
-    if (u->rank == AOW_RANK_GOLD) { ++c.stats.damage; ++c.stats.resistance; }
+    aow_unit_stats_t rb = aow_combat_rank_bonuses((int32_t)u->rank);
+    c.stats.attack += rb.attack; c.stats.defense += rb.defense;
+    c.stats.damage += rb.damage; c.stats.resistance += rb.resistance;
     c.damage_types = u->damage_types ? u->damage_types : AOW_DAMAGE_PHYSICAL;
     c.protections = u->protections; c.immunities = u->immunities; c.weaknesses = u->weaknesses;
     c.strike_mp = u->mp; c.can_retaliate = true;
@@ -123,8 +124,16 @@ static void fill_stack(aow_sim_t *s, aow_tactical_stack_t *out, const aow_sim_st
 static void award(aow_sim_t *s, aow_sim_unit_t *u, int xp)
 {
     if (!u || u->hp <= 0) return;
-    u->xp += xp; aow_unit_rank_t rank = u->xp >= 60 ? AOW_RANK_GOLD : u->xp >= 20 ? AOW_RANK_SILVER : AOW_RANK_NONE;
-    if (rank > u->rank) { int bonus = (rank == AOW_RANK_GOLD ? 2 : 1) - (u->rank == AOW_RANK_GOLD ? 2 : u->rank == AOW_RANK_SILVER ? 1 : 0); u->max_hp += bonus; u->hp += bonus; u->rank = rank; }
+    if (xp > 0 && u->xp > INT32_MAX - xp) u->xp = INT32_MAX;
+    else u->xp += xp;
+    /* Unit definitions do not yet expose a rank base; preserve the 20/60 thresholds. */
+    int32_t rank_base = 10;
+    aow_unit_rank_t rank = (aow_unit_rank_t)aow_combat_rank_for_xp(u->xp, rank_base);
+    if (rank > u->rank) {
+        int bonus = aow_combat_rank_bonuses((int32_t)rank).hp -
+                    aow_combat_rank_bonuses((int32_t)u->rank).hp;
+        u->max_hp += bonus; u->hp += bonus; u->rank = rank;
+    }
     if (u->hero_index >= 0 && (size_t)u->hero_index < s->hero_count) {
         aow_sim_hero_t *h = &s->heroes[u->hero_index]; h->xp += xp;
         while (h->level >= 0 && h->level < 255 && h->xp >= aow_hero_xp_for_level((uint8_t)(h->level + 1))) { ++h->level; h->skill_points += 10; aow_sim_push_event(s,u->owner,AOW_SIM_EV_HERO_LEVELUP,(aow_sim_pos_t){u->x,u->y,u->level},h->level,"Hero level up"); }

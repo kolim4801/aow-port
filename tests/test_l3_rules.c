@@ -91,6 +91,27 @@ static aow_rng_t seeded(uint64_t seed)
     return rng;
 }
 
+static void rank_tests(void)
+{
+    static const int32_t xp[] = {0, 19, 20, 59, 60, 100};
+    static const int32_t ranks[] = {0, 0, 1, 1, 2, 2};
+    static const aow_unit_stats_t expected[] = {
+        {0}, {.hp = 1, .attack = 1, .defense = 1},
+        {.hp = 2, .attack = 1, .defense = 1, .damage = 1, .resistance = 1}
+    };
+    for (size_t i = 0; i < COUNT(xp); ++i)
+        CHECK(aow_combat_rank_for_xp(xp[i], 10) == ranks[i]);
+    CHECK(aow_combat_rank_for_xp(0, 0) == 2);
+    CHECK(aow_combat_rank_for_xp(-1, 0) == 0);
+    CHECK(aow_combat_rank_for_xp(INT32_MAX, INT32_MAX) == 0);
+    for (int32_t i = 0; i < 3; ++i) {
+        aow_unit_stats_t b = aow_combat_rank_bonuses(i);
+        CHECK(b.hp == expected[i].hp && b.mp == expected[i].mp &&
+              b.attack == expected[i].attack && b.defense == expected[i].defense &&
+              b.damage == expected[i].damage && b.resistance == expected[i].resistance);
+    }
+}
+
 static void damage(void)
 {
     /* D=10, combat_formulas section 1. Leading misses are zero. */
@@ -523,6 +544,7 @@ static void bugfix(void)
 int main(void)
 {
     synthetic();
+    rank_tests();
     damage();
     melee();
     geometry();
