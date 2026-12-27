@@ -357,3 +357,73 @@ Verification summary:
 - Headless frame rate: **~151.3 FPS** (`strategic_frame_us=6609.242`), `pathfind_us=5.328`, `vision_us=80.337`, `rss_mb=84.594` (temp build directories cleaned up).
 - Snapshot compatibility: `AOWSIM01` v5 wire format preserved (imports v1/v4/v5); all new commands and diplomacy offer kinds appended strictly at enum ends.
 - Parity honesty note: original 1999 retail binaries still cannot execute live under Wine 10.0 on this host (`AoWCompat.exe` SEH fault, `AoW.exe` 16-bit `krnl386.exe16`), and no Windows VM image is present; all verification ran against the real retail GOG data corpus at `/srv/storage/games/aow-port`.
+
+## Track 8 — City Enchantments, Usable Items, AI Parity, Hall of Fame & v6 Visual Audit (`H01`–`H20`)
+
+| Round | Commit | Title | Status |
+| --- | --- | --- | --- |
+| H01 | `95dc9da` | Wire all 8 city enchantments incl. `City Spy` (`spy_owner` persisted in `AOWSIM01` v6, imports v1/v4/v5/v6) and `Anti-Magic Shell` | Done |
+| H02 | `95dc9da` | Enforce `Warmonger` (+50% production, `AOW_RANK_SILVER`) and `Wall of Fire`/`Wall of Thorns` wall-attack retaliation | Done |
+| H03 | `95dc9da` | Sync `Enchanted Roads`, `Air Mastery`, and `Wind Walking` global movement modifiers | Done |
+| H04 | `95dc9da` | Add `AOW_CMD_HERO_USE_ITEM` (scrolls, potions, elixirs) with `Use` button on hero screen and `Resurrect Hero` strategic spell | Done |
+| H05 | `95dc9da` | Render tactical water, impassable, and rough obstacles distinctly on the battlefield | Done |
+| H06 | `95dc9da` | Replace raw IDs with human-readable strategic and tactical inspect cards | Done |
+| H07 | `b5fe543` | Add `choose_tactical_ability()` AI for Heal, Repair, Raise Dead, Turn Undead, Seduce, Stone Gaze, Web, and Hurl Boulder | Done |
+| H08 | `b5fe543` | Upgrade diplomacy AI to accept demands when weaker and accept incoming gifts and surrender offers | Done |
+| H09 | `b5fe543` | Direct idle AI cities to `Trade` or `Research` instead of idling | Done |
+| H10 | `b5fe543` | Teach AI heroes to use scrolls/usables and Smart AI leaders to unlock spell spheres | Done |
+| H11 | `b5fe543` | Add persistent Hall of Fame (`AOW_SCREEN_HALL_OF_FAME`, top 20 sorted by score in `user_dir/hall_of_fame.txt`) | Done |
+| H12 | `b5fe543` | Add `Hall of Fame` title chip and record victories automatically in `do_victory()` | Done |
+| H13 | `b5fe543` | Add unit tests for Track 8 AI abilities/diplomacy (`tests/test_l4_ai.c`) | Done |
+| H14 | `b5fe543` | Add unit test for persistent Hall of Fame load/record (`tests/test_l3_ui.c`) | Done |
+| H15 | `(this commit)` | Run Release 123/123 build (0 warnings), 14/14 retail-corpus CTests, and quiet `aow-bench` snapshot | Done |
+| H16 | `(this commit)` | Run ASan+UBSan 123/123 build (0 warnings) and fix 2 real test bugs in `tests/test_l4_ai.c` (`rules.lookup` heap-buffer-overflow & 276-byte `sim.heroes` leak) | Done |
+| H17 | `(this commit)` | Capture, stitch, visually inspect, and upload v6 side-by-side comparison PNGs (`*v6-h20.png`) to pCloud | Done |
+| H18 | `(this commit)` | Rebuild Debug (0 warnings) and verify 14/14 retail-corpus CTests after `tests/test_l4_ai.c` fixes | Done |
+| H19 | `(this commit)` | Document Track 8 verification matrix, v6 visual/numeric deltas, and live Windows VM environment status | Done |
+| H20 | `(this commit)` | Commit `H18-H20` via `aio-git-gate` and push Track 8 to `origin/main` | Done |
+
+## Track 8 Final Benchmark & Verification (`H15`–`H20`)
+
+Exact Release `aow-bench --data-dir /srv/storage/games/aow-port` snapshot:
+
+```text
+soft_blit_1to1_mpix_s=707.948
+soft_blit_scaled_mpix_s=259.303
+soft_blit_bilinear_mpix_s=41.227
+soft_fill_opaque_mpix_s=18185.431
+soft_fill_alpha_mpix_s=585.489
+workload=scenario
+soft_text_ilb_us=3.150
+strategic_sync_us=578.139
+strategic_frame_us=6619.103
+pathfind_us=5.385
+vision_us=62.426
+rss_mb=84.668
+```
+
+Verification summary:
+- Debug (`build/`): 0 warnings (`-std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes -Wmissing-prototypes -Werror`), **14/14** retail-corpus CTests passed (10.67s; `l3_sim` 0.28s, `l3_ui` 1.58s, `l4_ai` 0.35s).
+- Release (`/srv/storage/tmp/aow-build-rel`, `-DAOW_BUILD_TESTS=ON`): 123/123 targets built with 0 warnings, **14/14** retail-corpus CTests passed (9.39s).
+- ASan+UBSan (`/srv/storage/tmp/aow-build-asan`): 123/123 targets built with 0 warnings, `l3_sim` (1.57s), `l3_ui` (8.50s), and `l4_ai` (4.74s) passed with **0 sanitizer errors and 0 leaks** after fixing two real bugs in `tests/test_l4_ai.c` (saving/clearing/restoring `rules.lookup` when temporarily swapping `rules.items` in `test_smart_hero_leveling_and_gear`, and zeroing `sim.heroes[0]` in place instead of overwriting the pointer with `aow_calloc` in `test_ai_track8_abilities_and_diplomacy`).
+- Headless frame rate: **~151.1 FPS** (`strategic_frame_us=6619.103`), `pathfind_us=5.385`, `vision_us=62.426`, `rss_mb=84.668`.
+- Snapshot format: `AOWSIM01` **v6** (`spy_owner` serialized and hashed; imports v1/v4/v5/v6).
+
+## Track 8 Side-by-Side Visual Verification (`v6-h20`)
+
+Six PNGs uploaded to `pcloud:AI Archive/aow-port-comparison/` (temp dirs cleaned up):
+
+- `port-title-v6-h20.png` (532,094 bytes, frame 10 hash `b333756af543bcb0`, RSS 71.5 MB)
+- `01-title-comparison-v6-h20.png` (909,495 bytes)
+- `port-roc-v6-h20.png` (444,429 bytes, frame 10 hash `26383f402aa69414`, RSS 85.1 MB)
+- `02-roc-comparison-v6-h20.png` (953,605 bytes)
+- `port-keepers-v6-h20.png` (287,044 bytes, frame 10 hash `116c71ed46bb8ec2`, RSS 79.0 MB)
+- `03-keepers-comparison-v6-h20.png` (624,009 bytes)
+
+Folder publink: https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
+
+Observed minor deltas vs archived 1999 retail captures:
+- **Title:** Port renders widescreen 1280×720 forest/castle backdrop with crisp dragon logo, 5 orbs, `Version: 1.36.0053`, and `Hall of Fame` utility chip; archived `orig-title.png` is a 640×480 cave/heroes crop.
+- **Reign of Chaos (Day 1):** Port displays `175 +18` gold / `0 +20` mana vs original `175 +1` gold / `15 +7` mana; Event History box uses flat dark green instead of the subtle tiled parchment-green crack texture; bottom of Events panel shows active unit strip and `Guard`/`Wait`/`Hero!` buttons while original leaves it empty until clicked; bottom toolbar lacks the `12:29` clock readout and uses a slightly lighter sage-green background.
+- **Keepers (Day 1):** Port displays `20 +10` mana vs original `10 +5` mana; otherwise matches terrain, willow trees, mushrooms, signpost, `Surface` minimap tab, `Elric of the Halflings`, and `250 +0` gold cleanly.
+- **Live VM status:** Live Windows VM execution of the 1999 binary is not available in this environment (`claw` offline; `aio-rs` has no `/dev/kvm`/Windows image and Wine 10.0 fails on retail executables; `mac` has QEMU/Lima Linux VMs only). Comparison used archived 1999 retail `AoWCompat.exe` screenshots rather than live side-by-side VM execution.

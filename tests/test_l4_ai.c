@@ -218,6 +218,10 @@ static bool test_smart_hero_leveling_and_gear(void)
     gear[1].bonuses.resistance = 2;
     gear[2].id = gear[0].id + 2;
     gear[2].bonuses.mp = 4;
+    aow_item_def_t *orig_items = rules.items;
+    size_t orig_item_count = rules.item_count;
+    void *orig_lookup = rules.lookup;
+    rules.lookup = NULL;
     rules.items = gear;
     rules.item_count = 3;
     for (size_t i = 1; i < 3; ++i) {
@@ -242,6 +246,9 @@ static bool test_smart_hero_leveling_and_gear(void)
     CHECK(sim.units[1].stats.resistance == before[1].resistance + gear[1].bonuses.resistance + 1);
     CHECK(sim.heroes[2].equipment[0] == gear[0].id);
     CHECK(sim.units[2].stats.attack == before[2].attack + gear[0].bonuses.attack + 1);
+    rules.items = orig_items;
+    rules.item_count = orig_item_count;
+    rules.lookup = orig_lookup;
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
     return true;
 }
@@ -564,7 +571,7 @@ static bool test_ai_track8_abilities_and_diplomacy(void)
     /* AI accepts incoming gift item and uses hero scroll on its turn */
     sim.units[1].hero_index = 0;
     sim.hero_count = 1;
-    sim.heroes = aow_calloc(1, sizeof(*sim.heroes));
+    memset(&sim.heroes[0], 0, sizeof(sim.heroes[0]));
     sim.heroes[0].unit_id = sim.units[1].id;
     for (int k = 0; k < AOW_SIM_EQUIPMENT_SLOTS; ++k) sim.heroes[0].equipment[k] = -1;
     for (int k = 0; k < AOW_SIM_BACKPACK_SLOTS; ++k) sim.heroes[0].backpack[k] = -1;
