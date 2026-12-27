@@ -253,6 +253,98 @@ static bool wall_at(const aow_tactical_battle_t *b, int x, int y)
     return b->wall_type && !b->wall_breached && y==30 && x>=27 && x<=37;
 }
 
+static void spawn_fx(aow_ui_tactical_state_t *t, aow_ui_tc_fx_kind_t kind,
+                     int32_t fc, int32_t fr, int32_t col, int32_t row,
+                     int32_t val, uint16_t max_frames)
+{
+    static size_t next_slot;
+    size_t slot=16;
+    for (size_t i=0;i<16;i++) {
+        if (!t->fx[i].active) { slot=i; break; }
+    }
+    if (slot==16) { slot=next_slot; next_slot=(next_slot+1)%16; }
+    t->fx[slot]=(aow_ui_tactical_fx_t){col,row,fc,fr,val,0,max_frames,kind,true};
+}
+
+static void update_fx(aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b,
+                      const field_t *field)
+{
+    for (size_t i=0;i<16;i++)
+        if (t->fx[i].active && ++t->fx[i].frame>=t->fx[i].max_frames)
+            t->fx[i].active=false;
+    if (b->log_count<t->last_log_count) t->last_log_count=0;
+    size_t count=b->log_count<AOW_SIM_COMBAT_LOG_MAX?b->log_count:AOW_SIM_COMBAT_LOG_MAX;
+    for (size_t i=t->last_log_count;i<count;i++) {
+        const aow_combat_log_entry_t *e=&b->log[i];
+        if (e->event!=AOW_CMD_TACTICAL_ATTACK && e->event!=AOW_CMD_TACTICAL_CAST) continue;
+        const fighter_t *a=NULL, *d=NULL;
+        for (int j=0;j<field->count;j++) {
+            if (field->roster[j].unit->id==e->actor_id) a=&field->roster[j];
+            if (field->roster[j].unit->id==e->target_id) d=&field->roster[j];
+        }
+        if (!a || !d) continue;
+        bool heal=e->event==AOW_CMD_TACTICAL_CAST && a->side==d->side;
+        aow_ui_tc_fx_kind_t kind=e->event==AOW_CMD_TACTICAL_CAST?
+            (heal?AOW_TC_FX_HEAL:AOW_TC_FX_FIRE):
+            (distance_to(a,d->pos.x,d->pos.y)>1?AOW_TC_FX_RANGED:AOW_TC_FX_MELEE);
+        spawn_fx(t,kind,a->pos.x,a->pos.y,d->pos.x,d->pos.y,0,30);
+        int32_t value=e->value>0?(heal?e->value:-e->value):0;
+        spawn_fx(t,AOW_TC_FX_DAMAGE_TEXT,a->pos.x,a->pos.y,d->pos.x,d->pos.y,value,30);
+        if (d->unit->hp<=0)
+            spawn_fx(t,AOW_TC_FX_DEATH,a->pos.x,a->pos.y,d->pos.x,d->pos.y,0,30);
+    }
+    t->last_log_count=b->log_count;
+}
+
+static void draw_fx(aow_ui_session_t *s)
+{
+    static const char *const paths[]={"Images/SMOKE.ILB",NULL,"Images/A_FIRE.ILB",
+        "Images/A_ICE.ILB","Images/A_lghtn.ILB","Images/A_death.ILB","Images/A_LIFE.ILB"};
+    static const unsigned counts[]={42,0,45,33,6,12,30};
+    static const aow_color_t colors[]={ {245,220,160,255},{255,220,100,255},
+        {255,100,30,255},{100,200,255,255},{255,255,120,255},
+        {160,100,180,255},{100,255,130,255} };
+    aow_camera_t *cam=&s->renderer.camera;
+    for (size_t i=0;i<16;i++) {
+        const aow_ui_tactical_fx_t *fx=&s->tactical.fx[i];
+        if (!fx->active) continue;
+        double x,y;
+        aow_camera_hex_to_screen(cam,fx->col,fx->row,&x,&y);
+        if (fx->kind==AOW_TC_FX_DAMAGE_TEXT) {
+            char text[32];
+            if (fx->value) snprintf(text,sizeof text,"%+" PRId32,fx->value);
+            else snprintf(text,sizeof text,"MISS");
+            const aow_ilb_t *font=s->assets[AOW_UI_ASSET_FONT_BOLD].loaded?
+                &s->assets[AOW_UI_ASSET_FONT_BOLD].library:NULL;
+            aow_color_t color=fx->value<0?(aow_color_t){255,80,80,255}:
+                fx->value>0?(aow_color_t){80,255,100,255}:(aow_color_t){180,180,180,255};
+            aow_ui_draw_text_shadowed(&s->ui,font,(int)x-aow_ui_measure_text(&s->ui,font,text)/2,
+                                      (int)y-(int)fx->frame*2,text,color);
+            continue;
+        }
+        if ((unsigned)fx->kind>=AOW_TC_FX_DAMAGE_TEXT) continue;
+        if (fx->kind==AOW_TC_FX_RANGED) {
+            double sx,sy, fraction=fx->max_frames?(double)fx->frame/fx->max_frames:1;
+            aow_camera_hex_to_screen(cam,fx->from_col,fx->from_row,&sx,&sy);
+            x=sx+(x-sx)*fraction; y=sy+(y-sy)*fraction;
+        }
+        const char *key=paths[fx->kind]?aow_hex_renderer_ensure_sprite(&s->hex_renderer,
+            paths[fx->kind],fx->max_frames?
+                (unsigned)fx->frame*counts[fx->kind]/fx->max_frames:0):NULL;
+        aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+        if (sprite) {
+            int w=(int)(60*cam->zoom), h=(int)(65*cam->zoom);
+            if (fx->kind==AOW_TC_FX_LIGHTNING) { w=(int)(43*cam->zoom); h=(int)(49*cam->zoom); }
+            aow_renderer_draw_sprite(&s->renderer,sprite,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
+                                     (aow_color_t){255,255,255,255});
+        } else {
+            int radius=fx->kind==AOW_TC_FX_RANGED?3:6+(fx->frame%5);
+            aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-radius,(int)y-1,2*radius+1,3},colors[fx->kind]);
+            aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-1,(int)y-radius,3,2*radius+1},colors[fx->kind]);
+        }
+    }
+}
+
 static void draw_field(aow_ui_session_t *s, const field_t *field)
 {
     const aow_tactical_battle_t *b=&s->sim.battle;
@@ -298,6 +390,7 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
                                  (aow_color_t){255,85,65,255});
         else aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-2,py-2,5,5},(aow_color_t){96,237,175,255});
     }
+    draw_fx(s);
 }
 
 static void overlays(aow_ui_session_t *s)
@@ -443,6 +536,7 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     if (!allocate_field(s)) return;
     field_t field={0};
     sync_field(s,&field);
+    if (!draw) update_fx(&s->tactical,b,&field);
     aow_camera_t *cam=&s->renderer.camera;
     if (first && cam->zoom>0) {
         double x,y;

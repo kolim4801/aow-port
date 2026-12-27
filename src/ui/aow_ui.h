@@ -192,6 +192,18 @@ typedef struct {
 
 typedef struct { size_t index; int scroll, tab; } aow_ui_detail_state_t;
 
+typedef enum {
+    AOW_TC_FX_MELEE=0, AOW_TC_FX_RANGED, AOW_TC_FX_FIRE, AOW_TC_FX_ICE,
+    AOW_TC_FX_LIGHTNING, AOW_TC_FX_DEATH, AOW_TC_FX_HEAL, AOW_TC_FX_DAMAGE_TEXT
+} aow_ui_tc_fx_kind_t;
+
+typedef struct {
+    int32_t col, row, from_col, from_row, value;
+    uint16_t frame, max_frames;
+    aow_ui_tc_fx_kind_t kind;
+    bool active;
+} aow_ui_tactical_fx_t;
+
 typedef struct {
     aow_hex_render_map_t map;
     aow_hex_render_unit_t *render_units;
@@ -203,6 +215,8 @@ typedef struct {
     aow_sim_pos_t hover;
     aow_sim_bitset_t highlights;
     int log_scroll;
+    aow_ui_tactical_fx_t fx[16];
+    size_t last_log_count;
 } aow_ui_tactical_state_t;
 
 typedef struct {

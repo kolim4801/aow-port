@@ -118,6 +118,20 @@ static bool flow(Session *s)
         CHECK(screen(s, (aow_ui_screen_t)i));
     CHECK(battle(s));
     CHECK(screen(s, AOW_SCREEN_TACTICAL) && frame(s) && s->sim.battle.active);
+    aow_tactical_battle_t *b = &s->sim.battle;
+    CHECK(b->attacker.unit_count && b->defender.unit_count && b->log_count < AOW_SIM_COMBAT_LOG_MAX);
+    b->log[b->log_count++] = (aow_combat_log_entry_t){.round=b->round,
+        .actor_id=b->attacker.unit_ids[0], .target_id=b->defender.unit_ids[0],
+        .value=5, .event=AOW_CMD_TACTICAL_ATTACK};
+    aow_ui_tactical_update(s);
+    unsigned active=0;
+    for (size_t i=0;i<16;i++) if (s->tactical.fx[i].active) active++;
+    CHECK(active==2 && s->tactical.last_log_count==b->log_count);
+    CHECK(aow_ui_session_render(s));
+    aow_ui_tactical_update(s);
+    CHECK(s->tactical.fx[0].active && s->tactical.fx[0].frame==1);
+    for (int i=0;i<30;i++) aow_ui_tactical_update(s);
+    for (size_t i=0;i<16;i++) CHECK(!s->tactical.fx[i].active);
     CHECK(aow_sim_combat_auto_resolve(&s->sim) && !s->sim.battle.active);
     s->handover.pending = true;
     s->handover.incoming_player = (uint8_t)s->sim.active_player;
