@@ -112,11 +112,16 @@ void aow_ai_smart_magic(aow_ai_turn_t *turn)
     }
     /* One counter, one domain and one unit preparation at most per turn. */
     bool used[3] = {false};
+    size_t heat_count = sim->city_count;
+    int *heat = heat_count && heat_count <= SIZE_MAX / sizeof(*heat) ?
+                aow_malloc(heat_count * sizeof(*heat)) : NULL;
     for (int pass = 0; pass < 3 && turn->actions; ++pass) {
         cast_t choices[3] = {0};
         int available = (p->mana < p->casting_points ? p->mana : p->casting_points);
         if (available < reserve) break;
         available -= reserve;
+        if (heat)
+            for (size_t j = 0; j < heat_count; ++j) heat[j] = -1;
         for (size_t i = 0; i < sim->rules->spell_count; ++i) {
             const aow_spell_def_t *d = &sim->rules->spells[i];
             if (!aow_ai_known(p,i)) continue;
@@ -133,8 +138,16 @@ void aow_ai_smart_magic(aow_ai_turn_t *turn)
                 for (size_t j = 0; j < sim->city_count; ++j) {
                     const aow_sim_city_t *c = &sim->cities[j];
                     if (c->owner == p->id && !c->razed && c->kind == AOW_STRUCTURE_CITY &&
-                        !(c->enchantments & bit))
-                        offer(&choices[1], 30LL+aow_ai_heat(turn,c), d->id, (uint32_t)j, false);
+                        !(c->enchantments & bit)) {
+                        int value;
+                        if (heat && j < heat_count) {
+                            if (heat[j] < 0) heat[j] = aow_ai_heat(turn, c);
+                            value = heat[j];
+                        } else {
+                            value = aow_ai_heat(turn, c);
+                        }
+                        offer(&choices[1], 30LL+value, d->id, (uint32_t)j, false);
+                    }
                 }
             } else if (d->category == AOW_SPELL_UNIT) {
                 for (size_t j = 0; j < sim->unit_count; ++j) {
@@ -154,4 +167,5 @@ void aow_ai_smart_magic(aow_ai_turn_t *turn)
         used[best] = true;
         ++turn->stats->smart_synergy_casts;
     }
+    aow_free(heat);
 }

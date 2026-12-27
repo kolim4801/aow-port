@@ -831,13 +831,11 @@ static void army_step(aow_ai_turn_t *turn, const aow_sim_stack_t *stack, army_pl
         int best = INT_MAX;
         for (int dir = 0; dir < 6; ++dir) {
             aow_sim_pos_t pos = neighbor(goal, dir);
-            if (!valid_position(sim, pos) || foreign_stack_at(turn, pos, false) ||
-                !can_enter_goal(sim, stack, pos)) continue;
             int dist = goal_distance(from, pos);
-            if (dist < best) {
-                best = dist;
-                dest = pos;
-            }
+            if (dist >= best || !valid_position(sim, pos) || foreign_stack_at(turn, pos, false) ||
+                !can_enter_goal(sim, stack, pos)) continue;
+            best = dist;
+            dest = pos;
         }
         if (best == INT_MAX) {
             hold_stack(turn, stack, plan, true, false);
