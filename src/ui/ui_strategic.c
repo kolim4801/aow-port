@@ -1147,6 +1147,11 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     bool was_tome=st->tome_open;
     bool was_story=st->story_modal_open;
     bool was_save_modal=st->save_modal_open;
+    bool was_objectives=st->objectives_open;
+    bool hero_offer_shown=s->sim.hero_offer.active &&
+        s->sim.hero_offer.target_player==s->sim.active_player &&
+        !st->pause_menu_open && !st->story_modal_open &&
+        !st->save_modal_open && !st->objectives_open;
     bool consumed_cancel=false;
     if (!draw) {
         char ev_song[128] = {0}, ev_sample[128] = {0};
@@ -1199,6 +1204,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         consumed_cancel=true;
         aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
     }
+    if (!draw && st->objectives_open && u->cancel) {
+        st->objectives_open=false;
+        u->cancel=false;
+        consumed_cancel=true;
+        aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+    }
     if (!draw && st->tome_open && u->cancel) {
         st->tome_open=false; u->cancel=false; consumed_cancel=true;
     }
@@ -1247,7 +1258,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             (uint32_t)pos.x>=s->sim.map.levels[pos.level].width ||
             (uint32_t)pos.y>=s->sim.map.levels[pos.level].height) st->inspect_open=false;
     }
-    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open || was_story || st->story_modal_open || was_save_modal || st->save_modal_open;
+    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open || was_story || st->story_modal_open || was_save_modal || st->save_modal_open || was_objectives || st->objectives_open || hero_offer_shown;
     if (!draw && !block_background) {
         if (u->wheel && u->mouse_valid && u->mouse_x>=map_inner.x && u->mouse_y>=map_inner.y &&
             u->mouse_x<map_inner.x+map_inner.w && u->mouse_y<map_inner.y+map_inner.h) {
@@ -2239,6 +2250,104 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             st->save_modal_open=false;
         }
     }
+    if (st->objectives_open && (draw || was_objectives)) {
+        int bw=(int)w<560?(int)w-16:540, bh=(int)h<380?(int)h-16:360;
+        if (bw<220) bw=(int)w>16?(int)w-16:(int)w;
+        if (bh<180) bh=(int)h>16?(int)h-16:(int)h;
+        int bx=((int)w-bw)/2, by=((int)h-bh)/2;
+        aow_rect_t box={bx,by,bw,bh};
+        if (draw) {
+            aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},(aow_color_t){0,0,0,150});
+            aow_ui_draw_panel(u,box,(aow_color_t){42,40,32,255});
+            aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+            aow_ui_draw_panel(u,(aow_rect_t){bx+8,by+8,bw-16,28},(aow_color_t){154,126,64,255});
+            strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){bx+16,by+10,bw-32,24},
+                                 "Objectives & Standings",(aow_color_t){38,28,16,255});
+            char vbuf[160];
+            const char *vdesc="Defeat all rivals";
+            if (s->sim.map.victory_condition==AOW_VICTORY_GOLD) {
+                snprintf(vbuf,sizeof vbuf,"Reach %d Gold  (Day %" PRIu32 ")",s->sim.map.victory_gold,s->sim.turn);
+                vdesc=vbuf;
+            } else if (s->sim.map.victory_condition==AOW_VICTORY_MANA) {
+                snprintf(vbuf,sizeof vbuf,"Reach %d Mana  (Day %" PRIu32 ")",s->sim.map.victory_mana,s->sim.turn);
+                vdesc=vbuf;
+            } else if (s->sim.map.victory_condition==AOW_VICTORY_CAPTURE_LOCATIONS) {
+                if (s->sim.map.victory_value>0)
+                    snprintf(vbuf,sizeof vbuf,"Capture %d Cities  (Day %" PRIu32 ")",s->sim.map.victory_value,s->sim.turn);
+                else
+                    snprintf(vbuf,sizeof vbuf,"Control All Cities  (Day %" PRIu32 ")",s->sim.turn);
+                vdesc=vbuf;
+            } else {
+                snprintf(vbuf,sizeof vbuf,"Defeat all rivals  (Day %" PRIu32 ")",s->sim.turn);
+                vdesc=vbuf;
+            }
+            aow_ui_draw_label(u,(aow_rect_t){bx+14,by+42,bw-28,22},vdesc,(aow_color_t){246,235,201,255});
+            aow_ui_draw_panel(u,(aow_rect_t){bx+14,by+68,bw-28,22},(aow_color_t){28,26,20,240});
+            aow_ui_draw_label(u,(aow_rect_t){bx+18,by+68,bw-36,22},
+                              "Player                Cities  Units   Gold   Mana  Score",
+                              (aow_color_t){220,198,128,255});
+            int row=0;
+            for (size_t i=0;i<s->sim.player_count && row<9;i++) {
+                const aow_sim_player_t *sp=&s->sim.players[i];
+                if (sp->is_independent) continue;
+                int cities=0, units=0;
+                for (size_t j=0;j<s->sim.city_count;j++)
+                    if (s->sim.cities[j].owner==sp->id && s->sim.cities[j].kind==AOW_STRUCTURE_CITY && !s->sim.cities[j].razed) cities++;
+                for (size_t j=0;j<s->sim.unit_count;j++)
+                    if (s->sim.units[j].owner==sp->id && s->sim.units[j].hp>0) units++;
+                int score=cities*100+units*10+sp->gold/10+sp->mana/10;
+                char rowtxt[128];
+                snprintf(rowtxt,sizeof rowtxt,"%-18.18s %5d %6d %6d %6d %6d%s",
+                         sp->name && *sp->name?sp->name:"Player",
+                         cities,units,sp->gold,sp->mana,score,sp->alive?"":" (Out)");
+                aow_color_t rc=sp->id==s->sim.active_player?(aow_color_t){255,228,130,255}:
+                    sp->alive?(aow_color_t){230,224,200,255}:(aow_color_t){140,130,115,255};
+                aow_ui_draw_label(u,(aow_rect_t){bx+18,by+94+row*22,bw-36,20},rowtxt,rc);
+                row++;
+            }
+        }
+        u->item_count=0;
+        if (!was_objectives && !draw) { u->focus=0; u->previous_items=0; }
+        if (aow_ui_button(u,(aow_rect_t){bx+(bw-100)/2,by+bh-38,100,28},"Close")) {
+            if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+            st->objectives_open=false;
+        }
+    }
+    if (hero_offer_shown) {
+        int bw=360, bh=168;
+        if (bw>(int)w-16) bw=(int)w-16;
+        int bx=((int)w-bw)/2, by=((int)h-bh)/2;
+        aow_rect_t box={bx,by,bw,bh};
+        if (draw) {
+            aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},(aow_color_t){0,0,0,130});
+            aow_ui_draw_panel(u,box,(aow_color_t){46,42,34,255});
+            aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+            aow_ui_draw_panel(u,(aow_rect_t){bx+8,by+8,bw-16,28},(aow_color_t){154,126,64,255});
+            strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){bx+14,by+10,bw-28,24},
+                                 "Wandering Hero",(aow_color_t){38,28,16,255});
+            char hmsg[128];
+            snprintf(hmsg,sizeof hmsg,"%s offers to join your cause for %d gold.",
+                     s->sim.hero_offer.name[0]?s->sim.hero_offer.name:"A hero",
+                     s->sim.hero_offer.cost_gold);
+            aow_ui_draw_label(u,(aow_rect_t){bx+18,by+52,bw-36,44},hmsg,(aow_color_t){246,235,201,255});
+        }
+        u->item_count=0;
+        char hire_lbl[48];
+        snprintf(hire_lbl,sizeof hire_lbl,"Hire (%dg)",s->sim.hero_offer.cost_gold);
+        if (aow_ui_button(u,(aow_rect_t){bx+28,by+bh-44,132,28},hire_lbl)) {
+            aow_sim_cmd_t hcmd={.kind=AOW_CMD_RESPOND_HERO_OFFER,.player=s->sim.active_player,
+                .argument=1,.tick=s->sim.sim_tick};
+            if (!aow_sim_exec_cmd(&s->sim,&hcmd)) {
+                snprintf(s->status,sizeof s->status,"Not enough gold to hire hero");
+                s->status_until_ms=aow_time_ms()+3000;
+            }
+        }
+        if (aow_ui_button(u,(aow_rect_t){bx+bw-160,by+bh-44,132,28},"Decline")) {
+            aow_sim_cmd_t hcmd={.kind=AOW_CMD_RESPOND_HERO_OFFER,.player=s->sim.active_player,
+                .argument=0,.tick=s->sim.sim_tick};
+            (void)aow_sim_exec_cmd(&s->sim,&hcmd);
+        }
+    }
     if (st->pause_menu_open) {
         int bw=220, bh=336;
         if (bw>(int)w-16) bw=(int)w-16;
@@ -2259,9 +2368,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_label(u,(aow_rect_t){box.x+52,box.y+16,bw-70,32},"Menu",(aow_color_t){246,235,201,255});
         u->item_count=0;
         if (!was_paused && !draw) { u->focus=0; u->previous_items=0; }
-        int step=(bh-75)/7;
-        static const char *const labels[]={"Resume","Quick Save","Quick Load","Save / Load","Settings","Main Menu","Quit"};
-        for (int i=0;i<7;i++) if (aow_ui_button(u,(aow_rect_t){box.x+25,box.y+52+i*step,bw-50,step-3},labels[i])) {
+        int step=(bh-75)/8;
+        static const char *const labels[]={"Resume","Quick Save","Quick Load","Save / Load","Objectives","Settings","Main Menu","Quit"};
+        for (int i=0;i<8;i++) if (aow_ui_button(u,(aow_rect_t){box.x+25,box.y+52+i*step,bw-50,step-3},labels[i])) {
             if (i==0) { if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV"); st->pause_menu_open=false; }
             else if (i==1) {
                 bool ok=aow_ui_session_quicksave(s);
@@ -2279,9 +2388,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 return;
             } else if (i==4) {
                 if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
+                st->pause_menu_open=false; st->objectives_open=true; return;
+            } else if (i==5) {
+                if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 s->settings_return_screen=AOW_SCREEN_STRATEGIC; st->pause_menu_open=false;
                 aow_ui_session_set_screen(s,AOW_SCREEN_SETTINGS); return;
-            } else if (i==5) {
+            } else if (i==6) {
                 if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 st->pause_menu_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_TITLE); return;
             } else { s->running=false; return; }
@@ -2914,6 +3026,53 @@ static void do_hero(aow_ui_session_t *s, bool draw)
             (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)i%icons->library.slot_count,
                 (aow_rect_t){cx+4,button.y+(button.h-20)/2,15,20});
     }
+    int half_r=(right-4)/2;
+    if (strategic_tab_colored(u,(aow_rect_t){rx,top,half_r,22},"Equipment",
+                              s->hero.mode==0?(aow_color_t){196,178,112,255}:(aow_color_t){120,110,74,255},
+                              (aow_color_t){196,178,112,255})) s->hero.mode=0;
+    if (strategic_tab_colored(u,(aow_rect_t){rx+half_r+4,top,right-half_r-4,22},"Skills & Spheres",
+                              s->hero.mode==1?(aow_color_t){196,178,112,255}:(aow_color_t){120,110,74,255},
+                              (aow_color_t){196,178,112,255})) { s->hero.mode=1; s->hero.scroll=0; }
+    int rtop=top+26;
+    if (s->hero.mode==1) {
+        static const char *const sph_names[]={"Cosmos","Life","Death","Earth","Air","Fire","Water"};
+        int sph_h=94;
+        aow_rect_t sph_panel={rx,rtop,right,sph_h};
+        aow_ui_draw_panel(u,sph_panel,(aow_color_t){38,40,32,240});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],sph_panel,false);
+        snprintf(buf,sizeof buf,"Spell Spheres (%u/5)  -  10 pts each",hero->sphere_count);
+        aow_ui_draw_label(u,(aow_rect_t){rx+8,rtop+4,right-16,18},buf,(aow_color_t){255,240,200,255});
+        int sw=(right-16)/4;
+        for (int si=0;si<7;si++) {
+            bool owned=false;
+            for (uint8_t k=0;k<hero->sphere_count;k++) if (hero->spell_spheres[k]==(uint8_t)si) { owned=true; break; }
+            snprintf(buf,sizeof buf,"%s%s",sph_names[si],owned?" *":"");
+            aow_rect_t sb={rx+8+(si%4)*sw,rtop+26+(si/4)*30,sw-4,26};
+            if (!owned && hero->sphere_count<5 && hero->skill_points>=10 && aow_ui_button(u,sb,buf))
+                detail_command(s,AOW_CMD_HERO_BUY_ABILITY,hero->unit_id,0,si,1);
+            else {
+                aow_ui_draw_panel(u,sb,owned?(aow_color_t){74,116,64,255}:(aow_color_t){46,42,36,230});
+                aow_ui_draw_label(u,sb,buf,owned?(aow_color_t){255,248,210,255}:(aow_color_t){150,142,126,255});
+            }
+        }
+        aow_rect_t ab_panel={rx,rtop+sph_h+4,right,bottom-rtop-sph_h-4};
+        aow_ui_draw_panel(u,ab_panel,(aow_color_t){34,36,30,240});
+        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ab_panel,false);
+        aow_ui_list_begin(u,(aow_rect_t){ab_panel.x+8,ab_panel.y+8,ab_panel.w-16,ab_panel.h-16},
+                          (int)s->rules.ability_count,&s->hero.scroll);
+        for (int i=u->list_first;i<u->list_first+u->list_rows;i++) {
+            const aow_ability_def_t *ab=&s->rules.abilities[i];
+            int ab_cost=ab->cost>0?ab->cost:5;
+            bool has_ab=ab->id>=0 && (size_t)ab->id<unit->abilities.bit_count &&
+                        unit->abilities.bits &&
+                        (unit->abilities.bits[(size_t)ab->id/8u] & (1u<<((size_t)ab->id%8u)))!=0;
+            snprintf(buf,sizeof buf,"%s  %s",ab->description?ab->description:"Ability",
+                     has_ab?"[Owned]":"");
+            if (!has_ab) snprintf(buf,sizeof buf,"%s  (%d pts)",ab->description?ab->description:"Ability",ab_cost);
+            if (aow_ui_list_item(u,i,buf,has_ab) && !has_ab)
+                detail_command(s,AOW_CMD_HERO_BUY_ABILITY,hero->unit_id,0,ab->id,0);
+        }
+    } else {
     static const char *const slots[]={"Head","Torso","Weapon","Shield","Left ring","Right ring"};
     static const aow_ui_asset_id_t gear_icons[]={AOW_UI_ASSET_ITEM_HEAD,AOW_UI_ASSET_ITEM_BODY,
         AOW_UI_ASSET_ITEM_ATTACK,AOW_UI_ASSET_ITEM_DEFEND,AOW_UI_ASSET_ITEM_RINGS,AOW_UI_ASSET_ITEM_RINGS};
@@ -2922,14 +3081,14 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         AOW_UI_ASSET_ITEM_SCROLL,AOW_UI_ASSET_ITEM_USE};
     int slot=(unsigned)s->hero.tab<AOW_SIM_EQUIPMENT_SLOTS?s->hero.tab:0;
     int bag=(unsigned)s->hero.scroll<AOW_SIM_BACKPACK_SLOTS?s->hero.scroll:0;
-    int section_h=(bottom-top)/2, row_h=(section_h-28)/3;
-    aow_rect_t gear_panel={rx,top,right,section_h};
-    aow_rect_t bag_panel={rx,top+section_h,right,section_h};
+    int section_h=(bottom-rtop)/2, row_h=(section_h-28)/3;
+    aow_rect_t gear_panel={rx,rtop,right,section_h};
+    aow_rect_t bag_panel={rx,rtop+section_h,right,section_h};
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UNITWIN],0,gear_panel);
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],gear_panel,false);
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],bag_panel,false);
-    aow_ui_draw_label(u,(aow_rect_t){rx+8,top+4,right-16,20},"Equipment",(aow_color_t){255,240,200,255});
-    aow_ui_draw_label(u,(aow_rect_t){rx+8,top+section_h+4,right-16,20},"Backpack",(aow_color_t){255,240,200,255});
+    aow_ui_draw_label(u,(aow_rect_t){rx+8,rtop+4,right-16,20},"Equipment",(aow_color_t){255,240,200,255});
+    aow_ui_draw_label(u,(aow_rect_t){rx+8,rtop+section_h+4,right-16,20},"Backpack",(aow_color_t){255,240,200,255});
     for (int i=0;i<AOW_SIM_EQUIPMENT_SLOTS+AOW_SIM_BACKPACK_SLOTS;i++) {
         bool gear=i<AOW_SIM_EQUIPMENT_SLOTS;
         int n=gear?i:i-AOW_SIM_EQUIPMENT_SLOTS;
@@ -2950,7 +3109,7 @@ static void do_hero(aow_ui_session_t *s, bool draw)
                  gear?slots[n]:"",gear?"  ":"",item);
         int cols=gear?2:4;
         int cell_w=(right-16)/cols;
-        aow_rect_t cell={rx+8+(n%cols)*cell_w,top+(gear?0:section_h)+26+(n/cols)*row_h,cell_w-3,row_h-4};
+        aow_rect_t cell={rx+8+(n%cols)*cell_w,rtop+(gear?0:section_h)+26+(n/cols)*row_h,cell_w-3,row_h-4};
         if (aow_ui_button(u,cell," ")) {
             if (gear) s->hero.tab=slot=n;
             else s->hero.scroll=bag=n;
@@ -2990,6 +3149,7 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,hero->backpack[bag],slot);
     if (detail_button(page,10,1,2,"Unequip") && hero->equipment[slot]>=0)
         detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,-1,slot);
+    }
     detail_back(s,page);
 }
 

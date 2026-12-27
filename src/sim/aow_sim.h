@@ -280,6 +280,15 @@ typedef struct {
     uint8_t story_head, story_count;
     char pending_event_song[128];
     char pending_event_sample[128];
+    /* Transient wandering hero offer, excluded from v5 wire snapshot/hash. */
+    struct {
+        bool active;
+        int32_t target_player;
+        int32_t cost_gold;
+        int32_t race_id;
+        aow_sim_pos_t spawn_pos;
+        char name[48];
+    } hero_offer;
 } aow_sim_t;
 
 typedef enum {
@@ -292,7 +301,8 @@ typedef enum {
     AOW_CMD_TACTICAL_RETREAT, AOW_CMD_TACTICAL_AUTO_RESOLVE, AOW_CMD_END_TURN,
     AOW_CMD_DIPLO_OFFER, AOW_CMD_DIPLO_RESPOND,
     AOW_CMD_EMBARK, AOW_CMD_DISEMBARK,
-    AOW_CMD_CITY_SET_ACTION, AOW_CMD_PARLEY_CITY, AOW_CMD_SITE_ACTION
+    AOW_CMD_CITY_SET_ACTION, AOW_CMD_PARLEY_CITY, AOW_CMD_SITE_ACTION,
+    AOW_CMD_HERO_BUY_ABILITY, AOW_CMD_RESPOND_HERO_OFFER
 } aow_sim_cmd_kind_t;
 
 typedef struct {

@@ -223,6 +223,7 @@ typedef struct {
     bool story_modal_open;
     aow_sim_story_popup_t story_modal;
     bool save_modal_open;
+    bool objectives_open;
     aow_dir_list_t save_files;
     bool save_files_scanned;
     int save_selected, save_scroll;
@@ -237,7 +238,7 @@ typedef struct {
     int32_t inspect_x, inspect_y;
 } aow_ui_strategic_state_t;
 
-typedef struct { size_t index; int scroll, tab; } aow_ui_detail_state_t;
+typedef struct { size_t index; int scroll, tab, mode; } aow_ui_detail_state_t;
 
 typedef enum {
     AOW_TC_FX_MELEE=0, AOW_TC_FX_RANGED, AOW_TC_FX_FIRE, AOW_TC_FX_ICE,

@@ -1807,10 +1807,73 @@ static void test_city_actions_parley_and_sites(void)
     aow_map_free(&map);
 }
 
+static void test_hero_abilities_offers_and_capture_victory(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.victory_condition = AOW_VICTORY_CAPTURE_LOCATIONS;
+    map.victory_value = 2;
+    map.structure_count = 2;
+    map.structures = aow_calloc(2, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY; map.structures[0].name = aow_strdup("Alpha");
+    map.structures[0].x = 0; map.structures[0].y = 0; map.structures[0].owner_player = 0;
+    map.structures[1].kind = AOW_STRUCTURE_CITY; map.structures[1].name = aow_strdup("Beta");
+    map.structures[1].x = 5; map.structures[1].y = 5; map.structures[1].owner_player = 1;
+    map.unit_count = 2;
+    aow_free(map.units);
+    map.units = aow_calloc(2, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 15, .mp = 20, .is_leader = true, .is_hero = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 1, .x = 5, .y = 5, .hp = 15, .mp = 20, .is_leader = true};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    const char *orig_ab_desc = rules.abilities[0].description;
+    int32_t orig_ab_id = rules.abilities[0].id;
+    int32_t orig_ab_cost = rules.abilities[0].cost;
+    rules.abilities[0].id = 12;
+    rules.abilities[0].cost = 4;
+    rules.abilities[0].description = "True Sight";
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 41, false));
+    sim.players[0].gold = 1000;
+    sim.heroes[0].skill_points = 20;
+    /* Buy ability id=12 (grows bitset beyond initial length) and verify True Sight sync */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_HERO_BUY_ABILITY,
+        .player = 0, .actor_id = sim.heroes[0].unit_id, .value = 12, .argument = 0}));
+    CHECK(sim.units[0].true_sight && sim.heroes[0].skill_points == 16);
+    CHECK(!aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_HERO_BUY_ABILITY,
+        .player = 0, .actor_id = sim.heroes[0].unit_id, .value = 12, .argument = 0}));
+    /* Unlock spell sphere 3 (Earth); reject duplicate */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_HERO_BUY_ABILITY,
+        .player = 0, .actor_id = sim.heroes[0].unit_id, .value = 3, .argument = 1}));
+    CHECK(sim.heroes[0].sphere_count >= 1 && sim.heroes[0].skill_points == 6);
+    CHECK(!aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_HERO_BUY_ABILITY,
+        .player = 0, .actor_id = sim.heroes[0].unit_id, .value = 3, .argument = 1}));
+    /* Advance to turn 5 -> wandering hero offer triggers */
+    while (sim.turn < 5) CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.hero_offer.active && sim.hero_offer.target_player == 0);
+    size_t heroes_before = sim.hero_count;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_RESPOND_HERO_OFFER,
+        .player = 0, .argument = 1}));
+    CHECK(!sim.hero_offer.active && sim.hero_count == heroes_before + 1);
+    /* Capture second city -> victory */
+    sim.cities[1].owner = 0;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.game_over && sim.winner_player == 0);
+    rules.abilities[0].description = orig_ab_desc;
+    rules.abilities[0].id = orig_ab_id;
+    rules.abilities[0].cost = orig_ab_cost;
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_hero_abilities_offers_and_capture_victory();
     test_city_actions_parley_and_sites();
     test_embark_disembark_and_split_merge();
     test_strategic_spells_tunneling_and_concealment();

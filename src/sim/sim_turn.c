@@ -1032,6 +1032,82 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         h->equipment[cmd->argument]=cmd->value;
         apply_bonus(u,item_bonus(s,cmd->value),1);
         return true; }
+    case AOW_CMD_HERO_BUY_ABILITY: {
+        if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count) return false;
+        aow_sim_hero_t *h=&s->heroes[u->hero_index];
+        if(cmd->argument==1) { /* Unlock spell sphere 0..6 */
+            if(cmd->value<0 || cmd->value>6 || h->sphere_count>=5 || h->skill_points<10) return false;
+            for(uint8_t k=0;k<h->sphere_count;k++) if(h->spell_spheres[k]==(uint8_t)cmd->value) return false;
+            h->spell_spheres[h->sphere_count++]=(uint8_t)cmd->value;
+            h->skill_points-=10;
+            return true;
+        }
+        if(cmd->argument!=0 || !s->rules || !s->rules->abilities || cmd->value<0 || cmd->value>=4096) return false;
+        const aow_ability_def_t *ab=NULL;
+        for(size_t i=0;i<s->rules->ability_count;i++) if(s->rules->abilities[i].id==cmd->value) { ab=&s->rules->abilities[i]; break; }
+        if(!ab) return false;
+        int32_t ab_cost=ab->cost>0?ab->cost:5;
+        size_t bit_id=(size_t)ab->id;
+        if(h->skill_points<ab_cost || bit_get(&u->abilities,bit_id)) return false;
+        if(bit_id>=u->abilities.bit_count) {
+            size_t new_bits=bit_id+1u;
+            size_t old_bytes=(u->abilities.bit_count+7u)/8u;
+            size_t new_bytes=(new_bits+7u)/8u;
+            uint8_t *nb=aow_calloc(new_bytes,1);
+            if(!nb) return false;
+            if(u->abilities.bits && old_bytes) memcpy(nb,u->abilities.bits,old_bytes);
+            aow_free(u->abilities.bits);
+            u->abilities.bits=nb;
+            u->abilities.bit_count=new_bits;
+        }
+        u->abilities.bits[bit_id/8u]|=(uint8_t)(1u<<(bit_id%8u));
+        h->skill_points-=ab_cost;
+        aow_sim_sync_unit_vision_flags(s,u);
+        if(ab->description) {
+            if(contains_ci(ab->description,"fly")) u->movement|=AOW_MOVE_FLY;
+            if(contains_ci(ab->description,"swim")) u->movement|=AOW_MOVE_SWIM;
+            if(contains_ci(ab->description,"float")) u->movement|=AOW_MOVE_FLY;
+            if(contains_ci(ab->description,"mountaineer")) u->movement|=AOW_MOVE_MOUNTAIN;
+            if(contains_ci(ab->description,"forest")) u->movement|=AOW_MOVE_FORESTRY;
+            if(contains_ci(ab->description,"tunnel")) u->movement|=AOW_MOVE_TUNNEL;
+        }
+        aow_sim_update_vision(s);
+        return true;
+    }
+    case AOW_CMD_RESPOND_HERO_OFFER: {
+        if(!s->hero_offer.active || s->hero_offer.target_player!=p->id) return false;
+        if(cmd->argument==0) { s->hero_offer.active=false; return true; }
+        if(p->gold<s->hero_offer.cost_gold || s->hero_count>=INT32_MAX) return false;
+        int32_t uid=0;
+        if(s->rules && s->rules->unit_count) {
+            for(size_t i=0;i<s->rules->unit_count;i++) {
+                if(s->rules->units[i].race_id==s->hero_offer.race_id) { uid=s->rules->units[i].resource.id; break; }
+            }
+        }
+        aow_sim_pos_t where=s->hero_offer.spawn_pos;
+        if(!summon_adjacent(s,p->id,uid,&where)) return false;
+        size_t before_u=s->unit_count;
+        if(!spawn(s,p->id,uid,where) || s->unit_count<=before_u) return false;
+        void *hq=aow_realloc(s->heroes,(s->hero_count+1)*sizeof(*s->heroes));
+        if(!hq) return false;
+        s->heroes=hq;
+        size_t hi=s->hero_count++;
+        aow_sim_hero_t *nh=&s->heroes[hi];
+        memset(nh,0,sizeof *nh);
+        for(size_t k=0;k<AOW_SIM_EQUIPMENT_SLOTS;k++) nh->equipment[k]=-1;
+        for(size_t k=0;k<AOW_SIM_BACKPACK_SLOTS;k++) nh->backpack[k]=-1;
+        aow_sim_unit_t *nu=&s->units[before_u];
+        nu->hero_index=(int32_t)hi;
+        if(nu->stats.hp<20) { nu->stats.hp=nu->max_hp=nu->hp=20; }
+        if(nu->stats.attack<4) nu->stats.attack=4;
+        nh->unit_id=nu->id; nh->level=1; nh->xp=0; nh->skill_points=10;
+        p->gold-=s->hero_offer.cost_gold;
+        char msg[64]; snprintf(msg,sizeof msg,"%s joined",s->hero_offer.name[0]?s->hero_offer.name:"Hero");
+        s->hero_offer.active=false;
+        aow_sim_push_event(s,p->id,AOW_SIM_EV_HERO_LEVELUP,where,nh->level,msg);
+        aow_sim_update_vision(s);
+        return true;
+    }
     case AOW_CMD_EMBARK: {
         if(!st || st->owner!=p->id || !st->unit_count || st->transporter_id!=AOW_SIM_NO_ID) return false;
         aow_sim_unit_t *tu=unit(s,cmd->target_id);
@@ -1191,7 +1267,8 @@ bool aow_sim_end_round(aow_sim_t *s)
             aow_sim_push_event(s,c->owner,AOW_SIM_EV_REBELLION,(aow_sim_pos_t){c->x,c->y,c->level},0,"City rebellion");
         }
     }
-    size_t total=0, alive=0; int32_t last=-1;
+    size_t total=0, alive=0, total_live_cities=0; int32_t last=-1;
+    for(size_t j=0;j<s->city_count;j++) if(s->cities[j].kind==AOW_STRUCTURE_CITY && !s->cities[j].razed) total_live_cities++;
     for(size_t i=0;i<s->player_count;i++) {
         size_t index=i;
         if(s->simultaneous_turns) for(size_t j=0;j<s->player_count;j++) {
@@ -1205,9 +1282,34 @@ bool aow_sim_end_round(aow_sim_t *s)
         for(size_t j=0;j<s->unit_count;j++) if(s->units[j].owner==p->id && s->units[j].hp>0) units++;
         if((p->leader_unit_id!=AOW_SIM_NO_ID && !p->leader_alive && !cities) || (!units && !cities)) { p->alive=false; p->defeated=true; continue; }
         alive++; last=p->id;
-        if((s->map.victory_condition==AOW_VICTORY_GOLD && p->gold>=s->map.victory_gold) || (s->map.victory_condition==AOW_VICTORY_MANA && p->mana>=s->map.victory_mana)) { s->game_over=true; s->winner_player=p->id; }
+        bool capture_win=s->map.victory_condition==AOW_VICTORY_CAPTURE_LOCATIONS &&
+            ((s->map.victory_value>0 && cities>=(size_t)s->map.victory_value) ||
+             (total_live_cities>0 && cities==total_live_cities));
+        if(capture_win || (s->map.victory_condition==AOW_VICTORY_GOLD && p->gold>=s->map.victory_gold) || (s->map.victory_condition==AOW_VICTORY_MANA && p->mana>=s->map.victory_mana)) { s->game_over=true; s->winner_player=p->id; }
     }
     if(total>=2 && alive<=1) { s->game_over=true; s->winner_player=last; }
+    if(!s->game_over && !s->hero_offer.active && s->turn>=5 && (s->turn%5)==0) {
+        static const char *const hero_names[]={"Alaric","Lyra","Theron","Mireille","Garrick","Sera"};
+        for(size_t i=0;i<s->player_count;i++) {
+            aow_sim_player_t *hp=&s->players[i];
+            if(!hp->alive || hp->is_ai || hp->is_independent) continue;
+            for(size_t j=0;j<s->city_count;j++) {
+                const aow_sim_city_t *hc=&s->cities[j];
+                if(hc->kind==AOW_STRUCTURE_CITY && !hc->razed && hc->owner==hp->id) {
+                    int32_t offer_cost=(int32_t)(150+s->turn*10>400?400:150+s->turn*10);
+                    s->hero_offer.active=true;
+                    s->hero_offer.target_player=hp->id;
+                    s->hero_offer.cost_gold=offer_cost;
+                    s->hero_offer.race_id=hp->race_id;
+                    s->hero_offer.spawn_pos=(aow_sim_pos_t){hc->x,hc->y,hc->level};
+                    snprintf(s->hero_offer.name,sizeof s->hero_offer.name,"%s",hero_names[(s->turn/5)%6]);
+                    aow_sim_push_event(s,hp->id,AOW_SIM_EV_HERO_LEVELUP,s->hero_offer.spawn_pos,offer_cost,"Wandering hero awaits");
+                    break;
+                }
+            }
+            if(s->hero_offer.active) break;
+        }
+    }
     if(!s->game_over && s->simultaneous_turns) aow_sim_check_turn_events(s);
     aow_sim_update_vision(s); return true;
 }
