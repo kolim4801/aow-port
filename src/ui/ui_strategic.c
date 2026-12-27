@@ -4,6 +4,7 @@
 #include "platform/aow_platform.h"
 #include "vfs/aow_vfs.h"
 #include <inttypes.h>
+#include <limits.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -719,6 +720,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     aow_sim_player_t *p=strategic_player(s);
     aow_sim_stack_t *stack=strategic_stack(s,st->stack_id);
     aow_sim_unit_t *lead=strategic_lead(s,stack);
+    if (!draw && !block_background && (!stack || stack->owner!=s->sim.active_player)) {
+        aow_free(st->path.steps); st->path=(aow_sim_path_t){0};
+        st->hover_path_valid=false;
+    }
     bool passage=false;
     if (stack && lead && stack->owner==s->sim.active_player) {
         for (size_t i=0;i<s->sim.city_count;i++) {
@@ -736,6 +741,41 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         st->hover.level = s->sim.map.viewed_layer;
         st->map.hover_col = st->hover.x;
         st->map.hover_row = st->hover.y;
+    }
+    if (!draw && !block_background && st->map.has_hover && stack &&
+        stack->owner==s->sim.active_player) {
+        int32_t col=st->hover.x, row=st->hover.y;
+        int32_t layer=(int32_t)s->sim.map.viewed_layer;
+        const aow_map_level_t *level=&s->sim.map.levels[layer];
+        bool explored=col>=0 && row>=0 && (uint32_t)col<level->width && (uint32_t)row<level->height;
+        if (explored && st->map.show_fog) {
+            size_t fi=(size_t)row*level->width+(size_t)col;
+            for (int32_t i=0;i<layer;i++) fi+=(size_t)s->sim.map.levels[i].width*s->sim.map.levels[i].height;
+            if (p && p->shroud.bits && fi<p->shroud.bit_count)
+                explored=!(p->shroud.bits[fi>>3] & (uint8_t)(1u<<(fi&7)));
+            else if (layer<AOW_LAYER_COUNT && st->map.layers[layer] &&
+                     (uint32_t)col<st->map.width && (uint32_t)row<st->map.height)
+                explored=st->map.layers[layer][(size_t)row*st->map.width+(size_t)col].fog!=AOW_FOG_SHROUD;
+            else explored=false;
+        }
+        aow_sim_pos_t goal={col,row,layer};
+        if (explored && (col!=stack->x || row!=stack->y || layer!=stack->level)) {
+            if (!st->hover_path_valid || st->hover_path_stack_id!=stack->id ||
+                st->hover_path_tick!=s->sim.sim_tick || st->hover_path_goal.x!=col ||
+                st->hover_path_goal.y!=row || st->hover_path_goal.level!=layer) {
+                aow_sim_path_t path={0};
+                (void)aow_sim_find_path(&s->sim,stack,goal,&path);
+                aow_free(st->path.steps); st->path=path;
+                st->map.path_count=0;
+                st->hover_path_goal=goal;
+                st->hover_path_stack_id=stack->id;
+                st->hover_path_tick=s->sim.sim_tick;
+                st->hover_path_valid=true;
+            }
+        } else {
+            aow_free(st->path.steps); st->path=(aow_sim_path_t){0};
+            st->map.path_count=0; st->hover_path_valid=false;
+        }
     }
     aow_ui_asset_t *tb=&s->assets[AOW_UI_ASSET_TBWIN];
     char info[192];
@@ -1014,6 +1054,21 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 strategic_command(s,gate?AOW_CMD_ENTER_CAVE:AOW_CMD_MOVE_STACK,moving->id,pos);
             }
         } else if (chosen && chosen->owner==s->sim.active_player) { st->stack_id=chosen->id; st->selection=pos; }
+    }
+    if (!block_background && st->map.has_hover && stack && stack->owner==s->sim.active_player &&
+        st->hover_path_valid && st->hover_path_stack_id==stack->id && st->path.count>0 && !u->tooltip[0]) {
+        bool rendered=st->render_path && st->map.path_count==st->path.count;
+        uint64_t max_mp=lead && lead->max_mp>0 ? (uint64_t)lead->max_mp : 4;
+        uint64_t estimate=st->path.total_cost/max_mp+(st->path.total_cost%max_mp!=0);
+        unsigned turns=rendered ? (unsigned)st->render_path[st->path.count-1].turn_index+1 :
+            estimate>UINT_MAX ? UINT_MAX : estimate ? (unsigned)estimate : 1;
+        bool attack=rendered && st->render_path[st->path.count-1].is_attack;
+        if (attack)
+            snprintf(u->tooltip,sizeof u->tooltip,"Attack! (%u turn%s, %" PRIu64 " MP)",
+                     turns,turns==1?"":"s",st->path.total_cost);
+        else
+            snprintf(u->tooltip,sizeof u->tooltip,"Move: %u turn%s (%" PRIu64 " MP)",
+                     turns,turns==1?"":"s",st->path.total_cost);
     }
     if (draw && s->input.radial.open) {
         aow_radial_item_t items[AOW_RADIAL_MAX_SLICES];
