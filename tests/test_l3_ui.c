@@ -125,6 +125,23 @@ static bool queued_actions(Session *s)
     aow_ui_strategic_update(s);
     CHECK(s->screen == AOW_SCREEN_STRATEGIC && s->sim.active_player != old &&
           s->strategic.req_count == 0);
+    CHECK(strncmp(s->status, "Day ", 4) == 0 && s->status_until_ms > aow_time_ms());
+    return true;
+}
+
+static bool toast_pixels(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    s->status[0] = '\0';
+    CHECK(aow_ui_session_render(s));
+    uint64_t cleared = aow_renderer_framebuffer_hash(&s->renderer);
+    snprintf(s->status, sizeof s->status, "Toast test");
+    s->status_until_ms = aow_time_ms() + 10000;
+    CHECK(aow_ui_session_render(s));
+    CHECK(aow_renderer_framebuffer_hash(&s->renderer) != cleared);
+    s->status_until_ms = 0;
+    CHECK(aow_ui_session_render(s));
+    CHECK(aow_renderer_framebuffer_hash(&s->renderer) == cleared);
     return true;
 }
 
@@ -568,6 +585,7 @@ static bool suite(const char *root, const char *capture)
     CHECK(run(&cfg, layer_switcher, NULL));
     CHECK(run(&cfg, wheel_zoom, NULL));
     CHECK(run(&cfg, queued_actions, NULL));
+    CHECK(run(&cfg, toast_pixels, NULL));
     CHECK(run(&cfg, move_glide, NULL));
     CHECK(run(&cfg, flow, NULL));
     CHECK(remove(capture) == 0);

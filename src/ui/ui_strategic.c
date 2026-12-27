@@ -1035,6 +1035,13 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                     .pending=true,.hide_fog_of_war=true};
                 aow_ui_session_set_screen(s,AOW_SCREEN_HOTSEAT_HANDOVER);
             }
+            if (!s->sim.game_over && !s->sim.battle.active && s->screen==AOW_SCREEN_STRATEGIC) {
+                aow_sim_player_t *dawn=strategic_player(s);
+                if (dawn && !dawn->is_ai) {
+                    snprintf(s->status,sizeof s->status,"Day %u - %s",s->sim.turn,dawn->name ? dawn->name : "Player");
+                    s->status_until_ms=aow_time_ms()+2500;
+                }
+            }
             stack=strategic_stack(s,st->stack_id);
             lead=strategic_lead(s,stack);
             if (s->screen != AOW_SCREEN_STRATEGIC || old != s->sim.active_player) break;
@@ -1263,8 +1270,39 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (s->status_until_ms>aow_time_ms())
             aow_ui_draw_label(u,(aow_rect_t){box.x+12,box.y+bh-24,bw-24,18},s->status,(aow_color_t){255,220,140,255});
     }
-    if (!st->pause_menu_open && s->status_until_ms>aow_time_ms())
-        aow_ui_draw_label(u,(aow_rect_t){map_inner.x+12,map_inner.y+12,240,24},s->status,(aow_color_t){255,220,140,255});
+    if (draw && !st->pause_menu_open && s->status[0]!='\0') {
+        uint64_t toast_now=aow_time_ms();
+        if (s->status_until_ms>toast_now) {
+            uint64_t remaining=s->status_until_ms-toast_now;
+            int alpha_mul=remaining<600 ? (int)(remaining*255/600) : 255;
+            if (alpha_mul>0) {
+                int max_width=map_inner.w>16 ? map_inner.w-16 : 0;
+                int min_width=max_width<120 ? max_width : 120;
+                int text_width=aow_ui_measure_text(u,NULL,s->status);
+                int pill_width=text_width>max_width-28 ? max_width : text_width+28;
+                if (pill_width<min_width) pill_width=min_width;
+                int pill_height=map_inner.h<40 ? (map_inner.h>12 ? map_inner.h-12 : 0) : 28;
+                aow_rect_t pill={map_inner.x+(map_inner.w-pill_width)/2,map_inner.y+12,pill_width,pill_height};
+                if (pill.w>0 && pill.h>0) {
+                    aow_soft_fill_rect(&s->renderer.framebuffer,pill,(aow_color_t){24,22,18,(uint8_t)(215*alpha_mul/255)});
+                    aow_soft_stroke_rect(&s->renderer.framebuffer,pill,(aow_color_t){168,144,88,(uint8_t)(235*alpha_mul/255)});
+                    char toast_text[sizeof s->status];
+                    snprintf(toast_text,sizeof toast_text,"%s",s->status);
+                    size_t toast_len=strlen(toast_text);
+                    while (toast_len && aow_ui_measure_text(u,NULL,toast_text)>pill.w-10) {
+                        do { --toast_len; } while (toast_len && ((unsigned char)toast_text[toast_len]&0xc0)==0x80);
+                        toast_text[toast_len]='\0';
+                    }
+                    int toast_width=aow_ui_measure_text(u,NULL,toast_text);
+                    uint32_t toast_height=u->font ? aow_ilb_font_line_height(u->font) : 0;
+                    if (!toast_height) toast_height=10;
+                    int toast_x=pill.x+(pill.w-toast_width)/2;
+                    int toast_y=pill.y+(pill.h-aow_ui_scaled(u,(int32_t)toast_height))/2;
+                    aow_ui_draw_text_shadowed(u,NULL,toast_x,toast_y,toast_text,(aow_color_t){255,228,152,(uint8_t)alpha_mul});
+                }
+            }
+        }
+    }
     if (!draw) {
         if (st->pause_menu_open || st->inspect_open) {
             st->modal_fade += 0.20f;
