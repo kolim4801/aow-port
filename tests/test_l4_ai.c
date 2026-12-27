@@ -329,6 +329,7 @@ static bool test_smart_spell_synergy_and_logistics(void)
     const size_t idx = 0;
     sim.players[0].unlocked_spells.bits[idx / 8] |= 1u << (idx % 8);
     sim.players[0].mana = 10000; sim.players[0].casting_points = 1000;
+    rules.spells[idx].category = AOW_SPELL_CITY;
     sim.cities[1].enchantments |= UINT64_C(1) << ((uint32_t)rules.spells[idx].id % 64);
     CHECK(aow_ai_play_strategic_turn(&sim, 0, &cfg, &stats));
     CHECK(stats.smart_synergy_casts > 0 && stats.dispels > 0 && stats.city_upgrades > 0);

@@ -214,7 +214,28 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
     case AOW_CMD_CITY_RAZE: case AOW_CMD_CITY_PILLAGE: if(!c || c->owner!=p->id || c->kind!=AOW_STRUCTURE_CITY || c->razed) return false; if(cmd->kind==AOW_CMD_CITY_RAZE) { c->razed=true; c->action=AOW_CITY_RAZE; c->enchantments=0; c->production_unit_id=-1; c->production_cost_remaining=0; c->production_turns=0; c->migration_turns=0; c->anarchy=false; c->walls=AOW_WALL_NONE; c->wall_hp=0; c->population=0; owner(s,c,0); p->gold+=25+c->city_size*15; p->alignment=aow_alignment_shift(p->alignment,-2); aow_sim_update_vision(s); } else { c->action=AOW_CITY_PILLAGE; p->gold+=15+c->city_size*10; c->population=c->population>20?c->population-20:0; c->morale-=10; p->alignment=aow_alignment_shift(p->alignment,-1); c->civil_status=aow_city_civil_status(c->morale,city_relation_tier(s,c)); } return true;
     case AOW_CMD_SET_RESEARCH: { const aow_spell_def_t *d=spell(s,cmd->value,NULL); p->researching_spell_id=cmd->value; p->research_remaining=d && d->research_cost>0?d->research_cost:50; if(p->research_pool>=p->research_remaining) { p->research_pool-=p->research_remaining; p->research_remaining=0; } else { p->research_remaining-=p->research_pool; p->research_pool=0; } return true; }
     case AOW_CMD_CAST_STRATEGIC_SPELL: { size_t ix=0; const aow_spell_def_t *d=spell(s,cmd->value,&ix); if(!d || (cmd->argument!=1 && !bit_get(&p->unlocked_spells,ix))) return false; int32_t cost=aow_spell_cast_cost(d); if(cmd->argument==2) cost=aow_spell_dispel_cost(cost,50); if(p->mana<cost || p->casting_points<cost) return false; uint64_t bit=UINT64_C(1)<<((uint32_t)d->id%64); aow_sim_city_t *target=city(s,cmd->target_id); aow_sim_unit_t *tu=unit(s,cmd->target_id); aow_sim_player_t *tp=player(s,(int32_t)cmd->target_id);
-        if(cmd->argument==2) { if(!target && !tp) return false; p->mana-=cost; p->casting_points-=cost; if(aow_spell_dispel(&s->rng,50)) { if(target) { if(target->enchantments&bit) { if(d->sphere==3) target->gold_bonus-=2; else if(d->sphere==0) target->mana_bonus-=2; else if(d->sphere==1 || d->sphere==6) target->morale=target->morale>10?target->morale-10:0; } target->enchantments&=~bit; } else tp->enchantments&=~bit; } return true; }
+        if(cmd->argument==2) {
+            aow_sim_city_t *dispel_city=NULL;
+            if(d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) {
+                if(!tp || !(tp->enchantments&bit)) return false;
+            } else if(d->category==AOW_SPELL_CITY) {
+                if(!target || !(target->enchantments&bit)) return false;
+                dispel_city=target;
+            } else return false;
+            p->mana-=cost; p->casting_points-=cost;
+            if(aow_spell_dispel(&s->rng,50)) {
+                if(dispel_city) {
+                    if(d->sphere==3) dispel_city->gold_bonus-=2;
+                    else if(d->sphere==0) dispel_city->mana_bonus-=2;
+                    else if(d->sphere==1 || d->sphere==6) {
+                        dispel_city->morale=dispel_city->morale<INT32_MIN+10?INT32_MIN:dispel_city->morale-10;
+                        dispel_city->civil_status=aow_city_civil_status(dispel_city->morale,city_relation_tier(s,dispel_city));
+                    }
+                    dispel_city->enchantments&=~bit;
+                } else tp->enchantments&=~bit;
+            }
+            return true;
+        }
         if(d->category==AOW_SPELL_CITY) {
             if(!target || target->owner!=p->id) return false;
             if(!(target->enchantments&bit)) {
@@ -343,9 +364,11 @@ bool aow_sim_end_round(aow_sim_t *s)
                 count++;
             }
             int64_t upkeep=unit_upkeep+aow_spell_total_upkeep(active,count);
-            if(p->mana>=upkeep || !count) { p->mana=p->mana>upkeep?(int32_t)(p->mana-upkeep):0; break; }
-            size_t cancel=aow_spell_upkeep_cancel(active,count);
-            if(cancel==SIZE_MAX) cancel=count-1;
+            if(p->mana>=upkeep) { p->mana-=(int32_t)upkeep; break; }
+            size_t positive=0;
+            for(size_t j=0;j<count;j++) if(active[j]->upkeep>0) { active[positive]=active[j]; bits[positive++]=bits[j]; }
+            if(!positive) { p->mana=0; break; }
+            size_t cancel=aow_spell_upkeep_cancel(active,positive);
             p->enchantments&=~(UINT64_C(1)<<bits[cancel]);
         }
     }

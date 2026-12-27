@@ -731,6 +731,74 @@ static void test_economy_magic_rebellion_autosave(void)
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
 }
 
+static void test_disjunction_and_upkeep(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    aow_spell_def_t *orig_spells = rules.spells;
+    size_t orig_count = rules.spell_count;
+    aow_spell_def_t spells[3] = {
+        {.id=0, .sphere=1, .cast_cost=10, .upkeep=0},
+        {.id=1, .upkeep=100000},
+        {.id=2, .upkeep=100000},
+    };
+    rules.spells = spells;
+    rules.spell_count = 3;
+    rules.spells[0].category = AOW_SPELL_CITY;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 123, false));
+    sim.players[0].unlocked_spells.bits[0] |= 1;
+    aow_sim_cmd_t cmd = {.player=0, .kind=AOW_CMD_CAST_STRATEGIC_SPELL,
+                         .argument=2, .value=0, .target_id=0};
+    int32_t mana = sim.players[0].mana, points = sim.players[0].casting_points;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[0].mana == mana && sim.players[0].casting_points == points);
+    sim.players[0].enchantments = 1;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[0].enchantments == 1);
+    sim.players[0].enchantments = 0;
+    sim.cities[0].enchantments = 1;
+    rules.spells[0].category = AOW_SPELL_GLOBAL;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    rules.spells[0].category = AOW_SPELL_ENCHANTMENT;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    rules.spells[0].category = AOW_SPELL_COMBAT;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.cities[0].enchantments == 1);
+    CHECK(sim.players[0].mana == mana && sim.players[0].casting_points == points);
+    sim.cities[0].enchantments = 0;
+    rules.spells[0].category = AOW_SPELL_CITY;
+    cmd.target_id = 1;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.players[0].mana == mana && sim.players[0].casting_points == points);
+    cmd.target_id = 0;
+    sim.cities[0].enchantments = 1;
+    sim.cities[0].morale = 15;
+    sim.cities[0].civil_status = AOW_CIVIL_CHEERFUL;
+    for (unsigned i = 0; i < 50 && sim.cities[0].enchantments; ++i)
+        CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(!sim.cities[0].enchantments && sim.cities[0].morale == 5);
+    CHECK(sim.cities[0].civil_status == AOW_CIVIL_STABLE);
+    sim.cities[0].enchantments = 1; sim.cities[0].morale = -5;
+    for (unsigned i = 0; i < 50 && sim.cities[0].enchantments; ++i) CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(!sim.cities[0].enchantments && sim.cities[0].morale == -15);
+    sim.players[0].mana = 100000;
+    sim.players[0].enchantments = 7;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.players[0].enchantments == 3);
+    aow_sim_free(&sim);
+    rules.spells = orig_spells;
+    rules.spell_count = orig_count;
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 static void test_spell_effects(void)
 {
     aow_map_t map;
@@ -990,6 +1058,7 @@ int main(void)
     test_campaign_and_ngplus_carryover();
     test_power_leak_income();
     test_economy_magic_rebellion_autosave();
+    test_disjunction_and_upkeep();
     test_spell_effects();
     test_interactive_combat_and_spell_guard();
     test_campaign_branching();

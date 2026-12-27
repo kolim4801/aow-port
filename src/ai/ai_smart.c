@@ -80,20 +80,21 @@ static void offer(cast_t *best, int64_t score, int id, uint32_t target, bool dis
         .value=id, .target_id=target, .argument=dispel ? 2 : 0};
 }
 
-/* The command resolves city indices before player IDs for dispels. */
+/* Dispel targets are scoped by the enchantment's spell category. */
 static void counter_magic(const aow_ai_turn_t *turn, cast_t *best,
                           const aow_spell_def_t *spell, uint64_t bit)
 {
     const aow_sim_t *sim = turn->sim;
     int64_t value = 100LL + spell->upkeep + 5LL*spell->tier + spell->power;
-    for (size_t j = 0; j < sim->city_count; ++j) {
+    for (size_t j = 0; spell->category == AOW_SPELL_CITY && j < sim->city_count; ++j) {
         const aow_sim_city_t *c = &sim->cities[j];
         if (!c->razed && (c->enchantments & bit) && aow_ai_hostile(turn->player,c->owner))
             offer(best, value + c->city_size, spell->id, (uint32_t)j, true);
     }
-    for (size_t j = 0; j < sim->player_count; ++j) {
+    for (size_t j = 0; (spell->category == AOW_SPELL_GLOBAL ||
+                        spell->category == AOW_SPELL_ENCHANTMENT) && j < sim->player_count; ++j) {
         const aow_sim_player_t *p = &sim->players[j];
-        if (p->id >= 0 && (size_t)p->id >= sim->city_count && (p->enchantments & bit) &&
+        if (p->id >= 0 && (p->enchantments & bit) &&
             aow_ai_hostile(turn->player,p->id))
             offer(best, value, spell->id, (uint32_t)p->id, true);
     }
