@@ -1491,10 +1491,110 @@ static void test_scenario_events_runtime(void)
     aow_map_free(&map);
 }
 
+static void test_tactical_siege_mindctrl_teleport_earthquake(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = "Wall Crushing"},
+        {.id = 1, .description = "Mind Immunity"},
+        {.id = 2, .description = "Flying"}
+    };
+    aow_spell_def_t spells[] = {
+        {.id = 10, .category = AOW_SPELL_COMBAT, .sphere = 0, .cast_cost = 5, .power = 99, .damage = 6, .description = "Charm"},
+        {.id = 11, .category = AOW_SPELL_COMBAT, .sphere = 0, .cast_cost = 5, .power = 99, .description = "Teleport"},
+        {.id = 12, .category = AOW_SPELL_COMBAT, .sphere = 0, .cast_cost = 5, .power = 99, .description = "Switch Places"},
+        {.id = 13, .category = AOW_SPELL_COMBAT, .sphere = 3, .cast_cost = 5, .power = 99, .damage = 8, .description = "Earthquake"}
+    };
+    aow_ruleset_t rules = {.abilities = abilities, .ability_count = 3,
+                           .spells = spells, .spell_count = 4};
+    make_map(&map, 1);
+    map.unit_count = 4;
+    aow_free(map.units);
+    map.units = aow_calloc(4, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 2, .y = 2, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 2, .y = 2, .hp = 20, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 5, .y = 5, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[3] = (aow_map_unit_t){.owner_player = 1, .x = 5, .y = 5, .hp = 20, .mp = 20};
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 11, false));
+    sim.players[0].unlocked_spells.bits[0] = 0x0f;
+    sim.units[0].abilities.bits = aow_calloc(1, 1);
+    sim.units[0].abilities.bit_count = 8;
+    sim.units[0].abilities.bits[0] = 1; /* Wall Crushing */
+    sim.units[0].stats.damage = 8;
+    sim.units[0].stats.attack = 8;
+    sim.units[3].abilities.bits = aow_calloc(1, 1);
+    sim.units[3].abilities.bit_count = 8;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.wall_type = AOW_WALL_STONE;
+    sim.battle.obstacle[10][10] = AOW_TC_OBS_WALL;
+    sim.battle.wall_hp_grid[10][10] = 5;
+    sim.battle.wall_max_hp_grid[10][10] = 5;
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 9, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){10, 8, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){12, 12, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){12, 13, 0};
+    sim.battle.active_side = 0;
+    sim.battle.active_unit_index = 0;
+    sim.units[0].acted = false;
+    /* Siege attack breaches wall */
+    CHECK(aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK,
+        .player = 0, .actor_id = sim.units[0].id, .argument = 3,
+        .destination = {10, 10, 0}, .combat_id = sim.battle.combat_id}));
+    CHECK(sim.battle.wall_hp_grid[10][10] == 0);
+    /* Teleport moves allied unit 1 */
+    sim.battle.active_side = 0; sim.battle.active_unit_index = 1; sim.units[1].acted = false;
+    CHECK(aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST,
+        .player = 0, .actor_id = sim.units[1].id, .target_id = sim.units[1].id,
+        .value = 11, .destination = {14, 14, 0}, .combat_id = sim.battle.combat_id}));
+    CHECK(sim.battle.attacker.positions[1].x == 14 && sim.battle.attacker.positions[1].y == 14);
+    /* Switch Places swaps unit 0 and unit 1 */
+    sim.battle.active_side = 0; sim.battle.active_unit_index = 0; sim.units[0].acted = false;
+    CHECK(aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST,
+        .player = 0, .actor_id = sim.units[0].id, .target_id = sim.units[1].id,
+        .value = 12, .combat_id = sim.battle.combat_id}));
+    CHECK(sim.battle.attacker.positions[0].x == 14 && sim.battle.attacker.positions[1].x == 10);
+    /* Earthquake damages wall and grounded enemy, spares flying enemy */
+    sim.battle.obstacle[20][20] = AOW_TC_OBS_WALL;
+    sim.battle.wall_hp_grid[20][20] = 6;
+    sim.battle.wall_max_hp_grid[20][20] = 6;
+    sim.units[3].abilities.bits[0] = 4; /* Flying */
+    sim.units[2].stats.resistance = 0;
+    sim.units[2].hp = 20;
+    sim.units[3].hp = 20;
+    sim.battle.active_side = 0; sim.battle.active_unit_index = 0; sim.units[0].acted = false;
+    CHECK(aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST,
+        .player = 0, .actor_id = sim.units[0].id, .target_id = sim.units[2].id,
+        .value = 13, .combat_id = sim.battle.combat_id}));
+    CHECK(sim.battle.wall_hp_grid[20][20] == 0);
+    CHECK(sim.units[2].hp < 20 && sim.units[3].hp == 20);
+    /* Charm refuses leader and mind-immune enemy, succeeds on normal enemy */
+    sim.units[3].abilities.bits[0] = 2; /* Mind Immunity */
+    sim.battle.active_side = 0; sim.battle.active_unit_index = 0; sim.units[0].acted = false;
+    CHECK(!aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST,
+        .player = 0, .actor_id = sim.units[0].id, .target_id = sim.units[2].id,
+        .value = 10, .combat_id = sim.battle.combat_id}));
+    CHECK(!aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST,
+        .player = 0, .actor_id = sim.units[0].id, .target_id = sim.units[3].id,
+        .value = 10, .combat_id = sim.battle.combat_id}));
+    sim.units[3].abilities.bits[0] = 0;
+    sim.units[3].stats.resistance = 0;
+    CHECK(aow_sim_combat_step(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST,
+        .player = 0, .actor_id = sim.units[0].id, .target_id = sim.units[3].id,
+        .value = 10, .combat_id = sim.battle.combat_id}));
+    CHECK(sim.units[3].owner == 0 && sim.battle.attacker.unit_count == 3 &&
+          sim.battle.defender.unit_count == 1 && sim.stacks[0].unit_count == 3 &&
+          sim.stacks[1].unit_count == 1);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_tactical_siege_mindctrl_teleport_earthquake();
     test_scenario_events_runtime();
     test_unit_vision_abilities();
     test_deployment_and_wall_baseline();

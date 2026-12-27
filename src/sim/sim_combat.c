@@ -113,6 +113,18 @@ static int32_t marksmanship_level(const aow_sim_t *s, const aow_sim_unit_t *u)
     }
     return level > 4 ? 4 : level;
 }
+static bool is_siege_attacker(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    return ability(s, u, "wall crushing") || ability(s, u, "demolish") ||
+           ability(s, u, "battering ram") || ability(s, u, "catapult") ||
+           ability(s, u, "cannon") || ability(s, u, "siege") ||
+           ability(s, u, "hurl boulder");
+}
+static bool is_ranged_siege(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    return ability(s, u, "catapult") || ability(s, u, "cannon") ||
+           ability(s, u, "ballista") || ability(s, u, "hurl boulder");
+}
 static int32_t clamp_int32(int64_t value)
 {
     if (value < INT32_MIN) return INT32_MIN;
@@ -1119,8 +1131,15 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         } else if(cmd->argument==3 && (!in_bounds(wall) || !intact_wall(b,wall))) return false;
         if(attack_wall) {
             uint64_t wdist = aow_hex_distance((aow_hex_t){ap->x, ap->y}, (aow_hex_t){wall.x, wall.y});
-            if (wdist > 1 && s->rules && !ranged_ability(s, a, wdist)) return false;
-            value=aow_combat_roll_damage(&s->rng,6,6,0,AOW_DAMAGE_FIRE|AOW_DAMAGE_WALL,0,0,0);
+            if (wdist > 1 && s->rules && !ranged_ability(s, a, wdist) && !is_ranged_siege(s, a)) return false;
+            bool siege = is_siege_attacker(s, a);
+            int32_t wdmg = siege ? clamp_int32((int64_t)a->stats.damage + 4) :
+                (a->stats.damage > 1 ? a->stats.damage / 2 : 1);
+            int32_t watk = siege ? clamp_int32((int64_t)a->stats.attack + 3) : a->stats.attack;
+            int32_t wdef = siege ? 0 : (b->wall_type == AOW_WALL_STONE ? 2 : 1);
+            uint32_t wtype = AOW_DAMAGE_WALL |
+                (siege ? AOW_DAMAGE_PHYSICAL : (a->damage_types ? a->damage_types : AOW_DAMAGE_PHYSICAL));
+            value=aow_combat_roll_damage(&s->rng,wdmg,watk,wdef,wtype,0,0,0);
             int hp=b->wall_hp_grid[wall.y][wall.x]-value; b->wall_hp_grid[wall.y][wall.x]=(int16_t)(hp>0?hp:0);
             if(hp<=0) breach_wall(b, wall.x, wall.y);
             sync_wall_summary(b);
@@ -1189,28 +1208,50 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         const char *name=spell->description;
         bool revive = contains_name(name, "resurrect") || contains_name(name, "animate dead");
         bool summon = !revive && (spell->category == AOW_SPELL_SUMMON || contains_name(name, "summon"));
+        bool earthquake = !revive && !summon && contains_name(name, "earthquake");
+        bool teleport_spell = !revive && !summon && (contains_name(name, "teleport") || contains_name(name, "phase"));
+        bool switch_spell = !revive && !summon && (contains_name(name, "switch places") || contains_name(name, "swap"));
+        bool mind_ctrl = !revive && !summon &&
+            (contains_name(name, "charm") || contains_name(name, "dominate") ||
+             contains_name(name, "possess") || contains_name(name, "seduce") ||
+             contains_name(name, "control undead"));
         bool dispel=contains_name(name,"dispel"), chain=contains_name(name,"chain lightning");
         bool area=contains_name(name,"fireball") || contains_name(name,"hailstorm") || contains_name(name,"pestilence") || contains_name(name,"holy word") || contains_name(name,"hellfire");
         uint32_t status=0;
-        if(contains_name(name,"bless")) status|=AOW_TC_ST_BLESSED;
-        if(contains_name(name,"curse")) status|=AOW_TC_ST_CURSED;
-        if(contains_name(name,"haste")) status|=AOW_TC_ST_HASTED;
-        if(contains_name(name,"slow")) status|=AOW_TC_ST_SLOWED;
-        if(contains_name(name,"freeze")) status|=AOW_TC_ST_FROZEN;
-        if(contains_name(name,"paralyze")) status|=AOW_TC_ST_PARALYZED;
-        if(contains_name(name,"petrify")) status|=AOW_TC_ST_PETRIFIED;
-        if(contains_name(name,"web") || contains_name(name,"entangle")) status|=AOW_TC_ST_WEBBED;
-        if(contains_name(name,"stone skin")) status|=AOW_TC_ST_STONE_SKIN;
-        if(contains_name(name,"fire halo")) status|=AOW_TC_ST_FIRE_HALO;
-        if(contains_name(name,"panic")) status|=AOW_TC_ST_PANICKED;
-        bool is_heal = !revive && !summon && !dispel && !status && !area && !chain &&
+        if(!mind_ctrl && !teleport_spell && !switch_spell && !earthquake) {
+            if(contains_name(name,"bless")) status|=AOW_TC_ST_BLESSED;
+            if(contains_name(name,"curse")) status|=AOW_TC_ST_CURSED;
+            if(contains_name(name,"haste")) status|=AOW_TC_ST_HASTED;
+            if(contains_name(name,"slow")) status|=AOW_TC_ST_SLOWED;
+            if(contains_name(name,"freeze")) status|=AOW_TC_ST_FROZEN;
+            if(contains_name(name,"paralyze")) status|=AOW_TC_ST_PARALYZED;
+            if(contains_name(name,"petrify")) status|=AOW_TC_ST_PETRIFIED;
+            if(contains_name(name,"web") || contains_name(name,"entangle")) status|=AOW_TC_ST_WEBBED;
+            if(contains_name(name,"stone skin")) status|=AOW_TC_ST_STONE_SKIN;
+            if(contains_name(name,"fire halo")) status|=AOW_TC_ST_FIRE_HALO;
+            if(contains_name(name,"panic")) status|=AOW_TC_ST_PANICKED;
+        }
+        bool is_heal = !revive && !summon && !mind_ctrl && !teleport_spell && !switch_spell && !earthquake &&
+                       !dispel && !status && !area && !chain &&
                        (contains_name(name, "heal") || contains_name(name, "restoration") ||
                         contains_name(name, "cure") || contains_name(name, "mend") ||
                         contains_name(name, "rejuvenat") || contains_name(name, "regenerate") ||
                         contains_name(name, "repair"));
         if (cmd->argument == 1 && !is_heal) return false;
-        if(summon) { if(cmd->combat_id!=b->combat_id) return false; }
-        else {
+        if(summon || earthquake) {
+            if(cmd->combat_id!=b->combat_id && !(earthquake && d && d->hp>0 && as!=ds)) return false;
+        } else if(teleport_spell) {
+            if(!d || d->hp<=0 || as!=ds) return false;
+            if(!aow_bugfix_spell_guard(&s->bugfixes,b->combat_id,cmd->combat_id,true,true,false)) return false;
+        } else if(switch_spell) {
+            if(!d || d==a || d->hp<=0) return false;
+            if(!aow_bugfix_spell_guard(&s->bugfixes,b->combat_id,cmd->combat_id,true,true,false)) return false;
+        } else if(mind_ctrl) {
+            if(!d || d->hp<=0 || as==ds || d->is_leader ||
+               ability(s,d,"mind immunity") || ability(s,d,"magic immunity") ||
+               (contains_name(name,"control undead") && !ability(s,d,"undead"))) return false;
+            if(!aow_bugfix_spell_guard(&s->bugfixes,b->combat_id,cmd->combat_id,true,true,false)) return false;
+        } else {
             if(!d || (revive ? (d->hp>0 || as!=ds) : d->hp<=0)) return false;
             if(!aow_bugfix_spell_guard(&s->bugfixes,b->combat_id,cmd->combat_id,true,revive || d->hp>0,false)) return false;
             if(!revive && !dispel && (status ? ((status&DEBUFFS) ? as==ds : as!=ds) : (is_heal ? as!=ds : as==ds))) return false;
@@ -1261,6 +1302,87 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 *dp=where;
             }
             d->hp=d->max_hp/2; if(d->hp<1) d->hp=1; value=d->hp;
+        }
+        else if(earthquake) {
+            for(int y=0;y<AOW_SIM_TACTICAL_HEIGHT;++y) for(int x=0;x<AOW_SIM_TACTICAL_WIDTH;++x) {
+                if(!intact_wall(b,(aow_sim_pos_t){x,y,0})) continue;
+                int whp=b->wall_hp_grid[y][x]-6;
+                b->wall_hp_grid[y][x]=(int16_t)(whp>0?whp:0);
+                if(whp<=0) breach_wall(b,x,y);
+            }
+            sync_wall_summary(b);
+            aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1];
+            size_t n=team(b,1-as,list);
+            int64_t total=0;
+            int32_t qdmg=spell->damage>0?spell->damage:4;
+            for(size_t j=0;j<n;++j) for(unsigned i=0;i<list[j]->unit_count;++i) {
+                aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]);
+                if(!v || v->hp<=0 || airborne(s,v)) continue;
+                aow_combatant_t vc=build_combatant(s,v,v->guarding,false);
+                int hit=aow_combat_roll_damage(&s->rng,qdmg,spell->power,vc.stats.defense,AOW_DAMAGE_PHYSICAL,vc.immunities,vc.protections,vc.weaknesses);
+                int applied=aow_combat_apply_damage(&v->hp,hit);
+                total+=applied;
+                if(applied>0) award(s,a,v->hp<=0?20:5);
+            }
+            value=clamp_int32(total);
+        }
+        else if(teleport_spell) {
+            if(!in_bounds(cmd->destination)) return false;
+            bool occupied[TILE_COUNT]={false}; (void)combat_positions(s,AOW_SIM_NO_ID,NULL,occupied);
+            bool air=airborne(s,d), land=navigates_land(s,d,air), water=navigates_water(s,d,air), walls=bypasses_walls(s,d,air);
+            if(occupied[tile_index(cmd->destination)] || tile_cost(b,cmd->destination,land,water,walls)<=0) return false;
+            *dp=cmd->destination;
+            value=1;
+        }
+        else if(switch_spell) {
+            if(as!=ds) {
+                aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+                if(aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) {
+                    p->mana-=cost; p->casting_points-=cost; a->acted=true; break;
+                }
+            }
+            aow_sim_pos_t tmp=*ap; *ap=*dp; *dp=tmp;
+            value=1;
+        }
+        else if(mind_ctrl) {
+            aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+            if(!aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) {
+                aow_tactical_stack_t *alist[AOW_SIM_REINFORCEMENTS_MAX+1], *dlist[AOW_SIM_REINFORCEMENTS_MAX+1];
+                size_t an=team(b,as,alist), dn=team(b,ds,dlist);
+                aow_tactical_stack_t *ts_a=NULL, *ts_d=NULL;
+                unsigned d_slot=0;
+                for(size_t j=0;j<an && !ts_a;++j) for(unsigned i=0;i<alist[j]->unit_count;++i)
+                    if(alist[j]->unit_ids[i]==a->id) { ts_a=alist[j]; break; }
+                for(size_t j=0;j<dn && !ts_d;++j) for(unsigned i=0;i<dlist[j]->unit_count;++i)
+                    if(dlist[j]->unit_ids[i]==d->id) { ts_d=dlist[j]; d_slot=i; break; }
+                aow_sim_stack_t *st_a=ts_a?stack(s,ts_a->stack_id):NULL;
+                aow_sim_stack_t *st_d=ts_d?stack(s,ts_d->stack_id):NULL;
+                if(ts_a && ts_d && st_a && st_d && ts_a->unit_count<AOW_SIM_STACK_MAX && st_a->unit_count<AOW_SIM_STACK_MAX) {
+                    aow_sim_pos_t pos_d=ts_d->positions[d_slot];
+                    for(unsigned i=d_slot+1;i<ts_d->unit_count;++i) {
+                        ts_d->unit_ids[i-1]=ts_d->unit_ids[i];
+                        ts_d->positions[i-1]=ts_d->positions[i];
+                    }
+                    ts_d->unit_count--;
+                    ts_a->unit_ids[ts_a->unit_count]=d->id;
+                    ts_a->positions[ts_a->unit_count++]=pos_d;
+                    size_t dix=unit_index(s,d->id);
+                    for(unsigned i=0;i<st_d->unit_count;++i) {
+                        if(st_d->unit_indices[i]==dix) {
+                            for(unsigned k=i+1;k<st_d->unit_count;++k) st_d->unit_indices[k-1]=st_d->unit_indices[k];
+                            st_d->unit_count--;
+                            break;
+                        }
+                    }
+                    st_a->unit_indices[st_a->unit_count++]=(uint32_t)dix;
+                    d->owner=a->owner; d->stack_id=st_a->id;
+                    d->x=st_a->x; d->y=st_a->y; d->level=st_a->level;
+                    d->acted=true;
+                } else {
+                    update_status(d,AOW_TC_ST_PARALYZED,0,3);
+                }
+                value=1;
+            }
         }
         else if(dispel) update_status(d,0,as==ds?DEBUFFS:BUFFS,0);
         else if(status) { aow_combatant_t dc=build_combatant(s,d,d->guarding,false); if(!(status&DEBUFFS) || !aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) update_status(d,status,0,3); }
