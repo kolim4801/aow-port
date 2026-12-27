@@ -1060,6 +1060,8 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             }
             (void)aow_ui_draw_asset_slot(u,tb,2,(aow_rect_t){(int)w-155,map_pane_h,155,48});
         }
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gold_x-2,map_pane_h,(int)w-gold_x+2,1},(aow_color_t){210,194,132,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){gold_x-2,map_pane_h+1,(int)w-gold_x+2,1},(aow_color_t){58,52,32,255});
         if (gold_x-(52+5*tab_w)>=144)
             strategic_turn_indicators(s,gold_x,map_pane_h);
         (void)aow_ui_draw_asset_slot(u,tb,51,(aow_rect_t){gold_x,map_pane_h+12,res_w,26});
@@ -1191,7 +1193,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         u->clicked=false;
     }
     aow_ui_tooltip(u,(aow_rect_t){4,map_pane_h+5,39,38},"Game Menu (Esc)");
-    if (tb->loaded) (void)aow_ui_draw_asset_slot(u,tb,u->down?12:9,(aow_rect_t){4,map_pane_h+5,39,38});
+    if (draw && tb->loaded) {
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){4,map_pane_h+5,38,38},(aow_color_t){24,20,12,255});
+        (void)aow_ui_draw_asset_slot(u,tb,u->down?12:9,(aow_rect_t){5,map_pane_h+6,36,36});
+    }
     aow_rect_t tabs[5];
     for (int i=0;i<5;i++) tabs[i]=(aow_rect_t){52+i*tab_w,map_pane_h+2,tab_w,22};
     if (strategic_tab(u,tabs[0],"World Map")) st->show_minimap=!st->show_minimap;
@@ -1204,14 +1209,25 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     aow_ui_tooltip(u,tabs[3],"Diplomacy & Alignment");
     if (strategic_tab(u,tabs[4],"Events")) st->show_grid=!st->show_grid;
     aow_ui_tooltip(u,tabs[4],"Toggle hex grid");
-    aow_rect_t next_rect={(int)w-86,map_pane_h+5,26,38};
+    aow_rect_t next_rect={(int)w-78,map_pane_h+5,26,38};
     bool next_unit=aow_ui_button(u,next_rect,tb->loaded?"":">");
     aow_ui_tooltip(u,next_rect,"Next Stack with Moves (Space)");
-    if (draw && tb->loaded && !aow_ui_draw_asset_slot(u,tb,u->down?4:3,next_rect))
-        aow_ui_draw_label(u,next_rect,">",(aow_color_t){246,235,201,255});
-    bool end_turn=aow_ui_button(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},s->assets[AOW_UI_ASSET_TBTURNBT].loaded?"":"End");
-    aow_ui_tooltip(u,(aow_rect_t){(int)w-50,map_pane_h+5,41,38},"End Turn (Ctrl+Enter)");
-    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_TBTURNBT],(uint32_t)(s->frame_count%16),(aow_rect_t){(int)w-50,map_pane_h+5,41,38});
+    if (draw && tb->loaded) {
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){next_rect.x-1,next_rect.y-1,28,40},(aow_color_t){58,52,32,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){next_rect.x-1,next_rect.y-1,28,1},(aow_color_t){210,194,132,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){next_rect.x-1,next_rect.y,1,38},(aow_color_t){210,194,132,255});
+        if (!aow_ui_draw_asset_slot(u,tb,u->down?4:3,next_rect))
+            aow_ui_draw_label(u,next_rect,">",(aow_color_t){246,235,201,255});
+    }
+    aow_rect_t turn_rect={(int)w-50,map_pane_h+5,38,38};
+    aow_ui_asset_t *turn=&s->assets[AOW_UI_ASSET_TBTURNBT];
+    bool end_turn=aow_ui_button(u,turn_rect,turn->loaded?"":"End");
+    aow_ui_tooltip(u,turn_rect,"End Turn (Ctrl+Enter)");
+    if (draw && turn->loaded) {
+        aow_renderer_fill_rect(u->renderer,turn_rect,(aow_color_t){24,20,12,255});
+        (void)aow_ui_draw_asset_slot(u,turn,(uint32_t)(s->frame_count%16),
+                                     (aow_rect_t){turn_rect.x+1,turn_rect.y+1,36,36});
+    }
     uint8_t requests[16], req_total=0;
     if (!draw && !block_background) {
         req_total=st->req_count;
