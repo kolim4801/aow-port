@@ -6,6 +6,18 @@
 - Track 4 (`V01`–`V20` Visual Fidelity to Original): **Complete (20/20)**
 - Track 5 (`L01`–`L20` Logic Differences & Fixes vs Original): **Complete (20/20)**
 
+## Completed 1:1 Parity Milestones
+
+- **Tactical combat:** Per-hex `wall_hp_grid`, `wall_max_hp_grid` and `obstacle` grids; persistent city `wall_cells` matched by `(x,y,flag)`; exact Kuhn bipartite deployment; `aow_sim_combat_find_path()` hover previews; step-by-step ZoC attacks of opportunity; ranged, wall and breath ability/distance validation; 12 status-effect badges; AoE, Chain, Dispel, Summon and Resurrect spells. Retail `TCMaps/*.HSM` selection covers `CiyW1.HSM`, caves, bridges, sites and blank maps; `DeadUnit.ILB` corpses, sphere-accurate VFX, melee lunges, the interactive Combat Spell Picker and right-click Unit Inspect card are supported.
+- **World spells and encyclopedia:** `aow_hex_overlay_t` / `hex_overlays` and snapshot v4 with v1–v4 import; named city enchantments separate from generic spell bits; Domain of Winter, Dehydrate, Fertile Domain, Consecrate, Desecrate, Blight, Scrying and Animate Ruins. Retail `GND_HOLY`, `GNDUHOLY`, `GND_POIS`, `IceHex` and `EARTHHEX` overlays, animated `Enchant.ILB` sparkles and the five-tab Tome of Wonders are implemented.
+- **Diplomacy and AI:** `aow_diplo_offer_t` queue with expiry, withdrawal, deduplication and oldest eviction; `AOW_CMD_DIPLO_OFFER` / `RESPOND`; full-tribute war-end guard; alignment-based diplomacy and capital defense priority. The Diplomacy Proposals UI sends, accepts and declines offers with auto-rival selection; AI dispel, wall breach and range handling are improved.
+- **Campaign, intro and audio:** Clickable branching Campaign Map nodes with route lines; `aow_campaign_transfer_deselect_hero` / `item`; optional skippable FFmpeg `Intro.avi` playback via `ui_video.c` with Indeo3 video, PCM S16LE stereo audio and deferred title music. UI SFX caching is case-insensitive, music cues retry, and all 24 retail `Songs/*.IT` tracks and the `Sfx/` corpus decode cleanly.
+- **Windowing and simultaneous turns:** Default window size is clamped to display bounds, fixing the 1024×768 title orbs/version and strategic right HUD. Mid-path stack interception is deterministic, rolls back if combat fails to start, and rounds resolve in ascending player-ID order.
+
+Verification: Debug, Release and ASan+UBSan each passed 14/14 CTests with the full retail corpus (`AOW_DATA_DIR=/srv/storage/games/aow-port`); strict ISO C11 `-Werror` reported zero warnings. A recent `aow-bench` snapshot recorded `soft_blit_1to1=701.8 MPix/s`, `strategic_frame=3.4 ms` and `rss_mb=42.0`. The repository contains zero copyrighted assets.
+
+Wine 10.0 (Debian repack) hits an SEH stack exception on `AoWCompat.exe`; `AoW.exe` requires 16-bit `krnl386.exe16`. Side-by-side comparison used archived 1999 retail captures from `AoWCompat.exe`. Retail `.asg` save generation requires a legacy Windows environment; clean-room `.sav` snapshots v1–v4 remain fully supported.
+
 ## Track 1 — Missing Parity Features
 
 | Round | Commit | Title | Status |

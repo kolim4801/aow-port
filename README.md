@@ -10,10 +10,16 @@ Source code is licensed under GPL-3.0-or-later and documentation under CC BY 4.0
 
 ## Features
 
-- 14 modules and 14 CTest suites; 100 parity, performance, polish, visual, and logic rounds, plus fixes from live Wine side-by-side playtests.
+- 14 modules and 14 CTest suites; 100 parity, performance, polish, visual, and logic rounds.
 - Strategic gameplay and tactical combat, Keepers and Storm campaigns, random map generation, New Game Plus, and a built-in editor.
+- Tactical combat includes persistent per-hex walls, gates and rubble; exact bipartite deployment; path previews and stepwise zone-of-control attacks; validated ranged, wall and breath attacks; status badges and combat spells. Retail tactical maps, corpses, sphere VFX, melee lunges, a spell picker and unit inspection complete the interface.
+- World spells and terrain overlays persist in backward-compatible v1–v4 snapshots; named city enchantments and a five-tab Tome of Wonders are supported.
+- Diplomacy proposals, alignment-based diplomacy and capital defense, branching campaign maps and hero/item transfer controls are implemented.
+- Optional skippable FFmpeg intro playback includes stereo audio; retail music and UI sound effects are supported. Window sizing respects display bounds, and simultaneous turns resolve deterministically with mid-path interception.
 - LAN multiplayer over TCP/UDP and play-by-email (PBEM).
-- A unified software framebuffer: approximately 161 FPS headless at 1280×720 and 60.4 MB RSS in the recorded benchmark.
+- A unified software framebuffer; a recent `aow-bench` snapshot recorded 701.8 MPix/s for `soft_blit_1to1`, 3.4 ms per strategic frame and 42.0 MB RSS.
+
+Debug, Release and ASan+UBSan each passed 14/14 CTests with the full retail corpus (`AOW_DATA_DIR=/srv/storage/games/aow-port`); strict ISO C11 `-Werror` builds reported zero warnings. Wine 10.0 (Debian repack) hits an SEH stack exception on `AoWCompat.exe`, while `AoW.exe` requires 16-bit `krnl386.exe16`. Side-by-side visual comparison therefore used archived 1999 retail captures from `AoWCompat.exe`; generating retail `.asg` saves requires a legacy Windows environment. Clean-room `.sav` snapshots v1–v4 remain supported.
 
 ## Build, Test & Run
 
@@ -51,7 +57,7 @@ Run `./build/aow-port --help` for all options.
 
 ## Benchmark
 
-The recorded `aow-bench` scenario snapshot at 1280×720, compared with the P01 baseline ([round tracker](docs/ROUND-TRACKER.md)):
+The earlier L20 `aow-bench` scenario snapshot at 1280×720, compared with the P01 baseline ([round tracker](docs/ROUND-TRACKER.md)):
 
 | Metric | Result | Improvement |
 | --- | ---: | ---: |
