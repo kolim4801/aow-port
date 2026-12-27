@@ -136,7 +136,7 @@ static void do_title(Session *s, bool draw)
                 (aow_rect_t){pan_x,0,crop_w,432}, (aow_rect_t){0,0,w,pano_h});
             aow_ui_draw_asset_slot(u, &s->assets[AOW_UI_ASSET_TITLE], 1,
                 (aow_rect_t){(w-logo_w)/2,h*10/480,logo_w,logo_h});
-            aow_ui_draw_text_shadowed(u, s->assets[AOW_UI_ASSET_FONT_SMALL].loaded ? &s->assets[AOW_UI_ASSET_FONT_SMALL].library : NULL, w-165, h-22, "Version: 1.36.0053", (aow_color_t){200,195,165,255});
+            aow_ui_draw_text_shadowed(u, s->assets[AOW_UI_ASSET_FONT_SMALL].loaded ? &s->assets[AOW_UI_ASSET_FONT_SMALL].library : NULL, w-142, h-18, "Version: 1.36.0053", (aow_color_t){200,195,165,255});
             if (s->status_until_ms > aow_time_ms())
                 aow_ui_draw_text(u, 8, h-22, s->status, (aow_color_t){255,220,140,255});
         }
@@ -183,8 +183,24 @@ static void do_title(Session *s, bool draw)
         static const aow_ui_screen_t extra_screens[] = {AOW_SCREEN_MP_LOBBY,AOW_SCREEN_EDITOR,
             AOW_SCREEN_MOD_MANAGER,AOW_SCREEN_SETTINGS,AOW_SCREEN_NGPLUS_SETUP};
         for (int i = 0; i < 5; ++i) {
-            if (aow_ui_button(u, (aow_rect_t){w-112,6+i*25,104,24},
-                              aow_ui_tr(s,extra_names[i]))) {
+            aow_rect_t r = {w-96,8+i*22,88,20};
+            bool hot = !u->modal_open && u->mouse_valid && u->mouse_x >= r.x &&
+                u->mouse_x < r.x+r.w && u->mouse_y >= r.y && u->mouse_y < r.y+r.h;
+            u->drawing = false;
+            bool hit = aow_ui_button(u, r, "");
+            u->drawing = draw;
+            if (draw) {
+                aow_soft_fill_rect(&s->renderer.framebuffer, r, (aow_color_t){28,34,24,hot ? 235 : 185});
+                aow_soft_stroke_rect(&s->renderer.framebuffer, r,
+                    hot ? (aow_color_t){196,178,112,240} : (aow_color_t){112,102,68,200});
+                const aow_ilb_t *saved = u->font;
+                if (s->assets[AOW_UI_ASSET_FONT_SMALL].loaded)
+                    u->font = &s->assets[AOW_UI_ASSET_FONT_SMALL].library;
+                aow_ui_draw_label(u, r, aow_ui_tr(s,extra_names[i]), (aow_color_t){230,220,185,255});
+                u->font = saved;
+            }
+            if (hit) {
+                aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 aow_ui_session_set_screen(s,extra_screens[i]);
                 return;
             }
