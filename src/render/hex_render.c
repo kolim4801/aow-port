@@ -628,10 +628,9 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         x += u->offset_x * camera->zoom;
         y += u->offset_y * camera->zoom;
         if (u->selected) {
-            aow_soft_draw_hex(s, x, y, w * 0.8 + 2.0, h * 0.55 + 2.0,
-                              (aow_color_t){255, 235, 110, halo_alpha}, (aow_color_t){0, 0, 0, 0});
             aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55,
-                              (aow_color_t){255, 230, 80, pulse_alpha}, (aow_color_t){0, 0, 0, 0});
+                              (aow_color_t){255, 230, 80, (uint8_t)(110u + (pulse_step * 60u) / 6u)},
+                              (aow_color_t){0, 0, 0, 0});
         }
         if (hex->has_unit_shadow) {
             sp = aow_sprite_cache_get(&hex->renderer->cache, "hex-unit-shadow#0");
@@ -640,8 +639,6 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         }
         sp = u->sprite_key ? aow_sprite_cache_get(&hex->renderer->cache, u->sprite_key) : NULL;
         if (sp) {
-            aow_color_t ring = banner; ring.a = 210;
-            aow_soft_draw_hex(s, x, y, w * 0.54, h * 0.34, ring, (aow_color_t){0, 0, 0, 0});
             sprite_center(hex->renderer, sp, x, y - h * 0.52, w * 1.35, h * 2.0, (aow_color_t){255, 255, 255, 255});
         }
         else {
