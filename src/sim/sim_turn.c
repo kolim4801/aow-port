@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "sim/sim_internal.h"
+#include <ctype.h>
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -47,6 +48,23 @@ static uint8_t city_relation_tier(const aow_sim_t *s, const aow_sim_city_t *c)
 }
 static aow_city_rules_state_t city_state(const aow_sim_t *s, const aow_sim_city_t *c)
 { return (aow_city_rules_state_t){.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,.relation_tier=city_relation_tier(s,c),.crops=c->crops,.population=c->population,.action=c->action,.anarchy=c->anarchy,.razed=c->razed,.gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0}; }
+static bool power_leak_active(const aow_sim_t *s)
+{
+    if (!s->rules) return false;
+    for (size_t i = 0; i < s->rules->spell_count; ++i) {
+        const aow_spell_def_t *d = &s->rules->spells[i];
+        if (d->category != AOW_SPELL_GLOBAL || !d->description) continue;
+        const char *a = d->description, *b = "Power Leak";
+        while (isspace((unsigned char)*a)) ++a;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+        while (isspace((unsigned char)*a)) ++a;
+        if (*a || *b) continue;
+        uint64_t bit = UINT64_C(1) << ((uint32_t)d->id % 64);
+        for (size_t j = 0; j < s->player_count; ++j)
+            if (s->players[j].alive && (s->players[j].enchantments & bit)) return true;
+    }
+    return false;
+}
 void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
                                 int32_t *gold, int32_t *power, int32_t *mana)
 {
@@ -74,7 +92,7 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
         if (spheres > 0) *power += 5 * spheres + 5;
     }
     *mana = aow_spell_allocate_power(*power, p->research_percent,
-                                     p->is_ai ? p->ai_difficulty : 0, false).mana;
+                                     p->is_ai ? p->ai_difficulty : 0, power_leak_active(s)).mana;
 }
 void aow_sim_update_city_morale(aow_sim_t *s,aow_sim_city_t *c)
 { aow_city_rules_state_t cs=city_state(s,c); for(size_t i=0;i<s->unit_count;i++) { aow_sim_unit_t *u=&s->units[i]; if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++; } c->morale=aow_city_morale(&cs,(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0); c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier); }
@@ -252,7 +270,7 @@ bool aow_sim_end_round(aow_sim_t *s)
         aow_sim_player_t *p=&s->players[i]; if(!p->alive) continue;
         aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
         p->gold+=p->gold_income;
-        aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,false);
+        aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,power_leak_active(s));
         p->mana+=p->mana_income;
         if(p->researching_spell_id>=0) {
             int32_t surplus=aow_spell_research(&p->research_remaining,alloc.research);

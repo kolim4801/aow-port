@@ -353,6 +353,40 @@ static void test_campaign_and_ngplus_carryover(void)
     aow_map_free(&map);
 }
 
+static void test_power_leak_income(void)
+{
+    aow_spell_def_t spell = {.id = 65, .category = AOW_SPELL_GLOBAL,
+                             .description = "  pOwEr LeAk  "};
+    aow_ruleset_t rules = {.spells = &spell, .spell_count = 1};
+    aow_sim_player_t players[2] = {{.id = 0, .alive = true},
+                                   {.id = 1, .alive = true}};
+    aow_sim_city_t city = {.owner = 0, .kind = AOW_STRUCTURE_CITY, .mana_bonus = 10};
+    aow_sim_t sim = {.rules = &rules, .players = players, .player_count = 2,
+                     .cities = &city, .city_count = 1};
+    int32_t gold, power, mana;
+    aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
+    CHECK(power == 10 && mana == 10);
+    players[1].enchantments = UINT64_C(1) << 1;
+    aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
+    CHECK(power == 10 && mana == 5);
+    city.mana_bonus = 9;
+    aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
+    CHECK(power == 9 && mana == 5);
+    players[1].alive = false;
+    aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
+    CHECK(mana == 9);
+    players[1].alive = true;
+    spell.category = AOW_SPELL_CITY;
+    aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
+    CHECK(mana == 9);
+    spell.description = "Counters Power Leak";
+    players[1].alive = true;
+    spell.category = AOW_SPELL_GLOBAL;
+    players[1].enchantments = UINT64_C(1) << 1;
+    aow_sim_calc_player_income(&sim, &players[0], &gold, &power, &mana);
+    CHECK(mana == 9);
+}
+
 static void test_economy_magic_rebellion_autosave(void)
 {
     aow_map_t map;
@@ -822,6 +856,7 @@ int main(void)
     test_tactical_combat_and_fast_combat_determinism();
     test_snapshot_and_replay_parity();
     test_campaign_and_ngplus_carryover();
+    test_power_leak_income();
     test_economy_magic_rebellion_autosave();
     test_spell_effects();
     test_interactive_combat_and_spell_guard();
