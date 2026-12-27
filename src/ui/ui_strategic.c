@@ -21,6 +21,30 @@ static void strategic_font_label(aow_ui_session_t *s, aow_ui_asset_id_t id,
     s->ui.font = saved;
 }
 
+static bool strategic_tab(aow_ui_ctx_t *u, aow_rect_t r, const char *label)
+{
+    bool hit = aow_ui_button(u, r, "");
+    if (u->drawing) {
+        bool hot = !u->modal_open && u->mouse_valid && u->mouse_x >= r.x &&
+            u->mouse_x < r.x + r.w && u->mouse_y >= r.y && u->mouse_y < r.y + r.h;
+        aow_renderer_fill_rect(u->renderer, r, hot ? (aow_color_t){196,178,112,255} :
+                                                        (aow_color_t){168,152,92,255});
+        aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x,r.y,r.w,1}, (aow_color_t){224,210,150,255});
+        aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x,r.y,1,r.h}, (aow_color_t){224,210,150,255});
+        aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x,r.y+r.h-1,r.w,1}, (aow_color_t){58,52,32,255});
+        aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x+r.w-1,r.y,1,r.h}, (aow_color_t){28,24,14,255});
+        if (r.w > 2)
+            aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x+r.w-2,r.y+1,1,r.h-2}, (aow_color_t){58,52,32,255});
+        int width = aow_ui_measure_text(u, NULL, label);
+        uint32_t height = u->font ? aow_ilb_font_line_height(u->font) : 0;
+        if (!height) height = 10;
+        if (width <= r.w - 4)
+            aow_ui_draw_text(u, r.x+(r.w-width)/2, r.y+(r.h-aow_ui_scaled(u,(int32_t)height))/2,
+                             label, (aow_color_t){32,26,16,255});
+    }
+    return hit;
+}
+
 static const aow_terrain_def_t *terrain_by_id(const aow_ruleset_t *rules, int32_t id)
 {
     const aow_terrain_def_t *t = id ? aow_ruleset_find_terrain(rules, id, true) : NULL;
@@ -883,9 +907,18 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,bar_rect,(aow_color_t){68,76,56,255});
         if (tb->loaded) {
             (void)aow_ui_draw_asset_slot(u,tb,0,(aow_rect_t){0,map_pane_h,49,48});
-            for (int tile_x=49;tile_x<(int)w-155;tile_x+=49) {
-                int width=(int)w-155-tile_x; if (width>49) width=49;
-                (void)aow_ui_draw_asset_slot(u,tb,1,(aow_rect_t){tile_x,map_pane_h,width,48});
+            char prefix[80];
+            snprintf(prefix,sizeof prefix,"ui-%s",tb->sprite_key);
+            aow_sprite_t *sp=aow_sprite_cache_load_ilb_slot(&s->renderer.cache,&tb->library,prefix,1);
+            if (sp && sp->surface.width && sp->surface.width<=INT_MAX && sp->surface.height && sp->surface.height<=INT_MAX) {
+                int tile_w=(int)sp->surface.width, tile_h=(int)sp->surface.height;
+                if (tile_h>48) tile_h=48;
+                for (int tile_x=49;tile_x<(int)w-155;) {
+                    int width=(int)w-155-tile_x; if (width>tile_w) width=tile_w;
+                    (void)aow_ui_draw_asset_slot_crop(u,tb,1,(aow_rect_t){0,0,width,tile_h},
+                                                     (aow_rect_t){tile_x,map_pane_h,width,tile_h});
+                    tile_x+=width;
+                }
             }
             (void)aow_ui_draw_asset_slot(u,tb,2,(aow_rect_t){(int)w-155,map_pane_h,155,48});
         }
@@ -998,18 +1031,18 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     }
     aow_ui_tooltip(u,(aow_rect_t){4,map_pane_h+5,39,38},"Game Menu (Esc)");
     if (tb->loaded) (void)aow_ui_draw_asset_slot(u,tb,u->down?12:9,(aow_rect_t){4,map_pane_h+5,39,38});
-    aow_rect_t grid_rect={52,map_pane_h+10,tab_w,26};
-    aow_rect_t layer_rect={52+4*tab_w,map_pane_h+10,tab_w,26};
-    if (aow_ui_button(u,grid_rect,"Grid")) st->show_grid=!st->show_grid;
-    aow_ui_tooltip(u,grid_rect,"Toggle hex grid");
-    if (aow_ui_button(u,(aow_rect_t){52+tab_w,map_pane_h+10,tab_w,26},"Realm")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_HERO); }
-    aow_ui_tooltip(u,(aow_rect_t){52+tab_w,map_pane_h+10,tab_w,26},"Heroes & Realm Overview");
-    if (aow_ui_button(u,(aow_rect_t){52+2*tab_w,map_pane_h+10,tab_w,26},"Magic")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Pagef1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK); }
-    aow_ui_tooltip(u,(aow_rect_t){52+2*tab_w,map_pane_h+10,tab_w,26},"Spellbook & Research");
-    if (aow_ui_button(u,(aow_rect_t){52+3*tab_w,map_pane_h+10,tab_w,26},"Relations")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY); }
-    aow_ui_tooltip(u,(aow_rect_t){52+3*tab_w,map_pane_h+10,tab_w,26},"Diplomacy & Alignment");
-    if (aow_ui_button(u,layer_rect,"Layer") && s->sim.map.level_count) { s->sim.map.viewed_layer=(uint8_t)((s->sim.map.viewed_layer+1)%s->sim.map.level_count); aow_ui_session_sync_music_cue(s); }
-    aow_ui_tooltip(u,layer_rect,"Cycle map layer");
+    aow_rect_t tabs[5];
+    for (int i=0;i<5;i++) tabs[i]=(aow_rect_t){52+i*tab_w,map_pane_h+2,tab_w,22};
+    if (strategic_tab(u,tabs[0],"World Map")) st->show_minimap=!st->show_minimap;
+    aow_ui_tooltip(u,tabs[0],"Toggle world map");
+    if (strategic_tab(u,tabs[1],"Realm")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_HERO); }
+    aow_ui_tooltip(u,tabs[1],"Heroes & Realm Overview");
+    if (strategic_tab(u,tabs[2],"Magic")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Pagef1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK); }
+    aow_ui_tooltip(u,tabs[2],"Spellbook & Research");
+    if (strategic_tab(u,tabs[3],"Relations")) { aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV"); aow_ui_session_set_screen(s,AOW_SCREEN_DIPLOMACY); }
+    aow_ui_tooltip(u,tabs[3],"Diplomacy & Alignment");
+    if (strategic_tab(u,tabs[4],"Events")) st->show_grid=!st->show_grid;
+    aow_ui_tooltip(u,tabs[4],"Toggle hex grid");
     aow_rect_t next_rect={(int)w-86,map_pane_h+5,26,38};
     bool next_unit=aow_ui_button(u,next_rect,tb->loaded?"":">");
     aow_ui_tooltip(u,next_rect,"Next Stack with Moves (Space)");
