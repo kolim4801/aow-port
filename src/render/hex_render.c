@@ -656,13 +656,22 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         for (size_t n = 0; n < 6; ++n) {
             const aow_hex_render_cell_t *neighbor = cell_at(map, col + dx[n], row + dy[n]);
             if (neighbor && !shrouded(map, neighbor)) {
-                aow_soft_draw_hex(s, x, y, proj.w + 10 * camera->zoom,
-                                  proj.h + 10 * camera->zoom,
-                                  (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,105});
+                aow_soft_draw_hex(s, x, y, proj.w + 16 * camera->zoom,
+                                  proj.h + 16 * camera->zoom,
+                                  (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,70});
+                aow_soft_draw_hex(s, x, y, proj.w + 9 * camera->zoom,
+                                  proj.h + 9 * camera->zoom,
+                                  (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,145});
                 break;
             }
         }
-        aow_soft_draw_hex(s, x, y, proj.w, proj.h,
+    }
+    for (row = b.min_row; row <= b.max_row; ++row) for (col = b.min_col; col <= b.max_col; ++col) {
+        const aow_hex_render_cell_t *c = cell_at(map, col, row);
+        double x, y;
+        if (!c || !shrouded(map, c)) continue;
+        proj_hex(&proj, col, row, &x, &y);
+        aow_soft_draw_hex(s, x, y, proj.w + 4 * camera->zoom, proj.h + 4 * camera->zoom,
                           (aow_color_t){0,0,0,0}, (aow_color_t){0,0,0,255});
     }
     return true;
