@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "sim/aow_sim.h"
+#include "sim/sim_internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -135,8 +135,8 @@ static void award(aow_sim_t *s, aow_sim_unit_t *u, int xp)
         u->max_hp += bonus; u->hp += bonus; u->rank = rank;
     }
     if (u->hero_index >= 0 && (size_t)u->hero_index < s->hero_count) {
-        aow_sim_hero_t *h = &s->heroes[u->hero_index]; h->xp += xp;
-        while (h->level >= 0 && h->level < 255 && h->xp >= aow_hero_xp_for_level((uint8_t)(h->level + 1))) { ++h->level; h->skill_points += 10; aow_sim_push_event(s,u->owner,AOW_SIM_EV_HERO_LEVELUP,(aow_sim_pos_t){u->x,u->y,u->level},h->level,"Hero level up"); }
+        aow_sim_hero_award_xp(s, u->owner, (aow_sim_pos_t){u->x, u->y, u->level},
+                              &s->heroes[u->hero_index], xp);
     }
 }
 static void log_event(aow_tactical_battle_t *b, const aow_sim_cmd_t *c, int value)

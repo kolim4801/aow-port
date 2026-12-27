@@ -5,6 +5,24 @@
 #include <stdio.h>
 #include <string.h>
 
+void aow_sim_hero_award_xp(aow_sim_t *s, int32_t owner, aow_sim_pos_t pos,
+                           aow_sim_hero_t *h, int32_t xp)
+{
+    if (!s || !h || xp <= 0) return;
+    h->xp = h->xp > INT32_MAX - xp ? INT32_MAX : h->xp + xp;
+    uint8_t max_level = 30;
+    if (s->map.max_hero_level > 0 && s->map.max_hero_level <= 255)
+        max_level = (uint8_t)s->map.max_hero_level;
+    else if (s->map.max_hero_level > 255)
+        max_level = 255;
+    while (h->level >= 0 && h->level < max_level &&
+           h->xp >= aow_hero_xp_for_level((uint8_t)(h->level + 1))) {
+        ++h->level;
+        h->skill_points = h->skill_points > INT32_MAX - 10 ? INT32_MAX : h->skill_points + 10;
+        aow_sim_push_event(s, owner, AOW_SIM_EV_HERO_LEVELUP, pos, h->level, "Hero level up");
+    }
+}
+
 static aow_sim_player_t *player(aow_sim_t *s, int32_t id)
 { for (size_t i=0;i<s->player_count;i++) if (s->players[i].id==id) return &s->players[i]; return NULL; }
 static aow_sim_stack_t *stack(aow_sim_t *s, uint32_t id)
@@ -135,7 +153,7 @@ static void visit(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p)
             for(size_t j=0;j<st->unit_count;j++) { uint32_t n=st->unit_indices[j]; if(n<s->unit_count && s->units[n].hp>0 && s->units[n].hero_index>=0 && (size_t)s->units[n].hero_index<s->hero_count) { h=&s->heroes[s->units[n].hero_index]; break; } }
             if(r==0 || !h) { int32_t gold=(int32_t)aow_rng_next_range_u32(&s->rng,30,101); char msg[64]; p->gold+=gold; snprintf(msg,sizeof msg,"Found %d gold",gold); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_GOLD,pos(st),gold,msg); }
             else if(r==1) { int32_t mana=(int32_t)aow_rng_next_range_u32(&s->rng,15,51); char msg[64]; p->mana+=mana; snprintf(msg,sizeof msg,"Found %d mana",mana); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_MANA,pos(st),mana,msg); }
-            else { h->xp+=20; for(size_t k=0;k<AOW_SIM_BACKPACK_SLOTS;k++) if(h->backpack[k]<0) { h->backpack[k]=s->rules && s->rules->item_count?s->rules->items[aow_rng_next_range_u32(&s->rng,0,(uint32_t)s->rules->item_count)].id:0; char msg[64]; snprintf(msg,sizeof msg,"Found item %d",h->backpack[k]); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_ITEM,pos(st),h->backpack[k],msg); break; } }
+            else { aow_sim_hero_award_xp(s,p->id,pos(st),h,20); for(size_t k=0;k<AOW_SIM_BACKPACK_SLOTS;k++) if(h->backpack[k]<0) { h->backpack[k]=s->rules && s->rules->item_count?s->rules->items[aow_rng_next_range_u32(&s->rng,0,(uint32_t)s->rules->item_count)].id:0; char msg[64]; snprintf(msg,sizeof msg,"Found item %d",h->backpack[k]); aow_sim_push_event(s,p->id,AOW_SIM_EV_SITE_ITEM,pos(st),h->backpack[k],msg); break; } }
 
         }
     }

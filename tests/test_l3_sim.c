@@ -67,6 +67,33 @@ static void same_hash(const aow_sim_t *a, const aow_sim_t *b)
     CHECK(memcmp(x, y, sizeof(x)) == 0);
 }
 
+static void test_hero_award_xp(void)
+{
+    aow_sim_t sim = {0};
+    aow_sim_hero_t hero = {.level = 1};
+    const aow_sim_pos_t pos = {3, 4, 1};
+    aow_sim_hero_award_xp(&sim, 7, pos, &hero, 20);
+    CHECK(hero.xp == 20 && hero.level == 2 && hero.skill_points == 10);
+    CHECK(sim.event_count == 1 && sim.events[0].kind == AOW_SIM_EV_HERO_LEVELUP);
+    CHECK(sim.events[0].player == 7 && sim.events[0].x == 3 && sim.events[0].y == 4 &&
+          sim.events[0].level == 1 && sim.events[0].value == 2);
+
+    hero = (aow_sim_hero_t){.level = 30, .xp = aow_hero_xp_for_level(31)};
+    sim.event_count = 0;
+    aow_sim_hero_award_xp(&sim, 7, pos, &hero, 1);
+    CHECK(hero.level == 30 && hero.skill_points == 0 && sim.event_count == 0);
+    sim.map.max_hero_level = 35;
+    aow_sim_hero_award_xp(&sim, 7, pos, &hero, 1);
+    CHECK(hero.level == 31 && hero.skill_points == 10 && sim.event_count == 1);
+    CHECK(sim.events[0].kind == AOW_SIM_EV_HERO_LEVELUP && sim.events[0].value == 31);
+
+    sim.map.max_hero_level = 5; hero = (aow_sim_hero_t){.level = 1, .xp = INT32_MAX - 1}; aow_sim_hero_award_xp(&sim, 7, pos, &hero, 1); CHECK(hero.level == 5 && hero.skill_points == 40);
+    sim.map.max_hero_level = 35;
+    hero = (aow_sim_hero_t){.level = 1, .xp = INT32_MAX - 1, .skill_points = INT32_MAX - 5};
+    aow_sim_hero_award_xp(&sim, 7, pos, &hero, 20);
+    CHECK(hero.xp == INT32_MAX && hero.level == 35 && hero.skill_points == INT32_MAX);
+}
+
 static void test_multilayer_pathfinding_and_gate_guard(void)
 {
     aow_map_t map;
@@ -850,6 +877,7 @@ static void test_event_log_ring_and_site_events(void)
 int main(void)
 
 {
+    test_hero_award_xp();
     test_event_log_ring_and_site_events();
     test_multilayer_pathfinding_and_gate_guard();
     test_strategic_turn_economy_magic_diplomacy_heroes();
