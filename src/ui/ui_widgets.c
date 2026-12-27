@@ -247,6 +247,32 @@ bool aow_ui_draw_asset_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t s
     return true;
 }
 
+bool aow_ui_draw_cursor(aow_ui_ctx_t *ctx, aow_ui_asset_t *cursors, aow_ui_cursor_t cursor)
+{
+    static const uint32_t slots[] = {0, 34, 41, 57, 62};
+    if (!paint(ctx) || !ctx->mouse_valid || !cursors || !cursors->loaded) return false;
+    uint32_t index = (unsigned)cursor < sizeof slots / sizeof slots[0] ? slots[cursor] : 0;
+    char prefix[80];
+    snprintf(prefix, sizeof prefix, "ui-%s", cursors->sprite_key);
+    aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &cursors->library, prefix, index);
+    if (!sp && index) {
+        index = 0;
+        sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &cursors->library, prefix, index);
+    }
+    if (!sp) return false;
+    const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&cursors->library, index);
+    int x = index ? (int)sp->surface.width / 2 : 8;
+    int y = index ? (int)sp->surface.height / 2 : 8;
+    if (slot && (slot->image.shift_x || slot->image.shift_y)) {
+        x = slot->image.shift_x;
+        y = slot->image.shift_y;
+    }
+    aow_renderer_draw_sprite(ctx->renderer, sp,
+        (aow_rect_t){ctx->mouse_x-x, ctx->mouse_y-y, (int)sp->surface.width, (int)sp->surface.height},
+        (aow_color_t){255,255,255,255});
+    return true;
+}
+
 bool aow_ui_draw_asset_slot_crop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot,
                                  aow_rect_t src_crop, aow_rect_t dst)
 {
@@ -586,7 +612,8 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_FONT_SMALL] = "Int/Fonts/Age8.ILB",
         [AOW_UI_ASSET_FONT_BOLD] = "Int/Fonts/Age10b.ILB",
         [AOW_UI_ASSET_FONT_GOLD] = "Int/Fonts/Age14G.ILB",
-        [AOW_UI_ASSET_FONT_HEADER] = "Int/Fonts/Age15WhGr.ILB"
+        [AOW_UI_ASSET_FONT_HEADER] = "Int/Fonts/Age15WhGr.ILB",
+        [AOW_UI_ASSET_CURSORS] = "Images/Cursors.ilb"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);

@@ -49,8 +49,13 @@ typedef enum {
     AOW_UI_ASSET_SCANWIN, AOW_UI_ASSET_GENERICF, AOW_UI_ASSET_SHIELDSM,
     AOW_UI_ASSET_EVENTICN, AOW_UI_ASSET_DRAGMENU,
     AOW_UI_ASSET_FONT_SMALL, AOW_UI_ASSET_FONT_BOLD, AOW_UI_ASSET_FONT_GOLD,
-    AOW_UI_ASSET_FONT_HEADER, AOW_UI_ASSET_COUNT
+    AOW_UI_ASSET_FONT_HEADER, AOW_UI_ASSET_CURSORS, AOW_UI_ASSET_COUNT
 } aow_ui_asset_id_t;
+
+typedef enum {
+    AOW_CURSOR_DEFAULT = 0, AOW_CURSOR_MOVE, AOW_CURSOR_ATTACK,
+    AOW_CURSOR_INSPECT, AOW_CURSOR_BLOCKED
+} aow_ui_cursor_t;
 
 typedef struct {
     aow_ilb_t library;
@@ -90,6 +95,7 @@ void aow_ui_draw_panel(aow_ui_ctx_t *ctx, aow_rect_t rect, aow_color_t color);
 void aow_ui_draw_banner(aow_ui_ctx_t *ctx, aow_rect_t rect, const char *title);
 void aow_ui_draw_backdrop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, aow_rect_t rect);
 bool aow_ui_draw_asset_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot, aow_rect_t dst);
+bool aow_ui_draw_cursor(aow_ui_ctx_t *ctx, aow_ui_asset_t *cursors, aow_ui_cursor_t cursor);
 bool aow_ui_draw_asset_slot_crop(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t slot, aow_rect_t src_crop, aow_rect_t dst);
 void aow_ui_draw_stone_frame(aow_ui_ctx_t *ctx, aow_ui_asset_t *genericf, aow_rect_t rect, bool greek_key);
 void aow_ui_draw_text(aow_ui_ctx_t *ctx, int32_t x, int32_t y,

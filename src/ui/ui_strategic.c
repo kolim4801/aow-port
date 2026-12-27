@@ -439,14 +439,47 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         ui->render_path = p;
         ui->render_path_cap = ui->path.count;
     }
-    for (size_t i = 0; i < ui->path.count; ++i)
-        ui->render_path[i] = (aow_hex_path_step_t){ui->path.steps[i].x,ui->path.steps[i].y,(aow_hex_layer_t)ui->path.steps[i].level};
+    aow_sim_stack_t *selected = strategic_stack(s, ui->stack_id);
+    aow_sim_unit_t *lead = strategic_lead(s, selected);
+    int rem = lead ? lead->mp : 4, maxp = lead && lead->max_mp > 0 ? lead->max_mp : 4;
+    unsigned turn = 0;
+    aow_sim_pos_t from = selected ? (aow_sim_pos_t){selected->x, selected->y, selected->level} : (aow_sim_pos_t){0};
+    for (size_t i = 0; i < ui->path.count; ++i) {
+        aow_sim_pos_t to = ui->path.steps[i];
+        int cost = selected ? aow_sim_stack_move_cost(sim, selected, from, to) :
+            (int)(ui->path.total_cost / ui->path.count);
+        if (cost > rem) { if (turn < UINT8_MAX) ++turn; rem = maxp; }
+        rem -= cost;
+        ui->render_path[i] = (aow_hex_path_step_t){.col=to.x,.row=to.y,
+            .layer=(aow_hex_layer_t)to.level,.turn_index=(uint8_t)turn};
+        from = to;
+    }
+    if (ui->path.count) {
+        aow_sim_pos_t dst = ui->path.steps[ui->path.count-1];
+        const aow_hex_render_cell_t *dst_cell = NULL;
+        if ((unsigned)dst.level < layer_count && dst.x >= 0 && dst.y >= 0 &&
+            (uint32_t)dst.x < ui->map.width && (uint32_t)dst.y < ui->map.height)
+            dst_cell = &ui->map.layers[dst.level][(size_t)dst.y * ui->map.width + (size_t)dst.x];
+        for (size_t i = 0; dst_cell && (!ui->map.show_fog || dst_cell->fog == AOW_FOG_VISIBLE) && i < sim->stack_count; ++i) {
+            const aow_sim_stack_t *st = &sim->stacks[i];
+            if (st->x == dst.x && st->y == dst.y && st->level == dst.level && st->owner != sim->active_player)
+                ui->render_path[ui->path.count-1].is_attack = true;
+        }
+        for (size_t i = 0; dst_cell && (!ui->map.show_fog || dst_cell->fog != AOW_FOG_SHROUD) && i < sim->city_count; ++i) {
+            const aow_sim_city_t *c = &sim->cities[i];
+            if (c->x == dst.x && c->y == dst.y && c->level == dst.level &&
+                c->kind == AOW_STRUCTURE_CITY && !c->razed && c->owner != sim->active_player)
+                ui->render_path[ui->path.count-1].is_attack = true;
+        }
+    }
     ui->map.path = ui->render_path;
     ui->map.path_count = ui->path.count;
     ui->map.active_layer = (aow_hex_layer_t)(sim->map.viewed_layer < AOW_LAYER_COUNT ? sim->map.viewed_layer : 0);
     ui->map.has_selection = strategic_stack(s,ui->stack_id) != NULL;
     ui->map.selected_col = ui->selection.x;
     ui->map.selected_row = ui->selection.y;
+    ui->map.hover_col = ui->hover.x;
+    ui->map.hover_row = ui->hover.y;
     ui->map.show_grid = ui->show_grid;
     ui->map.show_fog = true;
     ui->map.water_anim_frame = (uint32_t)(s->frame_count / 8);
@@ -499,6 +532,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     aow_sim_player_t *p=strategic_player(s);
     aow_sim_stack_t *stack=strategic_stack(s,st->stack_id);
     aow_sim_unit_t *lead=strategic_lead(s,stack);
+    st->map.has_hover = u->mouse_valid && u->mouse_x >= map_inner.x && u->mouse_y >= map_inner.y &&
+        u->mouse_x < map_inner.x + map_inner.w && u->mouse_y < map_inner.y + map_inner.h;
+    if (st->map.has_hover) {
+        aow_camera_screen_to_hex(&s->renderer.camera, u->mouse_x, u->mouse_y, &st->hover.x, &st->hover.y);
+        st->hover.level = s->sim.map.viewed_layer;
+        st->map.hover_col = st->hover.x;
+        st->map.hover_row = st->hover.y;
+    }
     aow_ui_asset_t *tb=&s->assets[AOW_UI_ASSET_TBWIN];
     char info[192];
     if (draw) {
@@ -541,10 +582,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         const char *race="Unknown";
         if (p) for (size_t i=0;i<s->rules.race_count;i++)
             if (s->rules.races[i].resource.id==p->race_id && s->rules.races[i].name) { race=s->rules.races[i].name; break; }
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+58,cy,side_w-108,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+58,cy+21,side_w-108,20},race,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy,side_w-118,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy+21,side_w-118,20},race,(aow_color_t){246,235,201,255});
         snprintf(info,sizeof info,"Day %" PRIu32,s->sim.turn);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+58,cy+42,side_w-108,20},info,(aow_color_t){246,235,201,255});
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){ev_rect.x+68,cy+42,side_w-118,20},info,(aow_color_t){246,235,201,255});
         aow_rect_t crest={ev_rect.x+side_w-58,cy+6,46,54};
         aow_ui_draw_panel(u,crest,(aow_color_t){56,65,48,255});
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),crest);
@@ -702,6 +743,44 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         for (size_t i=0;i<count;i++) bindings[i]=(aow_cheat_binding_t){entries[i].glyph,entries[i].label};
         aow_cheat_sheet_t sheet={.title="Controls",.bindings=bindings,.binding_count=count,.visible=true};
         aow_renderer_draw_cheat_sheet(&s->renderer,&sheet);
+    }
+    if (draw && u->mouse_valid) {
+        aow_ui_cursor_t cursor = AOW_CURSOR_DEFAULT;
+        if (st->map.has_hover && (unsigned)st->map.active_layer < AOW_LAYER_COUNT &&
+            (unsigned)st->map.active_layer < s->sim.map.level_count && st->map.layers[st->map.active_layer] &&
+            st->map.hover_col >= 0 && st->map.hover_row >= 0 &&
+            (uint32_t)st->map.hover_col < st->map.width && (uint32_t)st->map.hover_row < st->map.height) {
+            const aow_hex_render_cell_t *cell = &st->map.layers[st->map.active_layer][(size_t)st->map.hover_row * st->map.width + (size_t)st->map.hover_col];
+            if (st->map.show_fog && cell->fog == AOW_FOG_SHROUD) cursor = AOW_CURSOR_BLOCKED;
+            else {
+                bool friendly = false, hostile = false;
+                aow_sim_pos_t pos = st->hover;
+                for (size_t i = 0; i < s->sim.stack_count; ++i) {
+                    const aow_sim_stack_t *other = &s->sim.stacks[i];
+                    if (other->x == pos.x && other->y == pos.y && other->level == pos.level) {
+                        if (other->owner == s->sim.active_player) friendly = true;
+                        else if (!st->map.show_fog || cell->fog == AOW_FOG_VISIBLE) hostile = true;
+                    }
+                }
+                for (size_t i = 0; i < s->sim.city_count; ++i) {
+                    const aow_sim_city_t *city = &s->sim.cities[i];
+                    if (city->x == pos.x && city->y == pos.y && city->level == pos.level &&
+                        city->kind == AOW_STRUCTURE_CITY && !city->razed) {
+                        if (city->owner == s->sim.active_player) friendly = true; else hostile = true;
+                    }
+                }
+                bool selected = stack && stack->owner == s->sim.active_player;
+                if (hostile && selected) cursor = AOW_CURSOR_ATTACK;
+                else if (friendly) cursor = AOW_CURSOR_INSPECT;
+                else {
+                    uint8_t caps = selected ? aow_sim_stack_capabilities(&s->sim, stack) : 0;
+                    if (selected && cell->terrain == AOW_TERRAIN_WATER &&
+                        !(caps & (AOW_MOVE_SWIM | AOW_MOVE_FLY))) cursor = AOW_CURSOR_BLOCKED;
+                    else if (selected) cursor = AOW_CURSOR_MOVE;
+            }
+            }
+        }
+        (void)aow_ui_draw_cursor(u, &s->assets[AOW_UI_ASSET_CURSORS], cursor);
     }
 }
 

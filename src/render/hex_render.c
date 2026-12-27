@@ -83,6 +83,8 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
     hex->has_water = load_library(vfs, "Images/Waterhex.ILB", &hex->water);
     hex->has_water_anim = load_library(vfs, "Images/WaterAnm.ILB", &hex->water_anim);
     hex->has_unit_shadow = load_library(vfs, "Images/UShadow.ILB", &hex->unit_shadow);
+    hex->has_targhex = load_library(vfs, "Images/Targhex.ILB", &hex->targhex);
+    hex->has_icon_move = load_library(vfs, "Int/IconMove.ILB", &hex->icon_move);
     hex->has_hextrans = load_library(vfs, "Images/HEXTRANS.ILB", &hex->hextrans);
     for (i = 0; i < sizeof feature_paths / sizeof feature_paths[0]; ++i)
         if (feature_paths[i]) hex->has_features[i] = load_library(vfs, feature_paths[i], &hex->features[i]);
@@ -102,6 +104,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
     aow_ilb_free(&hex->earth); aow_ilb_free(&hex->water);
     aow_ilb_free(&hex->water_anim); aow_ilb_free(&hex->unit_shadow);
     aow_ilb_free(&hex->hextrans);
+    aow_ilb_free(&hex->targhex); aow_ilb_free(&hex->icon_move);
     for (i = 0; i <= AOW_TERRAIN_LAVA; ++i) aow_ilb_free(&hex->terrain[i]);
     for (i = 0; i < 7; ++i) aow_ilb_free(&hex->features[i]);
     aow_ilb_free(&hex->shields); aow_ilb_free(&hex->flags); aow_ilb_free(&hex->font);
@@ -280,6 +283,15 @@ static void sprite_center(aow_renderer_t *r, aow_sprite_t *sprite, double x, dou
     aow_rect_t dst = {clamp_i32(floor(x - w / 2) + r->viewport.x), clamp_i32(floor(y - h / 2) + r->viewport.y),
                       clamp_i32(fmax(1.0, ceil(w))), clamp_i32(fmax(1.0, ceil(h)))};
     aow_renderer_draw_sprite(r, sprite, dst, tint);
+}
+
+static void target_hex(aow_hex_renderer_t *hex, aow_surface_t *s, const aow_camera_t *camera,
+                       double x, double y, uint32_t index, aow_color_t color)
+{
+    aow_sprite_t *sp = hex->has_targhex ? slot(hex->renderer, &hex->targhex, "hex-target", index) : NULL;
+    double w = camera->hex_w * camera->zoom, h = camera->hex_h * camera->zoom;
+    if (sp) sprite_center(hex->renderer, sp, x, y, w, h, color);
+    else aow_soft_draw_hex(s, x, y, w, h, color, (aow_color_t){0, 0, 0, 0});
 }
 
 typedef enum { DRAW_TERRAIN, DRAW_TRANSITIONS, DRAW_ROADS, DRAW_OBJECTS } draw_cell_pass_t;
@@ -505,22 +517,39 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
                               (aow_color_t){255, 225, 70, 255}, (aow_color_t){0, 0, 0, 0});
         }
     }
+    if (map->has_hover) {
+        const aow_hex_render_cell_t *c = cell_at(map, map->hover_col, map->hover_row);
+        if (c && !shrouded(map, c)) {
+            double x, y;
+            aow_camera_hex_to_screen(camera, map->hover_col, map->hover_row, &x, &y);
+            target_hex(hex, s, camera, x - hex->renderer->viewport.x, y - hex->renderer->viewport.y,
+                       0, (aow_color_t){255, 240, 175, 190});
+        }
+    }
     if (map->path) for (i = 1; i < map->path_count; ++i) {
         const aow_hex_path_step_t *a = &map->path[i - 1], *p = &map->path[i];
         const aow_hex_render_cell_t *ca = cell_at(map, a->col, a->row), *cb = cell_at(map, p->col, p->row);
-        double x1, y1, x2, y2, dx, dy, len, z;
-        aow_color_t color = {255, 225, 80, 255};
-        if (a->layer != map->active_layer || p->layer != map->active_layer || !ca || !cb || shrouded(map, ca) || shrouded(map, cb)) continue;
-        aow_camera_hex_to_screen(camera, a->col, a->row, &x1, &y1);
+        double x1, y1, x2, y2;
+        aow_color_t color = p->is_attack ? (aow_color_t){255, 75, 75, 255} :
+            p->turn_index == 0 ? (aow_color_t){110, 235, 110, 255} :
+            p->turn_index == 1 ? (aow_color_t){255, 225, 80, 255} : (aow_color_t){255, 130, 70, 255};
+        if (p->layer != map->active_layer || !cb || shrouded(map, cb)) continue;
         aow_camera_hex_to_screen(camera, p->col, p->row, &x2, &y2);
-        x1 -= hex->renderer->viewport.x; y1 -= hex->renderer->viewport.y;
         x2 -= hex->renderer->viewport.x; y2 -= hex->renderer->viewport.y;
-        dx = x2 - x1; dy = y2 - y1; len = hypot(dx, dy);
-        if (len <= 0) continue;
-        dx /= len; dy /= len; z = 5 * camera->zoom;
-        line(s, x1, y1, x2, y2, color);
-        line(s, x2, y2, x2 - dx * z - dy * z * 0.6, y2 - dy * z + dx * z * 0.6, color);
-        line(s, x2, y2, x2 - dx * z + dy * z * 0.6, y2 - dy * z - dx * z * 0.6, color);
+        if (a->layer == map->active_layer && ca && !shrouded(map, ca)) {
+            aow_camera_hex_to_screen(camera, a->col, a->row, &x1, &y1);
+            x1 -= hex->renderer->viewport.x; y1 -= hex->renderer->viewport.y;
+            line(s, x1, y1, x2, y2, color);
+        } else if (i + 1 != map->path_count) continue;
+        if (i + 1 == map->path_count) target_hex(hex, s, camera, x2, y2, p->is_attack ? 1 : 0, color);
+        else aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x2 - 2), clamp_i32(y2 - 2), 5, 5}, color);
+        if (p->turn_index > 0 && (i == 1 || p->turn_index != a->turn_index)) {
+            char number[4];
+            int32_t tx = clamp_i32(x2 + 5), ty = clamp_i32(y2 - 12);
+            (void)snprintf(number, sizeof(number), "%u", (unsigned)p->turn_index + 1);
+            aow_soft_draw_text_builtin(s, number, tx + 1, ty + 1, 100, (aow_color_t){0, 0, 0, 255});
+            aow_soft_draw_text_builtin(s, number, tx, ty, 100, color);
+        }
     }
     for (row = b.min_row; row <= b.max_row; ++row) {
     if (head) for (i = head[(size_t)(row - b.min_row)]; i != SIZE_MAX; i = next[i]) {

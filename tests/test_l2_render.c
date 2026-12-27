@@ -299,12 +299,30 @@ static bool test_hex_multilayer_overlays_png(void)
     for (int i = 0; i < 3; ++i) {
         units[i] = (aow_hex_render_unit_t){.col = 3, .row = 3, .layer = (aow_hex_layer_t)i, .owner = (uint32_t)i,
             .selected = true, .hp_pips = 3, .hp_max = 5, .mp_pips = 2, .mp_max = 4, .stack_count = 3};
-        path[2*i] = (aow_hex_path_step_t){3, 3, (aow_hex_layer_t)i}; path[2*i+1] = (aow_hex_path_step_t){4, 3, (aow_hex_layer_t)i};
+        path[2*i] = (aow_hex_path_step_t){.col = 3, .row = 3, .layer = (aow_hex_layer_t)i};
+        path[2*i+1] = (aow_hex_path_step_t){.col = 4, .row = 3, .layer = (aow_hex_layer_t)i};
         cells[i][3 + 3 * 24].fog = AOW_FOG_VISIBLE; cells[i][4 + 3 * 24].fog = AOW_FOG_VISIBLE;
     }
     map.units = units; map.unit_count = COUNT(units); map.path = path; map.path_count = COUNT(path);
     CHECK_CLEAN(init_renderer(&r, 800, 600, AOW_CRT_NONE)); CHECK_CLEAN(aow_hex_renderer_init(&hex, &r, NULL));
     aow_camera_pan_to(&r.camera, -40, -40, true);
+    {
+        const aow_hex_path_step_t preview[] = {
+            {.col = 3, .row = 3, .layer = AOW_LAYER_SURFACE},
+            {.col = 4, .row = 3, .layer = AOW_LAYER_SURFACE},
+            {.col = 5, .row = 3, .layer = AOW_LAYER_SURFACE, .turn_index = 1, .is_attack = true}
+        };
+        uint64_t baseline, path_hash;
+        cells[0][5 + 3 * 24].fog = AOW_FOG_VISIBLE;
+        map.path = NULL; map.path_count = 0;
+        CHECK_CLEAN(draw_map(&r, &hex, &map)); baseline = aow_renderer_framebuffer_hash(&r);
+        map.path = preview; map.path_count = COUNT(preview);
+        CHECK_CLEAN(draw_map(&r, &hex, &map)); path_hash = aow_renderer_framebuffer_hash(&r);
+        CHECK_CLEAN(path_hash != baseline);
+        map.has_hover = true; map.hover_col = 4; map.hover_row = 3;
+        CHECK_CLEAN(draw_map(&r, &hex, &map) && aow_renderer_framebuffer_hash(&r) != path_hash);
+        map.path = path; map.path_count = COUNT(path); map.has_hover = false;
+    }
     for (int i = 0; i < 3; ++i) {
         map.active_layer = (aow_hex_layer_t)i; CHECK_CLEAN(draw_map(&r, &hex, &map)); hashes[i] = aow_renderer_framebuffer_hash(&r); CHECK_CLEAN(hashes[i]);
         for (int j = 0; j < i; ++j) CHECK_CLEAN(hashes[i] != hashes[j]);
@@ -333,6 +351,7 @@ static bool test_owner_corpus_1080p(void)
     CHECK_CLEAN(aow_renderer_init(&r, &cfg) && aow_hex_renderer_init(&hex, &r, vfs));
     CHECK_CLEAN(hex.earth.slot_count > 0 && hex.water.slot_count > 0 && hex.city.slot_count > 0 && hex.flags.slot_count > 0 && hex.font.slot_count > 0 && hex.hextrans.slot_count > 0);
     CHECK_CLEAN(hex.water_anim.slot_count > 0 && hex.unit_shadow.slot_count > 0);
+    CHECK_CLEAN(hex.targhex.slot_count > 0 && hex.icon_move.slot_count > 0);
     make_map(&map, cells, 32, 24); aow_camera_pan_to(&r.camera, -40, -40, true);
     cells[0][2 + 2 * 32].terrain = AOW_TERRAIN_WATER;
     cells[0][2 + 2 * 32].fog = AOW_FOG_VISIBLE;

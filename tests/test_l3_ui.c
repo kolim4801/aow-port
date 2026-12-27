@@ -201,12 +201,18 @@ static bool hashes(Session *s, Hashes *out)
 static bool corpus(Session *s)
 {
     CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
+    CHECK(s->assets[AOW_UI_ASSET_CURSORS].loaded && s->assets[AOW_UI_ASSET_CURSORS].library.slot_count > 0);
     for (int i = AOW_UI_ASSET_FONT_SMALL; i <= AOW_UI_ASSET_FONT_HEADER; ++i)
         CHECK(s->assets[i].loaded && s->assets[i].library.slot_count > 0);
     const aow_ilb_t *bold = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
     CHECK(aow_ui_measure_text(&s->ui, bold, "iiii") < aow_ui_measure_text(&s->ui, bold, "WWWW"));
     CHECK(aow_ui_tr(s, "OK") != NULL);
     CHECK(aow_ui_session_start_scenario_vfs(s, "Scenario/Custom/Reign of Chaos.hsm"));
+    s->ui.mouse_valid = true;
+    s->ui.mouse_x = 20;
+    s->ui.mouse_y = 20;
+    CHECK(frame(s));
+    CHECK(s->strategic.map.has_hover);
     CHECK(aow_ui_strategic_sync_map(s));
     size_t sprites = 0, cities = 0;
     for (size_t l = 0; l < s->sim.map.level_count && l < AOW_LAYER_COUNT; ++l)
