@@ -21,6 +21,51 @@ static void strategic_font_label(aow_ui_session_t *s, aow_ui_asset_id_t id,
     s->ui.font = saved;
 }
 
+static void strategic_recess(aow_ui_ctx_t *u, aow_rect_t r, aow_color_t fill,
+                             aow_color_t dark, aow_color_t light)
+{
+    if (r.w < 2 || r.h < 2) return;
+    aow_renderer_fill_rect(u->renderer,r,fill);
+    aow_renderer_fill_rect(u->renderer,(aow_rect_t){r.x,r.y,r.w,1},dark);
+    aow_renderer_fill_rect(u->renderer,(aow_rect_t){r.x,r.y,1,r.h},dark);
+    aow_renderer_fill_rect(u->renderer,(aow_rect_t){r.x,r.y+r.h-1,r.w,1},light);
+    aow_renderer_fill_rect(u->renderer,(aow_rect_t){r.x+r.w-1,r.y,1,r.h},light);
+}
+
+static void strategic_centered(aow_ui_session_t *s, aow_rect_t r, const char *text,
+                               aow_color_t color)
+{
+    aow_ui_ctx_t *u=&s->ui;
+    const aow_ilb_t *saved=u->font;
+    if (s->assets[AOW_UI_ASSET_FONT_NORMAL].loaded)
+        u->font=&s->assets[AOW_UI_ASSET_FONT_NORMAL].library;
+    int width=aow_ui_measure_text(u,NULL,text);
+    uint32_t height=u->font ? aow_ilb_font_line_height(u->font) : 0;
+    if (!height) height=10;
+    if (width <= r.w) aow_ui_draw_text(u,r.x+(r.w-width)/2,
+        r.y+(r.h-aow_ui_scaled(u,(int32_t)height))/2,text,color);
+    else aow_ui_draw_label(u,r,text,color);
+    u->font=saved;
+}
+
+static void strategic_income(aow_ui_session_t *s, aow_rect_t r, int amount, int income)
+{
+    char value[32], suffix[32];
+    aow_ui_ctx_t *u=&s->ui;
+    const aow_ilb_t *saved=u->font;
+    if (s->assets[AOW_UI_ASSET_FONT_NORMAL].loaded)
+        u->font=&s->assets[AOW_UI_ASSET_FONT_NORMAL].library;
+    snprintf(value,sizeof value,"%d",amount);
+    snprintf(suffix,sizeof suffix," %+d",income);
+    int width=aow_ui_measure_text(u,NULL,value);
+    aow_ui_draw_label(u,r,value,(aow_color_t){246,235,201,255});
+    if (width < r.w)
+        aow_ui_draw_label(u,(aow_rect_t){r.x+width,r.y,r.w-width,r.h},suffix,
+            income>0 ? (aow_color_t){95,245,95,255} :
+            income<0 ? (aow_color_t){245,95,95,255} : (aow_color_t){246,235,201,255});
+    u->font=saved;
+}
+
 static bool strategic_tab(aow_ui_ctx_t *u, aow_rect_t r, const char *label)
 {
     bool hit = aow_ui_button(u, r, "");
@@ -879,9 +924,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
         strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},"Events",(aow_color_t){40,31,20,255});
-        int cy=ev_rect.y+32;
-        aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+10,cy,54,64},(aow_color_t){56,65,48,255});
-        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){ev_rect.x+10,cy,54,64},false);
+        int cy=ev_rect.y+30;
+        aow_color_t dark={8,12,8,255}, light={78,86,60,255}, ivory={240,232,198,255};
+        strategic_recess(u,(aow_rect_t){ev_rect.x+8,cy,side_w-16,68},
+                         (aow_color_t){46,54,40,255},dark,light);
+        aow_rect_t face={ev_rect.x+11,cy+3,54,62};
+        strategic_recess(u,face,(aow_color_t){56,65,48,255},dark,light);
         int32_t pr=(p && p->race_id>=0)?p->race_id%12:0;
         if (!st->cached_portrait_key || st->cached_portrait_race!=pr) {
             const char *pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)pr);
@@ -891,19 +939,34 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
         const char *pk=st->cached_portrait_key;
         aow_sprite_t *portrait=pk?aow_sprite_cache_get(&s->renderer.cache,pk):NULL;
-        if (portrait) aow_renderer_draw_sprite(&s->renderer,portrait,(aow_rect_t){ev_rect.x+12,cy+2,50,60},(aow_color_t){255,255,255,255});
+        if (portrait) aow_renderer_draw_sprite(&s->renderer,portrait,(aow_rect_t){face.x+1,face.y+1,face.w-2,face.h-2},(aow_color_t){255,255,255,255});
         const char *race="Unknown";
         const aow_race_def_t *race_def=p?aow_ruleset_find_race(&s->rules,p->race_id):NULL;
-        if (race_def && race_def->name) race=race_def->name;
+        if (race_def && race_def->plural && race_def->plural[0]) race=race_def->plural;
+        else if (race_def && race_def->name) race=race_def->name;
         else if (race_def) for (size_t i=0;i<s->rules.race_count;i++)
             if (s->rules.races[i].resource.id==p->race_id && s->rules.races[i].name) { race=s->rules.races[i].name; break; }
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+68,cy,side_w-118,20},p&&p->name?p->name:"Player",(aow_color_t){246,235,201,255});
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+68,cy+21,side_w-118,20},race,(aow_color_t){246,235,201,255});
+        aow_rect_t center={face.x+54,cy+3,side_w-16-54-50-6,62};
+        strategic_recess(u,center,(aow_color_t){28,36,26,255},dark,light);
+        const char *name=p&&p->name?p->name:"Player";
+        const aow_ilb_t *font=s->assets[AOW_UI_ASSET_FONT_NORMAL].loaded ?
+            &s->assets[AOW_UI_ASSET_FONT_NORMAL].library : u->font;
+        char title[192], second[192];
+        snprintf(title,sizeof title,"%s of the %s",name,race);
+        if (aow_ui_measure_text(u,font,title)<=center.w-6) {
+            strategic_centered(s,(aow_rect_t){center.x+3,center.y+4,center.w-6,28},title,ivory);
+        } else {
+            snprintf(second,sizeof second,"%s of the",name);
+            const char *first=aow_ui_measure_text(u,font,second)<=center.w-6 ? second : name;
+            strategic_centered(s,(aow_rect_t){center.x+3,center.y+2,center.w-6,15},first,ivory);
+            strategic_centered(s,(aow_rect_t){center.x+3,center.y+17,center.w-6,15},race,ivory);
+        }
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){center.x+3,center.y+34,center.w-6,1},(aow_color_t){120,108,68,255});
         snprintf(info,sizeof info,"Day %" PRIu32,s->sim.turn);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+68,cy+42,side_w-118,20},info,(aow_color_t){246,235,201,255});
-        aow_rect_t crest={ev_rect.x+side_w-58,cy+6,46,54};
-        aow_ui_draw_panel(u,crest,(aow_color_t){56,65,48,255});
-        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),crest);
+        strategic_centered(s,(aow_rect_t){center.x+3,center.y+36,center.w-6,22},info,ivory);
+        aow_rect_t crest={center.x+center.w,cy+3,50,62};
+        strategic_recess(u,crest,(aow_color_t){28,36,26,255},dark,light);
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(p&&p->race_id>=0?p->race_id%13:0)),(aow_rect_t){crest.x+2,crest.y+7,46,48});
         aow_ui_draw_panel(u,bar_rect,(aow_color_t){68,76,56,255});
         if (tb->loaded) {
             (void)aow_ui_draw_asset_slot(u,tb,0,(aow_rect_t){0,map_pane_h,49,48});
@@ -924,19 +987,27 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
         (void)aow_ui_draw_asset_slot(u,tb,51,(aow_rect_t){gold_x,map_pane_h+12,res_w,26});
         (void)aow_ui_draw_asset_slot(u,tb,52,(aow_rect_t){mana_x,map_pane_h+12,res_w,26});
-        snprintf(info,sizeof info,"%d +%d",p?p->gold:0,p?p->gold_income:0);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
-        snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
-        strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+        strategic_income(s,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},p?p->gold:0,p?p->gold_income:0);
+        strategic_income(s,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},p?p->mana:0,p?p->mana_income:0);
     }
-    int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 152 : 124), row_y=ev_rect.y+142, row_h=28;
+    int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 152 : 124), row_y=ev_rect.y+125, row_h=28;
+    if (draw) {
+        strategic_centered(s,(aow_rect_t){ev_rect.x+8,ev_rect.y+104,side_w-16,20},"Event History",(aow_color_t){220,200,130,255});
+        aow_rect_t history={ev_rect.x+8,ev_rect.y+124,side_w-16,max_y-(ev_rect.y+124)};
+        if (history.h>2) {
+            strategic_recess(u,history,(aow_color_t){18,28,18,255},(aow_color_t){8,12,8,255},(aow_color_t){78,86,60,255});
+            for (int y=history.y+4;y<history.y+history.h-4;y+=24)
+                for (int x=history.x+4;x<history.x+history.w-10;x+=36)
+                    for (int step=0;step<4;step++)
+                        aow_renderer_fill_rect(u->renderer,(aow_rect_t){x+step*2,y+step,2,1},(aow_color_t){26,38,24,255});
+        }
+    }
     if (row_y+row_h<=max_y) {
-        if (draw) strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){ev_rect.x+10,ev_rect.y+122,side_w-20,20},"Event History",(aow_color_t){210,190,135,255});
         int row=0;
         for (size_t i=s->sim.event_count; i>0 && row<3; --i) {
             const aow_sim_event_t *ev=&s->sim.events[i-1];
             if (ev->player!=s->sim.active_player) continue;
-            aow_rect_t r={ev_rect.x+10,row_y+row*row_h,side_w-20,row_h};
+            aow_rect_t r={ev_rect.x+9,row_y+row*row_h,side_w-18,row_h};
             if (r.y+r.h>max_y) break;
             if (aow_ui_button(u,r,"")) {
                 if (ev->kind==AOW_SIM_EV_RESEARCH_DONE) aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK);
@@ -949,16 +1020,17 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             }
             if (draw) {
                 aow_ui_asset_t *icons=&s->assets[AOW_UI_ASSET_EVENTICN];
-                aow_ui_draw_panel(u,r,(aow_color_t){23,34,22,255});
                 if (icons->loaded && icons->library.slot_count)
-                    (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)ev->kind%icons->library.slot_count,(aow_rect_t){r.x+4,r.y+5,18,18});
-                aow_ui_draw_label(u,(aow_rect_t){r.x+23,r.y+2,r.w-24,24},ev->text,(aow_color_t){246,235,201,255});
+                    (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)ev->kind%icons->library.slot_count,(aow_rect_t){r.x+4,r.y+6,32,16});
+                aow_ui_draw_label(u,(aow_rect_t){r.x+36,r.y+2,r.w-37,24},ev->text,(aow_color_t){195,230,120,255});
             }
             ++row;
         }
         if (!row && draw && row_y+row_h<=max_y) {
             snprintf(info,sizeof info,"Day %" PRIu32 " dawns",s->sim.turn);
-            aow_ui_draw_label(u,(aow_rect_t){ev_rect.x+10,ev_rect.y+144,side_w-20,24},info,(aow_color_t){246,235,201,255});
+            aow_rect_t r={ev_rect.x+9,row_y,side_w-18,row_h};
+            (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_EVENTICN],18,(aow_rect_t){r.x+4,r.y+6,32,16});
+            aow_ui_draw_label(u,(aow_rect_t){r.x+36,r.y+2,r.w-37,24},info,(aow_color_t){175,225,95,255});
         }
     }
     if (u->mouse_valid) {
