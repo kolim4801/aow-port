@@ -460,13 +460,13 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     if (pass == DRAW_TRANSITIONS && c->terrain != AOW_TERRAIN_WATER &&
         c->terrain != AOW_TERRAIN_LAVA && col != 0 && row != 0 &&
         (uint32_t)col != map->width - 1 && (uint32_t)row != map->height - 1) return;
-    if (pass == DRAW_ROADS && !map->show_grid && !c->road_sprite_key &&
+    if (pass == DRAW_ROADS && !map->show_grid && !c->road_sprite_key && c->owner == UINT32_MAX &&
         !(c->flags & (AOW_CELL_FLAG_ROAD | AOW_CELL_FLAG_BRIDGE | AOW_CELL_FLAG_RIVER)) &&
         !c->road_arm_keys[0] && !c->road_arm_keys[1] && !c->road_arm_keys[2] &&
         !c->road_arm_keys[3] && !c->road_arm_keys[4] && !c->road_arm_keys[5]) return;
     if (pass == DRAW_OBJECTS && !c->overlay_sprite_key && !c->structure_sprite_key &&
         c->feature == AOW_FEATURE_NONE && !c->enchanted &&
-        !(c->flags & (AOW_CELL_FLAG_GATEWAY_UP | AOW_CELL_FLAG_GATEWAY_DOWN))) return;
+        !(c->flags & (AOW_CELL_FLAG_GATEWAY_UP | AOW_CELL_FLAG_GATEWAY_DOWN | AOW_CELL_FLAG_EVENT_SIGN))) return;
     double x, y, w = proj->w, h = proj->h;
     double terrain_bleed = cam->zoom != 1.0 ? 3.0 : 0.0;
     bool dim = map->show_fog && c->fog == AOW_FOG_EXPLORED;
@@ -592,6 +592,21 @@ draw_roads:
         line(s, x - w * 0.06, y + h * 0.04, x + w * 0.09, y - h * 0.03, shadow);
         line(s, x + w * 0.09, y - h * 0.03, x + w * 0.14, y, shadow);
     }
+    if (c->owner != UINT32_MAX) {
+        static const double vx[] = {-0.375, 0.375, 1.0, 0.375, -0.375, -1.0};
+        static const double vy[] = {-1.0, -1.0, 0.0, 1.0, 1.0, 0.0};
+        aow_color_t border = shade(owners[c->owner % 8], dim ? 0.65 : 1.0);
+        border.a = 155;
+        for (unsigned d = 0; d < 6; ++d) {
+            int32_t nx, ny;
+            aow_render_hex_neighbor(col, row, d, &nx, &ny);
+            const aow_hex_render_cell_t *nb = cell_at(map, nx, ny);
+            if (!nb || nb->owner != c->owner) {
+                line(s, x + w * 0.5 * vx[d], y + h * 0.5 * vy[d],
+                     x + w * 0.5 * vx[(d + 1) % 6], y + h * 0.5 * vy[(d + 1) % 6], border);
+            }
+        }
+    }
     if (map->show_grid) aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){20, 25, 20, 180}, (aow_color_t){0, 0, 0, 0});
     return;
 draw_objects:;
@@ -665,6 +680,17 @@ feature_done:;
         line(s, x, y - d * h * 0.08, x, y + d * h * 0.13, marker);
         line(s, x, y + d * h * 0.13, x - w * 0.08, y + d * h * 0.05, marker);
         line(s, x, y + d * h * 0.13, x + w * 0.08, y + d * h * 0.05, marker);
+    }
+    if (c->flags & AOW_CELL_FLAG_EVENT_SIGN) {
+        int32_t sx = clamp_i32(x - w * 0.25), sy = clamp_i32(y + h * 0.15);
+        aow_color_t post = shade((aow_color_t){120, 86, 48, 255}, dim ? 0.55 : 1.0);
+        aow_color_t scroll = shade((aow_color_t){236, 218, 168, 255}, dim ? 0.55 : 1.0);
+        aow_color_t ink = shade((aow_color_t){74, 52, 26, 255}, dim ? 0.55 : 1.0);
+        aow_soft_fill_rect(s, (aow_rect_t){sx + 2, sy + 2, 2, 6}, post);
+        aow_soft_fill_rect(s, (aow_rect_t){sx - 2, sy - 3, 9, 6}, scroll);
+        aow_soft_stroke_rect(s, (aow_rect_t){sx - 2, sy - 3, 9, 6}, ink);
+        aow_soft_fill_rect(s, (aow_rect_t){sx, sy - 1, 5, 1}, ink);
+        aow_soft_fill_rect(s, (aow_rect_t){sx, sy + 1, 4, 1}, ink);
     }
     if (c->enchanted) {
         uint32_t frame = (map->water_anim_frame + (uint32_t)col * 3u + (uint32_t)row * 7u) % 8u;

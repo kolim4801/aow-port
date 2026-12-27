@@ -129,7 +129,8 @@ enum {
     AOW_CELL_FLAG_BRIDGE = 1u << 1,
     AOW_CELL_FLAG_RIVER = 1u << 2,
     AOW_CELL_FLAG_GATEWAY_UP = 1u << 3,
-    AOW_CELL_FLAG_GATEWAY_DOWN = 1u << 4
+    AOW_CELL_FLAG_GATEWAY_DOWN = 1u << 4,
+    AOW_CELL_FLAG_EVENT_SIGN = 1u << 7
 };
 typedef struct {
     aow_hex_terrain_t terrain;

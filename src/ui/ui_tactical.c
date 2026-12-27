@@ -1,11 +1,23 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ui/aow_ui.h"
 #include "platform/aow_platform.h"
+#include <ctype.h>
 #include <inttypes.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+static bool text_contains_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a = text, *b = part;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
 
 enum {
     FIELD_W=AOW_SIM_TACTICAL_WIDTH, FIELD_H=AOW_SIM_TACTICAL_HEIGHT,
@@ -462,6 +474,10 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
                 aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-13+(int)n*7,(int)y-24,6,6},colors[bit]);
                 n++;
             }
+            if ((f->unit->tactical_status & AOW_TC_ST_PANICKED) || f->unit->morale <= 20)
+                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x+10,(int)y-24,6,6},(aow_color_t){230,48,48,255});
+            else if (f->unit->morale <= 40)
+                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x+10,(int)y-24,6,6},(aow_color_t){235,175,45,255});
         }
     }
     if (field->actor && field->has_hover && s->tactical.hover_path_valid &&
@@ -486,7 +502,31 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
             prev=p;
         }
     }
-    if (field->has_hover && field->actor) {
+    if (field->has_hover && s->tactical.selected_spell_id && s->sim.rules) {
+        const aow_spell_def_t *sp=NULL;
+        for (size_t i=0;i<s->sim.rules->spell_count;i++)
+            if (s->sim.rules->spells[i].id==s->tactical.selected_spell_id) { sp=&s->sim.rules->spells[i]; break; }
+        const char *sn=sp && sp->description?sp->description:"";
+        bool is_aoe=text_contains_ci(sn,"fireball") || text_contains_ci(sn,"hailstorm") ||
+                    text_contains_ci(sn,"pestilence") || text_contains_ci(sn,"holy word") ||
+                    text_contains_ci(sn,"hellfire") || text_contains_ci(sn,"chain lightning");
+        bool is_quake=text_contains_ci(sn,"earthquake");
+        int hx=s->tactical.hover.x, hy=s->tactical.hover.y;
+        if (is_aoe) {
+            for (int dy=-1;dy<=1;dy++) for (int dx=-1;dx<=1;dx++) {
+                int tx=hx+dx, ty=hy+dy;
+                if (!inside(tx,ty) || aow_hex_distance((aow_hex_t){hx,hy},(aow_hex_t){tx,ty})>1u) continue;
+                double sx,sy; aow_camera_hex_to_screen(cam,tx,ty,&sx,&sy);
+                aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
+                                  (aow_color_t){255,165,45,235},(aow_color_t){255,115,30,48});
+            }
+        } else {
+            double sx,sy; aow_camera_hex_to_screen(cam,hx,hy,&sx,&sy);
+            aow_color_t sc=is_quake?(aow_color_t){245,195,60,235}:(aow_color_t){90,220,245,235};
+            aow_color_t fc=is_quake?(aow_color_t){210,145,35,44}:(aow_color_t){60,185,220,40};
+            aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,sc,fc);
+        }
+    } else if (field->has_hover && field->actor) {
         int x=s->tactical.hover.x, y=s->tactical.hover.y, k=y*FIELD_W+x;
         int occupant=field->occupied[k];
         const fighter_t *target=occupant?&field->roster[occupant-1]:NULL;
@@ -728,7 +768,7 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
             aow_ui_draw_text(u,r.x+8,r.y+50,line,text_color);
             snprintf(line,sizeof line,"Protection %x  Immunity %x",unit->protections,unit->immunities);
             aow_ui_draw_text(u,r.x+8,r.y+70,line,text_color);
-            snprintf(line,sizeof line,"Weakness %x  Status %x",unit->weaknesses,unit->tactical_status);
+            snprintf(line,sizeof line,"Weakness %x  Status %x  Morale %d",unit->weaknesses,unit->tactical_status,unit->morale);
             aow_ui_draw_text(u,r.x+8,r.y+90,line,text_color);
         }
     }
@@ -747,7 +787,14 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
         if (player && s->sim.rules && player->unlocked_spells.bits)
             for (size_t i=0;i<s->sim.rules->spell_count;i++) if (i<player->unlocked_spells.bit_count && (player->unlocked_spells.bits[i/8]&(1u<<(i%8)))) {
                 const aow_spell_def_t *spell=&s->sim.rules->spells[i]; char line[192];
-                snprintf(line,sizeof line,"%s (%d mana)",spell->description?spell->description:"Spell",aow_spell_cast_cost(spell));
+                const char *sn=spell->description?spell->description:"Spell";
+                const char *tag="[Dmg]";
+                if (text_contains_ci(sn,"heal") || text_contains_ci(sn,"cure") || text_contains_ci(sn,"resurrect") || text_contains_ci(sn,"restoration")) tag="[Heal]";
+                else if (text_contains_ci(sn,"bless") || text_contains_ci(sn,"haste") || text_contains_ci(sn,"stone skin") || text_contains_ci(sn,"fire halo")) tag="[Buff]";
+                else if (text_contains_ci(sn,"charm") || text_contains_ci(sn,"dominate") || text_contains_ci(sn,"possess") || text_contains_ci(sn,"seduce") || text_contains_ci(sn,"control undead") || text_contains_ci(sn,"freeze") || text_contains_ci(sn,"paralyze") || text_contains_ci(sn,"web") || text_contains_ci(sn,"slow") || text_contains_ci(sn,"curse") || text_contains_ci(sn,"panic")) tag="[Ctrl]";
+                else if (text_contains_ci(sn,"fireball") || text_contains_ci(sn,"hailstorm") || text_contains_ci(sn,"pestilence") || text_contains_ci(sn,"holy word") || text_contains_ci(sn,"hellfire") || text_contains_ci(sn,"chain lightning") || text_contains_ci(sn,"earthquake")) tag="[AoE]";
+                else if (text_contains_ci(sn,"teleport") || text_contains_ci(sn,"phase") || text_contains_ci(sn,"switch") || text_contains_ci(sn,"swap") || text_contains_ci(sn,"dispel") || text_contains_ci(sn,"summon")) tag="[Util]";
+                snprintf(line,sizeof line,"%s %s (%d mana)",tag,sn,aow_spell_cast_cost(spell));
                 if (aow_ui_list_item(u,n,line,false)) { t->selected_spell_id=spell->id; t->spell_picker_open=false; }
                 n++;
             }

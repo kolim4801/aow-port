@@ -404,6 +404,28 @@ void aow_ui_strategic_free(aow_ui_session_t *s)
     s->strategic.map.path_count = 0;
 }
 
+static bool strategic_stamp_push(aow_ui_strategic_state_t *ui, size_t layer, size_t idx)
+{
+    if (idx > UINT32_MAX || layer > UINT8_MAX) return false;
+    if (ui->stamped_count >= ui->stamped_cap) {
+        size_t next_cap = ui->stamped_cap ? ui->stamped_cap * 2u : 64u;
+        if (next_cap > SIZE_MAX / sizeof *ui->stamped_cells) return false;
+        uint32_t *indices = aow_malloc(next_cap * sizeof *indices);
+        uint8_t *layers = aow_malloc(next_cap * sizeof *layers);
+        if (!indices || !layers) { aow_free(indices); aow_free(layers); return false; }
+        if (ui->stamped_count) {
+            memcpy(indices, ui->stamped_cells, ui->stamped_count * sizeof *indices);
+            memcpy(layers, ui->stamped_layers, ui->stamped_count * sizeof *layers);
+        }
+        aow_free(ui->stamped_cells); aow_free(ui->stamped_layers);
+        ui->stamped_cells = indices; ui->stamped_layers = layers;
+        ui->stamped_cap = next_cap;
+    }
+    ui->stamped_cells[ui->stamped_count] = (uint32_t)idx;
+    ui->stamped_layers[ui->stamped_count++] = (uint8_t)layer;
+    return true;
+}
+
 bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
 {
     if (!s) return false;
@@ -606,8 +628,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             if (remaining && (site->active_spells.bits[full_bytes] & ((1u << remaining) - 1u)))
                 dst->enchanted = true;
         }
-        ui->stamped_cells[ui->stamped_count] = (uint32_t)idx;
-        ui->stamped_layers[ui->stamped_count++] = (uint8_t)l;
+        if (!strategic_stamp_push(ui, l, idx)) return false;
         int32_t res_id = site->structure_index < sim->map.structure_count ?
             sim->map.structures[site->structure_index].resource_id : -1;
         const aow_terrain_def_t *structure = structure_by_id(sim->rules, res_id);
@@ -634,6 +655,41 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         } else if (site->kind == AOW_STRUCTURE_EXPLORATION || site->kind == AOW_STRUCTURE_DUNGEON)
             dst->feature = AOW_FEATURE_RUINS;
         if (site->owner >= 0) dst->owner = (uint32_t)site->owner;
+        if (site->kind == AOW_STRUCTURE_CITY && !site->razed && site->owner >= 0) {
+            const aow_map_level_t *lvl = &sim->map.levels[l];
+            for (int32_t dy = -2; dy <= 2; ++dy) {
+                int32_t ny = site->y + dy;
+                if (ny < 0 || (uint32_t)ny >= ui->map.height || (uint32_t)ny >= lvl->height) continue;
+                for (int32_t dx = -2; dx <= 2; ++dx) {
+                    int32_t nx = site->x + dx;
+                    if (nx < 0 || (uint32_t)nx >= ui->map.width || (uint32_t)nx >= lvl->width) continue;
+                    if (dx == 0 && dy == 0) continue;
+                    if (aow_hex_distance((aow_hex_t){site->x, site->y}, (aow_hex_t){nx, ny}) > 2u) continue;
+                    size_t nidx = (size_t)ny * ui->map.width + (size_t)nx;
+                    aow_hex_render_cell_t *ndst = &ui->map.layers[l][nidx];
+                    if (ndst->owner == UINT32_MAX) {
+                        ndst->owner = (uint32_t)site->owner;
+                        (void)strategic_stamp_push(ui, l, nidx);
+                    }
+                }
+            }
+        }
+    }
+    if (sim->map.events) {
+        for (size_t i = 0; i < sim->map.event_count; ++i) {
+            const aow_map_event_t *ev = &sim->map.events[i];
+            if (ev->type != AOW_EVENT_SIGN && ev->type != AOW_EVENT_MESSAGE && ev->type != AOW_EVENT_TUTORIAL)
+                continue;
+            if (ev->type != AOW_EVENT_SIGN && sim->event_fired.bits && i < sim->event_fired.bit_count &&
+                (sim->event_fired.bits[i / 8u] & (1u << (i % 8u))))
+                continue;
+            if (ev->level >= layer_count || ev->x >= ui->map.width || ev->y >= ui->map.height ||
+                ev->x >= sim->map.levels[ev->level].width || ev->y >= sim->map.levels[ev->level].height)
+                continue;
+            size_t idx = (size_t)ev->y * ui->map.width + (size_t)ev->x;
+            ui->map.layers[ev->level][idx].flags |= AOW_CELL_FLAG_EVENT_SIGN;
+            (void)strategic_stamp_push(ui, ev->level, idx);
+        }
     }
     size_t fog_offset = 0;
     for (size_t l = 0; l < layer_count; ++l) {
