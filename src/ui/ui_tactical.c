@@ -26,18 +26,47 @@ typedef struct {
 
 static const aow_color_t text_color={255,240,200,255}, panel={18,22,32,240};
 
+static int32_t owner_race(const aow_sim_t *sim, int32_t owner)
+{
+    for (size_t i=0;i<sim->player_count;i++)
+        if (sim->players[i].id==owner) return sim->players[i].race_id;
+    return -1;
+}
+
+static const aow_unit_def_t *unit_def(const aow_ruleset_t *rules, const aow_sim_unit_t *u)
+{
+    if (u->is_leader || u->hero_index>=0) return NULL;
+    if (u->def_index>=0 && (size_t)u->def_index<rules->unit_count) return &rules->units[u->def_index];
+    if (u->resource_id) for (size_t i=0;i<rules->unit_count;i++)
+        if (rules->units[i].resource.unique_id==u->resource_id) return &rules->units[i];
+    for (size_t i=0;i<rules->unit_count;i++)
+        if (rules->units[i].resource.id==u->resource_id) return &rules->units[i];
+    return NULL;
+}
+
 static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
 {
     const aow_unit_def_t *def = NULL;
     const aow_gfx_def_t *gfx = NULL;
     if (!s || !u || !s->has_rules || !s->vfs) return NULL;
-    if (u->def_index >= 0 && (size_t)u->def_index < s->rules.unit_count)
-        def = &s->rules.units[u->def_index];
-    else for (size_t i = 0; i < s->rules.unit_count; ++i)
-        if (s->rules.units[i].resource.id == u->resource_id) { def = &s->rules.units[i]; break; }
-    if (def) {
+    int32_t gfx_id=0;
+    bool has_gfx=false;
+    if (u->is_leader || u->hero_index>=0) {
+        int32_t race=owner_race(&s->sim,u->owner);
+        if (race>=0) for (size_t i=0;i<s->rules.hero_resource_count;i++)
+            if (s->rules.hero_resources[i].race_id==race) {
+                gfx_id=s->rules.hero_resources[i].gfx_id; has_gfx=true; break;
+            }
+    } else {
+        def=unit_def(&s->rules,u);
+        if (def) { gfx_id=def->gfx_id; has_gfx=true; }
+    }
+    if (has_gfx) {
+        if (gfx_id) for (size_t i=0;i<s->rules.unit_gfx_count;i++)
+            if (s->rules.unit_gfx[i].resource.unique_id==gfx_id) { gfx=&s->rules.unit_gfx[i]; break; }
+        if (!gfx)
         for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
-            if (s->rules.unit_gfx[i].resource.id == def->gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
+            if (s->rules.unit_gfx[i].resource.id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
         if (gfx) {
             for (size_t i = 0; i < gfx->images.count; ++i) {
                 const aow_image_sequence_t *seq = gfx->images.slots[i];
@@ -63,7 +92,7 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
                 if (key) return key;
             }
         }
-        if (def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
+        if (def && def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
             const char *library = s->rules.races[def->race_id].library;
             if (library && *library)
                 return aow_hex_renderer_ensure_sprite(&s->hex_renderer, library, UINT32_MAX);
@@ -190,8 +219,13 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
         const fighter_t *f=&field->roster[i];
         const aow_sim_unit_t *u=f->unit;
         if (u->hp<=0) continue;
+        const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,u):NULL;
+        int32_t race=def?def->race_id:owner_race(&s->sim,u->owner);
+        if (race<0) race=owner_race(&s->sim,u->owner);
         t->render_units[map->unit_count++]=(aow_hex_render_unit_t){
             .col=f->pos.x,.row=f->pos.y,.owner=(uint32_t)u->owner,.selected=f==a,
+            .race_id=(uint8_t)(race<0?0:race>UINT8_MAX?UINT8_MAX:race),
+            .is_leader=u->is_leader || u->hero_index>=0,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
             .hp_max=8,.mp_max=8,.stack_count=1,.sprite_key=resolve_unit_sprite_key(s, u)};
         if (a && f->side!=a->side) {
@@ -224,6 +258,13 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
     const aow_tactical_battle_t *b=&s->sim.battle;
     aow_camera_t *cam=&s->renderer.camera;
     (void)aow_hex_renderer_draw(&s->hex_renderer,&s->tactical.map,cam);
+    if (field->actor && s->assets[AOW_UI_ASSET_COMBAT].loaded) {
+        double x,y;
+        aow_camera_hex_to_screen(cam,field->actor->pos.x,field->actor->pos.y,&x,&y);
+        int w=(int)(39*cam->zoom), h=(int)(37*cam->zoom);
+        (void)aow_ui_draw_asset_slot(&s->ui,&s->assets[AOW_UI_ASSET_COMBAT],2,
+                                    (aow_rect_t){(int)x-w/2,(int)y-h/2,w,h});
+    }
     aow_hex_bounds_t bounds=aow_camera_visible_hex_rect(cam,FIELD_W,FIELD_H);
     for (int y=bounds.min_row;y<=bounds.max_row;y++) for (int x=bounds.min_col;x<=bounds.max_col;x++) {
         if (!inside(x,y)) continue;
@@ -345,25 +386,51 @@ static void battle_header(aow_ui_session_t *s, const field_t *field, int width)
     const aow_tactical_battle_t *b=&s->sim.battle;
     aow_ui_ctx_t *u=&s->ui;
     char line[160];
+    const aow_ilb_t *saved_font=u->font;
+    if (s->assets[AOW_UI_ASSET_FONT_BOLD].loaded) u->font=&s->assets[AOW_UI_ASSET_FONT_BOLD].library;
     aow_ui_draw_panel(u,(aow_rect_t){0,0,width,66},panel);
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,0,width,66},false);
+    int living[2]={0,0};
+    for (int i=0;i<field->count;i++) if (field->roster[i].unit->hp>0) living[field->roster[i].side]++;
     if (b->wall_type!=AOW_WALL_NONE)
         snprintf(line,sizeof line,"Siege   Round %u   %s walls %d/%d %s",b->round,
                  b->wall_type==AOW_WALL_STONE?"Stone":"Wood",b->wall_hp,b->wall_max_hp,
                  b->wall_breached?"(breached)":"");
     else snprintf(line,sizeof line,"Battle   Round %u",b->round);
-    aow_ui_draw_label(u,(aow_rect_t){8,2,width-16,28},line,text_color);
+    aow_ui_draw_label(u,(aow_rect_t){112,3,width-120,24},line,text_color);
     if (!b->active || !field->actor) {
-        aow_ui_draw_label(u,(aow_rect_t){8,32,width-16,28},b->active?"Waiting":"Battle ended",text_color);
+        snprintf(line,sizeof line,"%s   Attacker %d vs Defender %d",b->active?"Waiting":"Battle ended",living[0],living[1]);
+        aow_ui_draw_label(u,(aow_rect_t){112,30,width-120,26},line,text_color);
+        u->font=saved_font;
         return;
     }
     const aow_sim_unit_t *unit=field->actor->unit;
-    snprintf(line,sizeof line,"%s #%u   HP %d/%d   MP %d/%d",b->active_side?"Defender":"Attacker",
-             unit->id,unit->hp,unit->max_hp,unit->mp,unit->max_mp);
-    aow_ui_draw_label(u,(aow_rect_t){8,32,width*3/5-8,28},line,text_color);
-    aow_ui_progress_bar(u,(aow_rect_t){width*3/5,34,width*2/5-10,12},
-                        unit->max_hp>0?(double)unit->hp/unit->max_hp:0);
-    aow_ui_progress_bar(u,(aow_rect_t){width*3/5,49,width*2/5-10,12},
-                        unit->max_mp>0?(double)unit->mp/unit->max_mp:0);
+    aow_rect_t portrait={8,7,48,52};
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UNITBGS],0,portrait);
+    if (u->drawing) {
+        const char *key=resolve_unit_sprite_key(s,unit);
+        aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+        if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,portrait,(aow_color_t){255,255,255,255});
+    }
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],portrait,false);
+    const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,unit):NULL;
+    int race=def?def->race_id:owner_race(&s->sim,unit->owner);
+    if (race<0) race=owner_race(&s->sim,unit->owner);
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(race<0?0:race%13)),(aow_rect_t){62,10,40,44});
+    snprintf(line,sizeof line,"%s #%u   Attacker %d vs Defender %d",b->active_side?"Defender":"Attacker",unit->id,living[0],living[1]);
+    aow_ui_draw_label(u,(aow_rect_t){112,23,width-120,18},line,text_color);
+    const char *names[]={"HP","MP","AT","DF","DM","RS"};
+    int values[]={unit->hp,unit->mp,unit->stats.attack,unit->stats.defense,unit->stats.damage,unit->stats.resistance};
+    const int slots[]={4,5,0,1,2,3};
+    int stat_width=(width-120)/6;
+    for (int i=0;i<6 && stat_width>0;i++) {
+        int x=112+i*stat_width;
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_ICONS],(uint32_t)slots[i],(aow_rect_t){x,43,14,16});
+        if (i<2) snprintf(line,sizeof line,"%s %d/%d",names[i],values[i],i?unit->max_mp:unit->max_hp);
+        else snprintf(line,sizeof line,"%s %d",names[i],values[i]);
+        aow_ui_draw_label(u,(aow_rect_t){x+15,41,stat_width-15,20},line,text_color);
+    }
+    u->font=saved_font;
 }
 
 static void do_tactical(aow_ui_session_t *s, bool draw)
@@ -389,15 +456,22 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     battle_header(s,&field,page.w);
     int top=page.h-44-3*aow_ui_scaled(u,24);
     if (top<66) top=66;
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,66,page.w,top-66},true);
     u->interactive=!draw && !blocked;
     combat_log(s,(aow_rect_t){0,top,page.w,page.h-44-top});
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,top,page.w,page.h-44-top},false);
     int width=page.w/6;
     int action=-1;
     u->interactive=!draw && !blocked && b->active && !ai;
-    for (int i=0;i<5;i++)
-        if (aow_ui_button(u,(aow_rect_t){i*width,page.h-40,width-3,36},actions[i+2])) action=i;
+    for (int i=0;i<5;i++) {
+        aow_rect_t button={i*width+2,page.h-40,width-4,36};
+        if (aow_ui_button(u,button,actions[i+2])) action=i;
+        aow_ui_tooltip(u,button,actions[i+2]);
+    }
     u->interactive=!draw && !blocked;
     bool back=aow_ui_button(u,(aow_rect_t){5*width,page.h-40,width-3,36},"Return");
+    aow_ui_tooltip(u,(aow_rect_t){5*width,page.h-40,width-3,36},"Return to the strategic map");
+    aow_ui_draw_tooltip(u);
     u->interactive=!draw;
     if (draw) { overlays(s); return; }
     if (blocked) return;

@@ -208,6 +208,7 @@ static bool corpus(Session *s)
     CHECK(screen(s, AOW_SCREEN_SCENARIO));
     CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
     CHECK(s->assets[AOW_UI_ASSET_CURSORS].loaded && s->assets[AOW_UI_ASSET_CURSORS].library.slot_count > 0);
+    CHECK(s->assets[AOW_UI_ASSET_COMBAT].loaded && s->assets[AOW_UI_ASSET_COMBAT].library.slot_count > 0);
     const aow_ui_asset_id_t city_assets[] = { AOW_UI_ASSET_GENERICB, AOW_UI_ASSET_CITYWIN,
         AOW_UI_ASSET_PRODWIN, AOW_UI_ASSET_PRODICON };
     for (size_t i = 0; i < sizeof city_assets / sizeof city_assets[0]; ++i)
