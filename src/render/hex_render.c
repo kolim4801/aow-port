@@ -386,6 +386,23 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
         }
         return;
     }
+    if (c->terrain == AOW_TERRAIN_WATER) {
+        if (hex->has_terrain[AOW_TERRAIN_WATER])
+            sp = slot(r, &hex->terrain[AOW_TERRAIN_WATER], "hex-terrain-water", c->variant);
+        if (sp) sprite_center(r, sp, x, y, w, h, tint);
+        else {
+            double offset = (double)(map->water_anim_frame % 4) * h / 32.0;
+            aow_soft_draw_hex(s, x, y, w, h, shade(base, 0.8), base);
+            line(s, x - w * 0.22, y + offset, x + w * 0.13, y + offset, shade(base, 1.35));
+        }
+        if (hex->has_water_anim) {
+            uint32_t frame = (map->water_anim_frame + (uint32_t)col * 7u + (uint32_t)row * 13u) % 67u;
+            sp = slot(r, &hex->water_anim, "hex-water-anim", frame);
+            tint.a = 64;
+            if (sp) sprite_center(r, sp, x, y, w, h * 34.0 / 32.0, tint);
+        }
+        return;
+    }
     sp = c->terrain_sprite_key ? aow_sprite_cache_get(&r->cache, c->terrain_sprite_key) : NULL;
     if (!sp && (unsigned)c->terrain <= AOW_TERRAIN_LAVA && hex->has_terrain[c->terrain] &&
         hex->terrain[c->terrain].slot_count) {
@@ -393,23 +410,12 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
         snprintf(tpfx, sizeof tpfx, "hex-terrain-%u", (unsigned)c->terrain);
         sp = aow_sprite_cache_load_ilb_slot(&r->cache, &hex->terrain[c->terrain], tpfx, c->variant);
     }
-    if (!sp && c->terrain == AOW_TERRAIN_WATER && hex->has_water)
-        sp = slot(r, &hex->water, "hex-water", c->variant + map->water_anim_frame);
-    else if (!sp && hex->has_earth)
+    if (!sp && hex->has_earth)
         sp = slot(r, &hex->earth, "hex-earth", c->variant);
     if (sp) {
         sprite_center(r, sp, x, y, w, h, tint);
     } else {
         aow_soft_draw_hex(s, x, y, w, h, shade(base, 0.8), base);
-        if (c->terrain == AOW_TERRAIN_WATER) {
-            double offset = (double)(map->water_anim_frame % 4) * h / 32.0;
-            line(s, x - w * 0.22, y + offset, x + w * 0.13, y + offset, shade(base, 1.35));
-        }
-    }
-    if (c->terrain == AOW_TERRAIN_WATER && hex->has_water_anim) {
-        uint32_t frame = (map->water_anim_frame + (uint32_t)col * 7u + (uint32_t)row * 13u) % 67u;
-        sp = slot(r, &hex->water_anim, "hex-water-anim", frame);
-        if (sp) sprite_center(r, sp, x, y, w, h * 34.0 / 32.0, tint);
     }
     return;
 draw_roads:
