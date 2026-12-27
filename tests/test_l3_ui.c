@@ -241,8 +241,27 @@ static bool hashes(Session *s, Hashes *out)
     return true;
 }
 
+static bool pause_menu(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    for (int i=0; i<2; ++i) {
+        s->ui.cancel=true;
+        aow_ui_strategic_update(s);
+        CHECK(s->screen==AOW_SCREEN_STRATEGIC && s->strategic.pause_menu_open==(i==0));
+        CHECK(!s->ui.cancel && !s->ui.modal_open);
+    }
+    s->settings_return_screen=AOW_SCREEN_STRATEGIC;
+    CHECK(screen(s, AOW_SCREEN_SETTINGS));
+    s->ui.cancel=true;
+    aow_ui_settings_update(s);
+    CHECK(s->screen==AOW_SCREEN_STRATEGIC && s->settings_return_screen==AOW_SCREEN_TITLE);
+    return true;
+}
+
 static bool corpus(Session *s)
 {
+    CHECK(s->assets[AOW_UI_ASSET_MENUS].loaded && s->assets[AOW_UI_ASSET_MENUS].library.slot_count==28);
+    CHECK(s->assets[AOW_UI_ASSET_AUDIOIMG].loaded && s->assets[AOW_UI_ASSET_AUDIOIMG].library.slot_count==3);
     const aow_ui_asset_id_t scene_assets[] = { AOW_UI_ASSET_FSMAP, AOW_UI_ASSET_UCMAP,
         AOW_UI_ASSET_LSETUP, AOW_UI_ASSET_ENDSCENE };
     for (size_t i = 0; i < sizeof scene_assets / sizeof scene_assets[0]; ++i)
@@ -392,6 +411,7 @@ static bool suite(const char *root, const char *capture)
     cfg.capture_internal_enabled = false;
     cfg.width = 640;
     cfg.height = 480;
+    CHECK(run(&cfg, pause_menu, NULL));
     Hashes a = {0}, b = {0};
     CHECK(run(&cfg, NULL, &a) && run(&cfg, NULL, &b));
     CHECK(a.title && a.title == b.title && a.strategic && a.strategic == b.strategic);

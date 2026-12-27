@@ -56,7 +56,7 @@ typedef enum {
     AOW_UI_ASSET_ENDSCENE, AOW_UI_ASSET_COMBAT,
     AOW_UI_ASSET_ITEM_HEAD, AOW_UI_ASSET_ITEM_BODY, AOW_UI_ASSET_ITEM_ATTACK,
     AOW_UI_ASSET_ITEM_DEFEND, AOW_UI_ASSET_ITEM_RINGS, AOW_UI_ASSET_ITEM_SCROLL,
-    AOW_UI_ASSET_ITEM_USE, AOW_UI_ASSET_COUNT
+    AOW_UI_ASSET_ITEM_USE, AOW_UI_ASSET_MENUS, AOW_UI_ASSET_AUDIOIMG, AOW_UI_ASSET_COUNT
 } aow_ui_asset_id_t;
 
 typedef enum {
@@ -190,7 +190,7 @@ typedef struct {
     uint32_t stack_id;
     aow_sim_pos_t hover, selection;
     aow_rect_t minimap_rect;
-    bool show_minimap, show_grid;
+    bool show_minimap, show_grid, pause_menu_open;
 } aow_ui_strategic_state_t;
 
 typedef struct { size_t index; int scroll, tab; } aow_ui_detail_state_t;
@@ -258,7 +258,7 @@ struct aow_ui_session {
     aow_mld_t *dict_aow, *dict_resstr;
     aow_ui_asset_t assets[AOW_UI_ASSET_COUNT];
     aow_ui_ai_hook_t ai_hook;
-    aow_ui_screen_t screen, prev_screen;
+    aow_ui_screen_t screen, prev_screen, settings_return_screen;
     bool running, quit_requested;
     aow_tick_clock_t clock;
     uint64_t frame_count, sim_ticks;

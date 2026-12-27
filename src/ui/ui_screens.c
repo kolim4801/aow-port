@@ -460,6 +460,12 @@ static void do_settings(Session *s, bool draw)
     v=(int)o->audio.master_volume; slide(p,0,5,"Master",&v,0,100); o->audio.master_volume=(unsigned)v;
     v=(int)o->audio.music_volume; slide(p,0,6,"Music",&v,0,100); o->audio.music_volume=(unsigned)v;
     v=(int)o->audio.sfx_volume; slide(p,0,7,"SFX",&v,0,100); o->audio.sfx_volume=(unsigned)v;
+    if (s->assets[AOW_UI_ASSET_AUDIOIMG].loaded) {
+        aow_rect_t r=area(p,6,5,6,3);
+        int height=r.h < 76 ? r.h : 76, width=height*51/76;
+        (void)aow_ui_draw_asset_slot(p.ui,&s->assets[AOW_UI_ASSET_AUDIOIMG],0,(aow_rect_t){r.x+r.w/4-width/2,r.y,width,height});
+        (void)aow_ui_draw_asset_slot(p.ui,&s->assets[AOW_UI_ASSET_AUDIOIMG],1,(aow_rect_t){r.x+3*r.w/4-width/2,r.y,width,height});
+    }
     check(p,6,3,"Smart AI",&o->gameplay.smart_ai); check(p,6,4,"Vanilla Rules",&o->gameplay.vanilla_rules);
     if(button(p,6,10,3,"Save & Apply")) {
         aow_crt_mode_t cm; aow_aspect_mode_t am;
@@ -471,7 +477,12 @@ static void do_settings(Session *s, bool draw)
         if(path) { if(!aow_options_save(o,path)) notice(s,"Could not save options"); aow_free(path); }
         return;
     }
-    back(p);
+    if (button(p,9,12,3,"Back") || (p.ui->interactive && p.ui->cancel)) {
+        p.ui->cancel=false;
+        aow_ui_screen_t target=s->settings_return_screen==AOW_SCREEN_STRATEGIC && s->has_sim ? AOW_SCREEN_STRATEGIC : AOW_SCREEN_TITLE;
+        s->settings_return_screen=AOW_SCREEN_TITLE;
+        aow_ui_session_set_screen(s,target);
+    }
 }
 
 static void do_mp_lobby(Session *s, bool draw)

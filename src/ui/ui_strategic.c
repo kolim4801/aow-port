@@ -531,6 +531,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     s->renderer.camera.viewport_w=map_inner.w;
     s->renderer.camera.viewport_h=map_inner.h;
     u->drawing=draw; u->interactive=!draw; u->item_count=0;
+    bool was_paused=st->pause_menu_open;
+    if (!draw && u->cancel) {
+        st->pause_menu_open=!st->pause_menu_open;
+        u->cancel=false;
+    }
+    bool block_background=was_paused || st->pause_menu_open;
+    bool saved_modal=u->modal_open;
+    if (block_background) u->modal_open=true;
     st->minimap_rect=(aow_rect_t){wm_rect.x+22,wm_rect.y+38,side_w-44,wm_h-84};
     st->map.parchment_shroud=true;
     aow_sim_player_t *p=strategic_player(s);
@@ -666,7 +674,15 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             aow_ui_tooltip(u,hero_button,"Hero has unspent skill points");
         }
     }
-    if (aow_ui_button(u,(aow_rect_t){4,map_pane_h+5,39,38},tb->loaded?"":"Menu")) aow_ui_session_set_screen(s,AOW_SCREEN_TITLE);
+    if (aow_ui_button(u,(aow_rect_t){4,map_pane_h+5,39,38},tb->loaded?"":"Menu")) {
+        st->pause_menu_open=true;
+        block_background=true;
+        u->modal_open=true;
+    } else if (!draw && was_paused && st->pause_menu_open && u->clicked &&
+               u->click_x>=4 && u->click_x<43 && u->click_y>=map_pane_h+5 && u->click_y<map_pane_h+43) {
+        st->pause_menu_open=false;
+        u->clicked=false;
+    }
     if (tb->loaded) (void)aow_ui_draw_asset_slot(u,tb,u->down?12:9,(aow_rect_t){4,map_pane_h+5,39,38});
     aow_rect_t grid_rect={52,map_pane_h+10,tab_w,26};
     aow_rect_t layer_rect={52+4*tab_w,map_pane_h+10,tab_w,26};
@@ -736,7 +752,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     int mx=u->clicked?u->click_x:u->mouse_x, my=u->clicked?u->click_y:u->mouse_y;
-    if (!draw && st->show_minimap && (u->clicked || (u->down && u->mouse_valid &&
+    if (!draw && !block_background && st->show_minimap && (u->clicked || (u->down && u->mouse_valid &&
         u->click_x>=st->minimap_rect.x && u->click_y>=st->minimap_rect.y &&
         u->click_x<st->minimap_rect.x+st->minimap_rect.w && u->click_y<st->minimap_rect.y+st->minimap_rect.h)) && s->sim.map.map_width && s->sim.map.map_height &&
         mx>=st->minimap_rect.x && my>=st->minimap_rect.y && mx<st->minimap_rect.x+st->minimap_rect.w && my<st->minimap_rect.y+st->minimap_rect.h) {
@@ -749,7 +765,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         double x,y;
         aow_camera_hex_to_world(&s->renderer.camera,col,row,&x,&y);
         aow_camera_pan_to(&s->renderer.camera,x,y,true);
-    } else if (!draw && u->clicked && u->click_x>=map_inner.x && u->click_x<map_inner.x+map_inner.w &&
+    } else if (!draw && !block_background && u->clicked && u->click_x>=map_inner.x && u->click_x<map_inner.x+map_inner.w &&
                u->click_y>=map_inner.y && u->click_y<map_inner.y+map_inner.h) {
         int32_t col,row;
         aow_camera_screen_to_hex(&s->renderer.camera,u->click_x,u->click_y,&col,&row);
@@ -794,6 +810,49 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         for (size_t i=0;i<count;i++) bindings[i]=(aow_cheat_binding_t){entries[i].glyph,entries[i].label};
         aow_cheat_sheet_t sheet={.title="Controls",.bindings=bindings,.binding_count=count,.visible=true};
         aow_renderer_draw_cheat_sheet(&s->renderer,&sheet);
+    }
+    u->modal_open=saved_modal;
+    if (st->pause_menu_open) {
+        int bw=220, bh=300;
+        if (bw>(int)w-16) bw=(int)w-16;
+        if (bh>(int)h-16) bh=(int)h-16;
+        aow_rect_t box={((int)w-bw)/2,((int)h-bh)/2,bw,bh};
+        aow_ui_asset_t *menus=&s->assets[AOW_UI_ASSET_MENUS];
+        aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},(aow_color_t){0,0,0,160});
+        aow_ui_draw_panel(u,box,(aow_color_t){55,53,45,255});
+        if (menus->loaded && menus->library.slot_count>=8) {
+            aow_rect_t slices[8]={{box.x,box.y,10,16},{box.x+10,box.y,bw-20,16},
+                {box.x+bw-10,box.y,10,16},{box.x,box.y+16,10,bh-32},
+                {box.x+bw-10,box.y+16,10,bh-32},{box.x,box.y+bh-16,10,16},
+                {box.x+10,box.y+bh-16,bw-20,16},{box.x+bw-10,box.y+bh-16,10,16}};
+            for (uint32_t i=0;i<8;i++) (void)aow_ui_draw_asset_slot(u,menus,i,slices[i]);
+        } else aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_DRAGMENU],0,(aow_rect_t){box.x+18,box.y+16,32,32});
+        aow_ui_draw_label(u,(aow_rect_t){box.x+52,box.y+16,bw-70,32},"Menu",(aow_color_t){246,235,201,255});
+        u->item_count=0;
+        if (!was_paused && !draw) { u->focus=0; u->previous_items=0; }
+        int step=(bh-75)/6;
+        static const char *const labels[]={"Resume","Quick Save","Quick Load","Settings","Main Menu","Quit"};
+        for (int i=0;i<6;i++) if (aow_ui_button(u,(aow_rect_t){box.x+25,box.y+52+i*step,bw-50,step-3},labels[i])) {
+            if (i==0) st->pause_menu_open=false;
+            else if (i==1) {
+                bool ok=aow_ui_session_quicksave(s);
+                if (ok) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
+                snprintf(s->status,sizeof s->status,"%s",ok?"Game saved":"Cannot save game");
+                s->status_until_ms=aow_time_ms()+4000;
+            } else if (i==2) {
+                if (aow_ui_session_quickload(s)) { st->pause_menu_open=false; st->stack_id=0; return; }
+                snprintf(s->status,sizeof s->status,"Cannot load saved game");
+                s->status_until_ms=aow_time_ms()+4000;
+            } else if (i==3) {
+                s->settings_return_screen=AOW_SCREEN_STRATEGIC; st->pause_menu_open=false;
+                aow_ui_session_set_screen(s,AOW_SCREEN_SETTINGS); return;
+            } else if (i==4) {
+                st->pause_menu_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_TITLE); return;
+            } else { s->running=false; return; }
+        }
+        if (s->status_until_ms>aow_time_ms())
+            aow_ui_draw_label(u,(aow_rect_t){box.x+12,box.y+bh-24,bw-24,18},s->status,(aow_color_t){255,220,140,255});
     }
     if (draw && u->mouse_valid) {
         aow_ui_cursor_t cursor = AOW_CURSOR_DEFAULT;
