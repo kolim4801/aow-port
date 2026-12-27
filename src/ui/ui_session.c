@@ -623,6 +623,38 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
     if (s->has_sim) { aow_sim_free(&s->sim); s->has_sim = false; }
     if (!aow_sim_init_from_map(&s->sim, map, &s->rules, s->rmg_config.seed,
                                s->options.gameplay.vanilla_rules)) return false;
+    if (s->leader_custom.enabled && s->sim.player_count) {
+        const aow_ui_leader_custom_t *lc = &s->leader_custom;
+        aow_sim_player_t *p = NULL;
+        for (size_t i = 0; i < s->sim.player_count; ++i) {
+            if (!s->sim.players[i].is_ai && !s->sim.players[i].is_independent) {
+                p = &s->sim.players[i];
+                break;
+            }
+        }
+        if (!p) p = &s->sim.players[0];
+        if (lc->name[0]) {
+            char *cname = aow_strdup(lc->name);
+            if (cname) { aow_free(p->name); p->name = cname; }
+        }
+        if (s->rules.race_count && lc->race_index >= 0 && (size_t)lc->race_index < s->rules.race_count)
+            p->race_id = s->rules.races[lc->race_index].resource.id;
+        if (lc->alignment >= 0 && lc->alignment < 6)
+            p->alignment = (aow_alignment_t)lc->alignment;
+        for (size_t i = 0; i < s->sim.hero_count; ++i) {
+            if (s->sim.heroes[i].unit_id != p->leader_unit_id) continue;
+            uint8_t count = 0;
+            for (int k = 0; k < 3; ++k) {
+                uint8_t sp = (uint8_t)(lc->spheres[k] % 7);
+                bool dup = false;
+                for (uint8_t m = 0; m < count; ++m)
+                    if (s->sim.heroes[i].spell_spheres[m] == sp) dup = true;
+                if (!dup && count < 8) s->sim.heroes[i].spell_spheres[count++] = sp;
+            }
+            s->sim.heroes[i].sphere_count = count;
+            break;
+        }
+    }
     s->strategic.terrain_baked = false;
     s->sim.turn = 1;
     s->has_sim = true;

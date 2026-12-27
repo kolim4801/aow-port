@@ -658,9 +658,11 @@ static void do_rmg(Session *s, bool draw)
     Page p = scene_page(s,draw,"Random Map Setup",AOW_UI_ASSET_LSETUP,0);
     aow_ui_rmg_state_t *u = &s->rmg;
     if (!u->initialized) { aow_rmg_config_defaults(&s->rmg_config); snprintf(u->seed,sizeof u->seed,"%" PRIu64,s->rmg_config.seed); u->initialized=true; }
-    if (button(p,0,1,2,u->tab ? "General" : "World")) u->tab = !u->tab;
+    if (button(p,0,1,2,"General")) u->tab = 0;
+    if (button(p,2,1,2,"World")) u->tab = 1;
+    if (button(p,4,1,2,"Leader")) u->tab = 2;
     aow_rmg_config_t *c = &s->rmg_config;
-    if (!u->tab) {
+    if (u->tab == 0) {
         aow_ui_text_field(p.ui,area(p,0,2,6,1),"Seed",u->seed,sizeof u->seed,false);
         int size = c->width == 40 ? 0 : c->width == 64 ? 1 : c->width == 96 ? 2 : 3;
         if (button(p,0,3,6,"Map Size")) { static const int sizes[]={40,64,96,128}; c->width=sizes[(size+1)%4]; c->height=c->width; }
@@ -668,7 +670,7 @@ static void do_rmg(Session *s, bool draw)
         if (slide(p,0,5,"Players",&c->num_players,2,12)) {}
         check(p,0,6,"Symmetric MP",&c->symmetric_mp); check(p,0,7,"Water",&c->allow_water_maps);
         slide(p,0,8,"Water %",&c->water_percent,0,60);
-    } else {
+    } else if (u->tab == 1) {
         int climate[]={ (int)c->climate.temperate,(int)c->climate.frozen,(int)c->climate.desert,
                         (int)c->climate.tropical,(int)c->climate.wasteland,(int)c->climate.underground };
         static const char *const names[]={"Temperate","Frozen","Desert","Tropical","Wasteland","Underground"};
@@ -677,6 +679,47 @@ static void do_rmg(Session *s, bool draw)
             (uint32_t)climate[3],(uint32_t)climate[4],(uint32_t)climate[5]};
         slide(p,6,2,"Magic Nodes",&c->magic_node_density,0,100); slide(p,6,3,"Neutral Sites",&c->neutral_site_density,0,100);
         slide(p,6,4,"Heroes/Items",&c->hero_item_density,0,100);
+    } else {
+        aow_ui_leader_custom_t *lc = &s->leader_custom;
+        if (!lc->name[0]) {
+            snprintf(lc->name, sizeof lc->name, "Wanderer");
+            lc->alignment = 2;
+            lc->spheres[0] = 0; lc->spheres[1] = 1; lc->spheres[2] = 4;
+        }
+        check(p,0,2,"Custom Leader",&lc->enabled);
+        aow_ui_text_field(p.ui,area(p,0,3,6,1),"Name",lc->name,sizeof lc->name,false);
+        static const char *const aligns[] = {"Pure Good","Good","Pure Neutral","Neutral","Evil","Pure Evil"};
+        static const char *const spheres[] = {"Cosmos","Life","Death","Earth","Air","Fire","Water"};
+        const char *race_names[16];
+        int race_count = 0;
+        for (size_t i = 0; i < s->rules.race_count && race_count < 16; ++i)
+            race_names[race_count++] = s->rules.races[i].name ? s->rules.races[i].name : "Race";
+        if (race_count > 0) {
+            if (lc->race_index < 0 || lc->race_index >= race_count) lc->race_index = 0;
+            (void)aow_ui_cycle(p.ui,area(p,0,4,6,1),"Race",&lc->race_index,race_names,race_count);
+        }
+        if (lc->alignment < 0 || lc->alignment >= 6) lc->alignment = 2;
+        (void)aow_ui_cycle(p.ui,area(p,0,5,6,1),"Align",&lc->alignment,aligns,6);
+        for (int i = 0; i < 3; ++i) {
+            int sp = (int)(lc->spheres[i] % 7);
+            char lbl[16];
+            snprintf(lbl, sizeof lbl, "Sphere %d", i + 1);
+            if (aow_ui_cycle(p.ui,area(p,0,6+i,6,1),lbl,&sp,spheres,7))
+                lc->spheres[i] = (uint8_t)sp;
+        }
+        int32_t race_id = (race_count > 0 && lc->race_index < (int)s->rules.race_count) ?
+            s->rules.races[lc->race_index].resource.id : 0;
+        if (race_id < 0) race_id = 0;
+        aow_rect_t portrait = area(p,7,2,2,4);
+        aow_ui_draw_stone_frame(p.ui,&s->assets[AOW_UI_ASSET_GENERICF],portrait,false);
+        if (draw) {
+            const char *pk = aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)(race_id%12));
+            if (!pk) pk = aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+            aow_sprite_t *sp = pk ? aow_sprite_cache_get(&s->renderer.cache,pk) : NULL;
+            if (sp) aow_renderer_draw_sprite(&s->renderer,sp,(aow_rect_t){portrait.x+4,portrait.y+4,portrait.w-8,portrait.h-8},(aow_color_t){255,255,255,255});
+        }
+        (void)aow_ui_draw_asset_slot(p.ui,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+race_id%13),area(p,9,2,2,3));
+        label(p,7,6,4,lc->enabled ? "Applied on launch" : "Using map default");
     }
     if (button(p,6,10,3,"Generate & Play")) {
         char *end=NULL; errno=0; uint64_t seed=strtoull(u->seed,&end,0);

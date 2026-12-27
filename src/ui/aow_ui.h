@@ -297,7 +297,18 @@ typedef struct {
     aow_editor_tool_t tool;
     int32_t palette_id;
     unsigned brush_radius;
+    int owner_player;
+    int event_type;
+    char event_title[64];
+    char event_payload[160];
 } aow_ui_editor_state_t;
+
+typedef struct {
+    bool enabled;
+    char name[48];
+    int race_index, alignment, portrait_index;
+    uint8_t spheres[3];
+} aow_ui_leader_custom_t;
 
 struct aow_ui_session {
     aow_ui_config_t config;
@@ -357,6 +368,7 @@ struct aow_ui_session {
     aow_ui_detail_state_t city, spellbook, diplomacy, hero;
     aow_ui_tactical_state_t tactical;
     aow_ui_editor_state_t editor_ui;
+    aow_ui_leader_custom_t leader_custom;
     struct { int32_t winner; uint32_t turns; int scroll; bool finalized; } victory;
 };
 

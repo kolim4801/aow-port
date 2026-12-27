@@ -1,8 +1,20 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ui/aow_ui.h"
 #include "platform/aow_platform.h"
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
+
+static bool ed_contains_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a = text, *b = part;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
 
 static aow_rect_t page_rect(aow_ui_session_t *s)
 {
@@ -103,20 +115,52 @@ static void apply_click(aow_ui_session_t *s, aow_rect_t canvas)
     case AOW_EDITOR_TOOL_ELEVATION_BRUSH: case AOW_EDITOR_TOOL_ERASE:
         (void)aow_editor_brush(ed,col,row,s->editor_ui.palette_id,(uint32_t)s->editor_ui.palette_id,0x3fu); break;
     case AOW_EDITOR_TOOL_PLACE_STRUCTURE: {
-        aow_map_structure_t v={0}; v.kind=AOW_STRUCTURE_OTHER; v.structure_id=s->editor_ui.palette_id;
+        aow_map_structure_t v={0};
+        v.kind=AOW_STRUCTURE_OTHER;
+        v.owner_player=(uint8_t)(s->editor_ui.owner_player<0?0:s->editor_ui.owner_player>11?11:s->editor_ui.owner_player);
         v.x=(uint8_t)col; v.y=(uint8_t)row; v.level=ed->active_layer; v.anchor_x=v.x; v.anchor_y=v.y;
-        (void)aow_editor_place_structure(ed,&v); break;
+        if (s->editor_ui.palette_id>=0 && (size_t)s->editor_ui.palette_id<ed->ruleset.structure_count) {
+            const aow_structure_def_t *sd=&ed->ruleset.structures[s->editor_ui.palette_id];
+            v.resource_id=sd->map.resource.id;
+            v.structure_id=sd->map.resource.id;
+            v.name=sd->name?aow_strdup(sd->name):NULL;
+            if (ed_contains_ci(sd->name,"city") || ed_contains_ci(sd->name,"town") || ed_contains_ci(sd->name,"village"))
+                v.kind=AOW_STRUCTURE_CITY;
+            else if (ed_contains_ci(sd->name,"cave")) v.kind=AOW_STRUCTURE_CAVE;
+            else if (ed_contains_ci(sd->name,"teleport") || ed_contains_ci(sd->name,"portal")) v.kind=AOW_STRUCTURE_TELEPORT;
+        } else {
+            v.structure_id=s->editor_ui.palette_id;
+        }
+        (void)aow_editor_place_structure(ed,&v);
+        aow_free(v.name);
+        break;
     }
     case AOW_EDITOR_TOOL_PLACE_CAVE_PAIR:
         (void)aow_editor_place_cave_pair(ed,col,row,ed->active_layer,col,row,(ed->active_layer+1)%m->level_count,"Cave"); break;
     case AOW_EDITOR_TOOL_PLACE_UNIT: case AOW_EDITOR_TOOL_PLACE_HERO: {
-        aow_map_unit_t v={0}; v.resource_id=s->editor_ui.palette_id; v.x=(uint8_t)col;
-        v.y=(uint8_t)row; v.level=ed->active_layer; v.is_hero=ed->active_tool==AOW_EDITOR_TOOL_PLACE_HERO;
+        aow_map_unit_t v={0};
+        v.owner_player=(uint8_t)(s->editor_ui.owner_player<0?0:s->editor_ui.owner_player>11?11:s->editor_ui.owner_player);
+        if (s->editor_ui.palette_id>=0 && (size_t)s->editor_ui.palette_id<ed->ruleset.unit_count)
+            v.resource_id=ed->ruleset.units[s->editor_ui.palette_id].resource.id;
+        else
+            v.resource_id=s->editor_ui.palette_id;
+        v.x=(uint8_t)col; v.y=(uint8_t)row; v.level=ed->active_layer;
+        v.is_hero=ed->active_tool==AOW_EDITOR_TOOL_PLACE_HERO;
         (void)(v.is_hero?aow_editor_place_hero(ed,&v):aow_editor_place_unit(ed,&v)); break;
     }
     case AOW_EDITOR_TOOL_PLACE_EVENT: {
-        aow_map_event_t v={0}; v.event_id=s->editor_ui.palette_id; v.x=(uint8_t)col;
-        v.y=(uint8_t)row; v.level=ed->active_layer; v.type=AOW_EVENT_OTHER; (void)aow_editor_place_event(ed,&v); break;
+        static const aow_map_event_type_t ev_types[]={
+            AOW_EVENT_MESSAGE, AOW_EVENT_SIGN, AOW_EVENT_TUTORIAL,
+            AOW_EVENT_FLAG_MESSAGE, AOW_EVENT_SONG, AOW_EVENT_SAMPLE
+        };
+        int et=s->editor_ui.event_type>=0 && s->editor_ui.event_type<6 ? s->editor_ui.event_type : 0;
+        aow_map_event_t v={0};
+        v.event_id=s->editor_ui.palette_id;
+        v.x=(uint8_t)col; v.y=(uint8_t)row; v.level=ed->active_layer;
+        v.type=ev_types[et];
+        v.title=s->editor_ui.event_title[0]?s->editor_ui.event_title:NULL;
+        v.payload=s->editor_ui.event_payload[0]?s->editor_ui.event_payload:NULL;
+        (void)aow_editor_place_event(ed,&v); break;
     }
     case AOW_EDITOR_TOOL_SELECT: break;
     }
@@ -197,24 +241,45 @@ static void do_editor(aow_ui_session_t *s, bool draw)
     int ly=lp.y+6*34*scale; if (aow_ui_cycle(u,(aow_rect_t){lp.x,ly,lp.w,30*scale},"Layer",&layer,layers,3)) s->editor.active_layer=(uint8_t)layer;
     int radius=(int)s->editor.brush_radius;
     if (aow_ui_slider(u,(aow_rect_t){lp.x,ly+34*scale,lp.w,30*scale},"Brush Radius",&radius,0,3)) { s->editor.brush_radius=(uint8_t)radius; s->editor_ui.brush_radius=(unsigned)radius; }
+    (void)aow_ui_slider(u,(aow_rect_t){lp.x,ly+68*scale,lp.w,30*scale},"Owner",&s->editor_ui.owner_player,0,11);
     static const char *const right_tabs[]={"Map Palette","Rules Editor"}; int rt=s->editor_ui.rules_tab<0?0:((s->editor_ui.rules_tab>=4)?1:0);
     if (aow_ui_cycle(u,(aow_rect_t){rp.x,rp.y,rp.w,30*scale},"Panel",&rt,right_tabs,2)) s->editor_ui.rules_tab=rt?0:-1;
     if (s->editor_ui.rules_tab>=0) rules_panel(s,rp);
-    else {
-        const aow_map_t *m=&s->editor.map; size_t count=32;
-        if (s->editor.active_tool==AOW_EDITOR_TOOL_PLACE_STRUCTURE) count=s->editor.ruleset.item_count;
-        else if (s->editor.active_tool==AOW_EDITOR_TOOL_PLACE_UNIT || s->editor.active_tool==AOW_EDITOR_TOOL_PLACE_HERO) count=s->editor.ruleset.unit_count;
-        int scroll=s->editor_ui.palette_scroll; aow_ui_list_begin(u,(aow_rect_t){rp.x,rp.y+36*scale,rp.w,rp.h-40*scale},(int)count,&scroll); s->editor_ui.palette_scroll=scroll;
-        for (size_t i=0;i<count;i++) { char label[64]; (void)snprintf(label,sizeof label,"ID %zu",i);
-            if (aow_ui_list_item(u,(int)i,label,s->editor_ui.palette_id==(int32_t)i)) s->editor_ui.palette_id=(int32_t)i; }
-        (void)m;
+    else if (s->editor.active_tool==AOW_EDITOR_TOOL_PLACE_EVENT) {
+        static const char *const ev_names[]={"Message","Sign","Tutorial","Flag","Song","Sample"};
+        (void)aow_ui_cycle(u,(aow_rect_t){rp.x,rp.y+36*scale,rp.w,30*scale},"Type",&s->editor_ui.event_type,ev_names,6);
+        aow_ui_text_field(u,(aow_rect_t){rp.x,rp.y+72*scale,rp.w,30*scale},"Title",s->editor_ui.event_title,sizeof s->editor_ui.event_title,false);
+        aow_ui_text_field(u,(aow_rect_t){rp.x,rp.y+108*scale,rp.w,30*scale},"Text",s->editor_ui.event_payload,sizeof s->editor_ui.event_payload,false);
+    } else {
+        aow_editor_t *ed=&s->editor;
+        size_t count=32;
+        if (ed->active_tool==AOW_EDITOR_TOOL_TERRAIN_BRUSH && ed->ruleset.terrain_count) count=ed->ruleset.terrain_count;
+        else if (ed->active_tool==AOW_EDITOR_TOOL_PLACE_STRUCTURE) count=ed->ruleset.structure_count;
+        else if (ed->active_tool==AOW_EDITOR_TOOL_PLACE_UNIT || ed->active_tool==AOW_EDITOR_TOOL_PLACE_HERO) count=ed->ruleset.unit_count;
+        int scroll=s->editor_ui.palette_scroll;
+        aow_ui_list_begin(u,(aow_rect_t){rp.x,rp.y+36*scale,rp.w,rp.h-40*scale},(int)count,&scroll);
+        s->editor_ui.palette_scroll=scroll;
+        for (size_t i=0;i<count;i++) {
+            char label[96];
+            const char *name=NULL;
+            if (ed->active_tool==AOW_EDITOR_TOOL_TERRAIN_BRUSH && i<ed->ruleset.terrain_count)
+                name=ed->ruleset.terrains[i].label;
+            else if (ed->active_tool==AOW_EDITOR_TOOL_PLACE_STRUCTURE && i<ed->ruleset.structure_count)
+                name=ed->ruleset.structures[i].name;
+            else if ((ed->active_tool==AOW_EDITOR_TOOL_PLACE_UNIT || ed->active_tool==AOW_EDITOR_TOOL_PLACE_HERO) && i<ed->ruleset.unit_count)
+                name=ed->ruleset.units[i].name;
+            if (name && *name) (void)snprintf(label,sizeof label,"%zu %s",i,name);
+            else (void)snprintf(label,sizeof label,"ID %zu",i);
+            if (aow_ui_list_item(u,(int)i,label,s->editor_ui.palette_id==(int32_t)i)) s->editor_ui.palette_id=(int32_t)i;
+        }
     }
-    bool undo=aow_ui_button(u,(aow_rect_t){4*scale,4*scale,64*scale,34*scale},"Undo");
-    bool redo=aow_ui_button(u,(aow_rect_t){70*scale,4*scale,64*scale,34*scale},"Redo");
-    bool newmap=aow_ui_button(u,(aow_rect_t){136*scale,4*scale,72*scale,34*scale},"New");
-    bool validate=aow_ui_button(u,(aow_rect_t){210*scale,4*scale,72*scale,34*scale},"Check");
-    bool save=aow_ui_button(u,(aow_rect_t){284*scale,4*scale,88*scale,34*scale},"Save HSM");
-    bool mod=aow_ui_button(u,(aow_rect_t){374*scale,4*scale,100*scale,34*scale},"Export Mod");
+    bool undo=aow_ui_button(u,(aow_rect_t){4*scale,4*scale,56*scale,34*scale},"Undo");
+    bool redo=aow_ui_button(u,(aow_rect_t){62*scale,4*scale,56*scale,34*scale},"Redo");
+    bool newmap=aow_ui_button(u,(aow_rect_t){120*scale,4*scale,56*scale,34*scale},"New");
+    bool validate=aow_ui_button(u,(aow_rect_t){178*scale,4*scale,64*scale,34*scale},"Check");
+    bool load=aow_ui_button(u,(aow_rect_t){244*scale,4*scale,82*scale,34*scale},"Load HSM");
+    bool save=aow_ui_button(u,(aow_rect_t){328*scale,4*scale,82*scale,34*scale},"Save HSM");
+    bool mod=aow_ui_button(u,(aow_rect_t){412*scale,4*scale,94*scale,34*scale},"Export Mod");
     bool back=aow_ui_button(u,(aow_rect_t){page.w-70*scale,4*scale,66*scale,34*scale},"Title");
     if (!draw) {
         if (undo && aow_editor_can_undo(&s->editor)) (void)aow_editor_undo(&s->editor);
@@ -222,6 +287,10 @@ static void do_editor(aow_ui_session_t *s, bool draw)
         if (newmap) (void)aow_editor_new_map(&s->editor,32,32,3);
         if (validate) { char error[192]; bool ok=aow_editor_validate_map(&s->editor,error,sizeof error);
             (void)snprintf(s->status,sizeof s->status,"%s",ok?"Map is valid":error); }
+        if (load) { char path[512]; const char *dir=s->config.user_dir?s->config.user_dir:"/srv/storage/tmp";
+            (void)snprintf(path,sizeof path,"%s/editor_map.hsm",dir);
+            bool ok=aow_editor_load_map(&s->editor,path);
+            (void)snprintf(s->status,sizeof s->status,"%s %.220s",ok?"Loaded":"Load failed:",path); }
         if (save || mod) { char path[512]; const char *dir=s->config.user_dir?s->config.user_dir:"/srv/storage/tmp";
             (void)snprintf(path,sizeof path,"%s/%s",dir,save?"editor_map.hsm":"editor_mod.aowmod");
             bool ok=save?aow_editor_export_scenario(&s->editor,path):aow_editor_export_aowmod_zip(&s->editor,NULL,path,NULL);
