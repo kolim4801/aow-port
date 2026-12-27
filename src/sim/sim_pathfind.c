@@ -113,6 +113,17 @@ typedef struct {
     bool closed;
 } node_t;
 
+static inline node_t *touch(node_t *nodes, uint8_t *seen, size_t idx, aow_sim_pos_t pos)
+{
+    uint8_t mask = (uint8_t)(1u << (idx & 7u));
+    if (!(seen[idx >> 3] & mask)) {
+        seen[idx >> 3] |= mask;
+        nodes[idx] = (node_t){.pos = pos, .g = UINT64_MAX, .f = UINT64_MAX,
+            .parent = SIZE_MAX, .heap_index = SIZE_MAX, .closed = false};
+    }
+    return &nodes[idx];
+}
+
 typedef struct { node_t *nodes; size_t *items, count; } heap_t;
 
 static bool less(const node_t *a, const node_t *b)
@@ -175,29 +186,17 @@ static uint64_t heuristic(aow_sim_pos_t p, aow_sim_pos_t goal)
     return 2 * (uint64_t)(p.level > goal.level ? p.level - goal.level : goal.level - p.level);
 }
 
-static bool hostile(const aow_sim_t *sim, const aow_sim_stack_t *stack, aow_sim_pos_t p)
-{
-    for (size_t i = 0; i < sim->stack_count; ++i) {
-        const aow_sim_stack_t *s = &sim->stacks[i];
-        if (s->owner == stack->owner || s->x != p.x || s->y != p.y || s->level != p.level) continue;
-        for (size_t j = 0; j < sim->player_count; ++j)
-            if (sim->players[j].id == stack->owner && s->owner >= 0 &&
-                s->owner < AOW_MAP_DIPLOMACY_SLOTS)
-                return sim->players[j].diplomacy[s->owner] == AOW_DIPLOMACY_WAR;
-        return true;
-    }
-    return false;
-}
-
 static void relax(const aow_sim_t *sim, const aow_sim_stack_t *stack, aow_sim_pos_t goal,
-                  heap_t *heap, size_t current, aow_sim_pos_t next)
+                  heap_t *heap, uint8_t *seen, const uint8_t *hostile_bits,
+                  size_t current, aow_sim_pos_t next)
 {
     node_t *a = &heap->nodes[current];
-    if (!valid(sim, next) || (!same(next, goal) && hostile(sim, stack, next))) return;
+    if (!valid(sim, next)) return;
+    size_t idx = index_of(sim, next);
+    if (!same(next, goal) && (hostile_bits[idx >> 3] & (1u << (idx & 7u)))) return;
     uint8_t cost = aow_sim_stack_move_cost(sim, stack, a->pos, next);
     if (cost == AOW_MOVE_IMPASSABLE) return;
-    size_t idx = index_of(sim, next);
-    node_t *b = &heap->nodes[idx];
+    node_t *b = touch(heap->nodes, seen, idx, next);
     uint64_t g = a->g + cost;
     if (g >= b->g) return;
     b->g = g; b->f = g + heuristic(next, goal); b->parent = current; b->closed = false;
@@ -213,20 +212,50 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
     size_t count = 0;
     for (size_t z = 0; z < sim->map.level_count && z < AOW_MAP_MAX_LEVELS; ++z)
         count += (size_t)sim->map.levels[z].width * sim->map.levels[z].height;
-    if (!count || count > SIZE_MAX / sizeof(node_t) || count > SIZE_MAX / sizeof(size_t)) return false;
+    if (!count || count > SIZE_MAX - 7 || count > SIZE_MAX / sizeof(node_t) ||
+        count > SIZE_MAX / sizeof(size_t)) return false;
     node_t *nodes = aow_malloc(count * sizeof(*nodes));
     size_t *items = aow_malloc(count * sizeof(*items));
-    if (!nodes || !items) { aow_free(nodes); aow_free(items); return false; }
-    memset(nodes, 0, count * sizeof(*nodes));
-    for (size_t i = 0; i < count; ++i) { nodes[i].g = UINT64_MAX; nodes[i].heap_index = SIZE_MAX; }
-    for (size_t z = 0; z < sim->map.level_count && z < AOW_MAP_MAX_LEVELS; ++z)
-        for (int32_t y = 0; y < sim->map.levels[z].height; ++y)
-            for (int32_t x = 0; x < sim->map.levels[z].width; ++x) {
-                aow_sim_pos_t p = {x, y, (int32_t)z}; nodes[index_of(sim, p)].pos = p;
+    size_t bit_bytes = (count + 7) / 8;
+    uint8_t *seen = aow_calloc(bit_bytes, 1);
+    uint8_t *hostile_bits = aow_calloc(bit_bytes, 1);
+    size_t portal_stack[64], *portal_indices = portal_stack, portal_count = 0;
+    for (size_t i = 0; i < sim->city_count; ++i)
+        if (portal(&sim->cities[i])) ++portal_count;
+    if (portal_count > 64) {
+        if (portal_count > SIZE_MAX / sizeof(*portal_indices)) portal_indices = NULL;
+        else portal_indices = aow_malloc(portal_count * sizeof(*portal_indices));
+    }
+    if (!nodes || !items || !seen || !hostile_bits || !portal_indices) {
+        if (portal_indices != portal_stack) aow_free(portal_indices);
+        aow_free(hostile_bits); aow_free(seen); aow_free(items); aow_free(nodes);
+        return false;
+    }
+    size_t portal_n = 0;
+    for (size_t i = 0; i < sim->city_count; ++i)
+        if (portal(&sim->cities[i])) portal_indices[portal_n++] = i;
+    for (size_t i = 0; i < sim->stack_count; ++i) {
+        const aow_sim_stack_t *s = &sim->stacks[i];
+        aow_sim_pos_t p = {s->x, s->y, s->level};
+        if (s->owner == stack->owner || !valid(sim, p)) continue;
+        size_t idx = index_of(sim, p);
+        uint8_t mask = (uint8_t)(1u << (idx & 7u));
+        if (seen[idx >> 3] & mask) continue;
+        seen[idx >> 3] |= mask;
+        bool is_hostile = true;
+        for (size_t j = 0; j < sim->player_count; ++j)
+            if (sim->players[j].id == stack->owner && s->owner >= 0 &&
+                s->owner < AOW_MAP_DIPLOMACY_SLOTS) {
+                is_hostile = sim->players[j].diplomacy[s->owner] == AOW_DIPLOMACY_WAR;
+                break;
             }
+        if (is_hostile) hostile_bits[idx >> 3] |= mask;
+    }
+    memset(seen, 0, bit_bytes);
     heap_t heap = {nodes, items, 0};
     size_t origin = index_of(sim, start), target = index_of(sim, goal);
-    nodes[origin].g = 0; nodes[origin].f = heuristic(start, goal); nodes[origin].parent = SIZE_MAX;
+    node_t *initial = touch(nodes, seen, origin, start);
+    initial->g = 0; initial->f = heuristic(start, goal);
     push_or_update(&heap, origin);
     size_t limit = sim->hex_count > (SIZE_MAX - 64) / 4 ? SIZE_MAX : sim->hex_count * 4 + 64;
     bool found = false;
@@ -237,21 +266,21 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
         aow_sim_pos_t p = nodes[n].pos;
         for (int d = 0; d < 6; ++d) {
             aow_hex_t q = aow_hex_neighbor((aow_hex_t){p.x, p.y}, (aow_hex_direction_t)d);
-            relax(sim, stack, goal, &heap, n, (aow_sim_pos_t){q.x, q.y, p.level});
+            relax(sim, stack, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){q.x, q.y, p.level});
         }
-        for (size_t i = 0; i < sim->city_count; ++i) {
-            const aow_sim_city_t *c = &sim->cities[i];
-            if (!portal(c)) continue;
+        for (size_t i = 0; i < portal_count; ++i) {
+            const aow_sim_city_t *c = &sim->cities[portal_indices[i]];
             aow_sim_pos_t cp = city_pos(c), dst = {c->dst_x, c->dst_y, c->dst_level};
-            if (c->has_link && same(cp, p) && dst.level != p.level) relax(sim, stack, goal, &heap, n, dst);
-            if (c->has_link && same(dst, p) && cp.level != p.level) relax(sim, stack, goal, &heap, n, cp);
+            if (c->has_link && same(cp, p) && dst.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, n, dst);
+            if (c->has_link && same(dst, p) && cp.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, n, cp);
             if (same(cp, p)) {
-                relax(sim, stack, goal, &heap, n, (aow_sim_pos_t){p.x, p.y, p.level - 1});
-                relax(sim, stack, goal, &heap, n, (aow_sim_pos_t){p.x, p.y, p.level + 1});
+                relax(sim, stack, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){p.x, p.y, p.level - 1});
+                relax(sim, stack, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){p.x, p.y, p.level + 1});
             }
         }
     }
     if (found) {
+        node_t *result = touch(nodes, seen, target, goal);
         size_t length = 0;
         for (size_t n = target; n != origin; n = nodes[n].parent) ++length;
         aow_sim_pos_t *steps = length ? aow_malloc(length * sizeof(*steps)) : NULL;
@@ -259,9 +288,10 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
         else {
             size_t n = target;
             for (size_t i = length; i > 0; --i) { steps[i - 1] = nodes[n].pos; n = nodes[n].parent; }
-            *out = (aow_sim_path_t){steps, length, nodes[target].g};
+            *out = (aow_sim_path_t){steps, length, result->g};
         }
     }
-    aow_free(items); aow_free(nodes);
+    if (portal_indices != portal_stack) aow_free(portal_indices);
+    aow_free(hostile_bits); aow_free(seen); aow_free(items); aow_free(nodes);
     return found;
 }
