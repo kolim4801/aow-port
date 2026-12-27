@@ -1661,10 +1661,54 @@ static void test_strategic_spells_tunneling_and_concealment(void)
     aow_map_free(&map);
 }
 
+static void test_embark_disembark_and_split_merge(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.levels[0].hexes[0 * 10 + 1].terrain_id = 0; /* Water */
+    map.levels[0].hexes[0 * 10 + 2].terrain_id = 0; /* Water */
+    map.levels[0].hexes[0 * 10 + 3].terrain_id = 1; /* Land */
+    map.unit_count = 3;
+    aow_free(map.units);
+    map.units = aow_calloc(3, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 10, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 10, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 0, .x = 1, .y = 0, .hp = 20, .mp = 24};
+    CHECK(aow_sim_init_from_map(&sim, &map, NULL, 23, false));
+    sim.units[2].movement = AOW_MOVE_SWIM;
+    sim.units[2].transport_capacity = 8;
+    /* Split unit 1 off stack 0 into stack 2, then merge back */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_SPLIT_STACK,
+        .player = 0, .actor_id = 0, .unit_mask = 2}));
+    CHECK(sim.stack_count == 3 && sim.stacks[0].unit_count == 1 && sim.stacks[2].unit_count == 1);
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_MERGE_STACK,
+        .player = 0, .actor_id = 2, .target_id = 0}));
+    CHECK(sim.stacks[0].unit_count == 2 && sim.stacks[2].unit_count == 0);
+    /* Embark stack 0 onto ship unit 2 */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_EMBARK,
+        .player = 0, .actor_id = 0, .target_id = sim.units[2].id}));
+    CHECK(sim.stacks[0].transporter_id == sim.units[2].id &&
+          sim.stacks[0].x == 1 && sim.stacks[0].y == 0);
+    /* Move ship across water; embarked stack follows */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_MOVE_STACK,
+        .player = 0, .actor_id = 1, .destination = {2, 0, 0}}));
+    CHECK(sim.stacks[1].x == 2 && sim.stacks[0].x == 2 && sim.units[0].x == 2);
+    /* Disembark onto adjacent land (3,0) */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_DISEMBARK,
+        .player = 0, .actor_id = 0, .destination = {3, 0, 0}}));
+    CHECK(sim.stacks[0].transporter_id == AOW_SIM_NO_ID &&
+          sim.stacks[0].x == 3 && sim.stacks[1].x == 2);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_embark_disembark_and_split_merge();
     test_strategic_spells_tunneling_and_concealment();
     test_tactical_siege_mindctrl_teleport_earthquake();
     test_scenario_events_runtime();

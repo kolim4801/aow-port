@@ -1443,7 +1443,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         strategic_income(s,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},p?p->gold:0,p?p->gold_income:0);
         strategic_income(s,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},p?p->mana:0,p?p->mana_income:0);
     }
-    int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 152 : 124), row_y=ev_rect.y+125, row_h=28;
+    int max_y=ev_rect.y+ev_rect.h-(passage && !st->pause_menu_open ? 204 : 176), row_y=ev_rect.y+125, row_h=28;
     if (draw) {
         strategic_centered(s,(aow_rect_t){ev_rect.x+8,ev_rect.y+104,side_w-16,20},"Event History",(aow_color_t){220,200,130,255});
         aow_rect_t history={ev_rect.x+8,ev_rect.y+124,side_w-16,max_y-(ev_rect.y+124)};
@@ -1520,8 +1520,100 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     if (stack && lead) {
+        if (st->split_stack_id != stack->id) { st->split_stack_id = stack->id; st->split_mask = 0; }
+        if (stack->owner == s->sim.active_player && !st->pause_menu_open) {
+            int slot_y = ev_rect.y + ev_rect.h - 144;
+            int slot_w = (side_w - 16 - 7 * 2) / 8;
+            if (slot_w < 14) slot_w = 14;
+            unsigned selected_bits = 0;
+            for (unsigned i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
+                uint32_t ui_ix = stack->unit_indices[i];
+                if (ui_ix >= s->sim.unit_count) continue;
+                const aow_sim_unit_t *mu = &s->sim.units[ui_ix];
+                bool sel = (st->split_mask & (1u << i)) != 0;
+                if (sel) ++selected_bits;
+                aow_rect_t sr = {ev_rect.x + 8 + (int)i * (slot_w + 2), slot_y, slot_w, 22};
+                if (aow_ui_button(u, sr, "")) st->split_mask ^= (uint8_t)(1u << i);
+                if (draw) {
+                    aow_color_t bg = sel ? (aow_color_t){112, 92, 34, 255} : (aow_color_t){38, 42, 34, 255};
+                    aow_color_t bd = sel ? (aow_color_t){245, 210, 80, 255} : (aow_color_t){108, 102, 76, 255};
+                    aow_soft_fill_rect(&s->renderer.framebuffer, sr, bg);
+                    aow_soft_stroke_rect(&s->renderer.framebuffer, sr, bd);
+                    int hp_w = mu->max_hp > 0 ? (sr.w - 4) * (mu->hp > 0 ? mu->hp : 0) / mu->max_hp : 0;
+                    if (hp_w > 0) aow_renderer_fill_rect(u->renderer, (aow_rect_t){sr.x + 2, sr.y + sr.h - 5, hp_w, 3},
+                                                         mu->hp * 3 <= mu->max_hp ? (aow_color_t){220, 65, 55, 255} : (aow_color_t){95, 210, 85, 255});
+                    char idx_txt[4]; snprintf(idx_txt, sizeof idx_txt, "%u", i + 1u);
+                    strategic_centered(s, (aow_rect_t){sr.x, sr.y, sr.w, sr.h - 4}, idx_txt, (aow_color_t){240, 232, 198, 255});
+                }
+                aow_ui_tooltip(u, sr, "Toggle unit for stack split");
+            }
+            aow_sim_stack_t *merge_target = NULL;
+            for (size_t i = 0; i < s->sim.stack_count; ++i) {
+                aow_sim_stack_t *other = &s->sim.stacks[i];
+                if (other->id != stack->id && other->unit_count > 0 && other->owner == stack->owner &&
+                    other->x == stack->x && other->y == stack->y && other->level == stack->level &&
+                    stack->unit_count + other->unit_count <= AOW_SIM_STACK_MAX) {
+                    merge_target = other; break;
+                }
+            }
+            uint32_t embark_transport = AOW_SIM_NO_ID;
+            if (stack->transporter_id == AOW_SIM_NO_ID) {
+                for (size_t i = 0; i < s->sim.unit_count; ++i) {
+                    const aow_sim_unit_t *tu = &s->sim.units[i];
+                    if (tu->owner != stack->owner || tu->hp <= 0 || tu->transport_capacity == 0 ||
+                        tu->stack_id == stack->id || tu->level != stack->level ||
+                        stack->unit_count > tu->transport_capacity) continue;
+                    if (aow_hex_distance((aow_hex_t){stack->x, stack->y}, (aow_hex_t){tu->x, tu->y}) <= 1u) {
+                        embark_transport = tu->id; break;
+                    }
+                }
+            }
+            int ctx_x = ev_rect.x + 8, ctx_y = ev_rect.y + ev_rect.h - 170;
+            if (selected_bits > 0 && selected_bits < stack->unit_count) {
+                if (strategic_tab(u, (aow_rect_t){ctx_x, ctx_y, 52, 22}, "Split")) {
+                    size_t before_stacks = s->sim.stack_count;
+                    aow_sim_cmd_t scmd = {.kind = AOW_CMD_SPLIT_STACK, .player = s->sim.active_player,
+                        .actor_id = stack->id, .unit_mask = st->split_mask, .tick = s->sim.sim_tick};
+                    if (aow_sim_exec_cmd(&s->sim, &scmd) && s->sim.stack_count > before_stacks) {
+                        st->stack_id = s->sim.stacks[s->sim.stack_count - 1].id;
+                        st->split_mask = 0;
+                        stack = strategic_stack(s, st->stack_id);
+                        lead = strategic_lead(s, stack);
+                    }
+                }
+                ctx_x += 56;
+            } else if (merge_target) {
+                if (strategic_tab(u, (aow_rect_t){ctx_x, ctx_y, 52, 22}, "Merge")) {
+                    aow_sim_cmd_t mcmd = {.kind = AOW_CMD_MERGE_STACK, .player = s->sim.active_player,
+                        .actor_id = stack->id, .target_id = merge_target->id, .tick = s->sim.sim_tick};
+                    if (aow_sim_exec_cmd(&s->sim, &mcmd)) {
+                        st->stack_id = merge_target->id;
+                        st->split_mask = 0;
+                        stack = strategic_stack(s, st->stack_id);
+                        lead = strategic_lead(s, stack);
+                    }
+                }
+                ctx_x += 56;
+            }
+            if (stack && stack->transporter_id != AOW_SIM_NO_ID) {
+                if (strategic_tab(u, (aow_rect_t){ctx_x, ctx_y, 76, 22}, "Disembark")) {
+                    for (int d = 0; d < 6; ++d) {
+                        aow_hex_t nb = aow_hex_neighbor((aow_hex_t){stack->x, stack->y}, (aow_hex_direction_t)d);
+                        aow_sim_cmd_t dcmd = {.kind = AOW_CMD_DISEMBARK, .player = s->sim.active_player,
+                            .actor_id = stack->id, .destination = {nb.x, nb.y, stack->level}, .tick = s->sim.sim_tick};
+                        if (aow_sim_exec_cmd(&s->sim, &dcmd)) break;
+                    }
+                }
+            } else if (stack && embark_transport != AOW_SIM_NO_ID) {
+                if (strategic_tab(u, (aow_rect_t){ctx_x, ctx_y, 64, 22}, "Embark")) {
+                    aow_sim_cmd_t ecmd = {.kind = AOW_CMD_EMBARK, .player = s->sim.active_player,
+                        .actor_id = stack->id, .target_id = embark_transport, .tick = s->sim.sim_tick};
+                    (void)aow_sim_exec_cmd(&s->sim, &ecmd);
+                }
+            }
+        }
         if (passage && !st->pause_menu_open) {
-            aow_rect_t r={ev_rect.x+8,ev_rect.y+ev_rect.h-148,side_w-16,26};
+            aow_rect_t r={ev_rect.x+8,ev_rect.y+ev_rect.h-198,side_w-16,24};
             if (aow_ui_button(u,r,"Passage")) {
                 int old_level=stack->level;
                 strategic_command(s,AOW_CMD_ENTER_CAVE,stack->id,(aow_sim_pos_t){0});
@@ -1532,10 +1624,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 }
             }
             if (draw && s->assets[AOW_UI_ASSET_UGPASSG].loaded)
-                (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UGPASSG],0,(aow_rect_t){r.x+4,r.y+2,18,22});
+                (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UGPASSG],0,(aow_rect_t){r.x+4,r.y+2,18,20});
             aow_ui_tooltip(u,r,"Enter underground passage");
         }
-        snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack->unit_count,lead->hp,lead->max_hp,lead->mp,lead->max_mp);
+        snprintf(info,sizeof info,"Units %u HP %d/%d MP %d/%d",stack?stack->unit_count:0,lead?lead->hp:0,lead?lead->max_hp:0,lead?lead->mp:0,lead?lead->max_mp:0);
         strategic_font_label(s,AOW_UI_ASSET_FONT_SMALL,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-118,side_w-16,24},info,(aow_color_t){246,235,201,255});
         if (strategic_tab(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Guard")) strategic_command(s,AOW_CMD_GUARD,stack->id,(aow_sim_pos_t){0});
         aow_ui_tooltip(u,(aow_rect_t){ev_rect.x+8,ev_rect.y+ev_rect.h-88,62,26},"Fortify stack (+2 Defense)");

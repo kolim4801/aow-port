@@ -204,6 +204,8 @@ typedef struct {
     const aow_ruleset_t *baked_rules;
     bool terrain_baked;
     uint32_t stack_id;
+    uint8_t split_mask;
+    uint32_t split_stack_id;
     uint32_t move_anim_stack_id;
     double move_anim_from_x, move_anim_from_y, move_anim_to_x, move_anim_to_y;
     float move_anim_t;

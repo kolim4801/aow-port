@@ -223,7 +223,35 @@ static int32_t hex_dir_between(int32_t fx, int32_t fy, int32_t tx, int32_t ty)
     return ty < fy ? AOW_HEX_N : AOW_HEX_S;
 }
 static void move_stack(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_pos_t p,int32_t cost)
-{ int32_t dir=-1; if(p.x!=st->x || p.y!=st->y) dir=hex_dir_between(st->x,st->y,p.x,p.y); st->x=p.x; st->y=p.y; st->level=p.level; for(size_t i=0;i<st->unit_count;i++) { uint32_t n=st->unit_indices[i]; if(n<s->unit_count) { aow_sim_unit_t *u=&s->units[n]; u->x=p.x; u->y=p.y; u->level=p.level; if(dir>=0) u->facing=dir; if(u->hp>0) u->mp-=cost; u->moved=true; } } }
+{
+    int32_t dir=-1;
+    if(p.x!=st->x || p.y!=st->y) dir=hex_dir_between(st->x,st->y,p.x,p.y);
+    st->x=p.x; st->y=p.y; st->level=p.level;
+    for(size_t i=0;i<st->unit_count;i++) {
+        uint32_t n=st->unit_indices[i];
+        if(n>=s->unit_count) continue;
+        aow_sim_unit_t *u=&s->units[n];
+        u->x=p.x; u->y=p.y; u->level=p.level;
+        if(dir>=0) u->facing=dir;
+        if(u->hp>0) u->mp-=cost;
+        u->moved=true;
+        if(u->transport_capacity>0 && u->hp>0) {
+            for(size_t j=0;j<s->stack_count;j++) {
+                aow_sim_stack_t *pax=&s->stacks[j];
+                if(pax==st || !pax->unit_count || pax->transporter_id!=u->id) continue;
+                pax->x=p.x; pax->y=p.y; pax->level=p.level;
+                for(size_t k=0;k<pax->unit_count;k++) {
+                    uint32_t pn=pax->unit_indices[k];
+                    if(pn<s->unit_count) {
+                        s->units[pn].x=p.x; s->units[pn].y=p.y; s->units[pn].level=p.level;
+                        if(dir>=0) s->units[pn].facing=dir;
+                        s->units[pn].moved=true;
+                    }
+                }
+            }
+        }
+    }
+}
 static void owner(aow_sim_t *s,aow_sim_city_t *c,int32_t id)
 { c->owner=id; if(c->structure_index<s->map.structure_count) s->map.structures[c->structure_index].owner_player=(uint8_t)id; }
 static uint8_t city_relation_tier(const aow_sim_t *s, const aow_sim_city_t *c)
@@ -821,6 +849,44 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         h->equipment[cmd->argument]=cmd->value;
         apply_bonus(u,item_bonus(s,cmd->value),1);
         return true; }
+    case AOW_CMD_EMBARK: {
+        if(!st || st->owner!=p->id || !st->unit_count || st->transporter_id!=AOW_SIM_NO_ID) return false;
+        aow_sim_unit_t *tu=unit(s,cmd->target_id);
+        if(!tu || tu->owner!=p->id || tu->hp<=0 || tu->transport_capacity==0 ||
+           tu->level!=st->level || st->unit_count>tu->transport_capacity) return false;
+        if(aow_hex_distance((aow_hex_t){st->x,st->y},(aow_hex_t){tu->x,tu->y})>1u) return false;
+        for(size_t i=0;i<s->stack_count;i++) {
+            const aow_sim_stack_t *other=&s->stacks[i];
+            if(other->unit_count && other->id!=st->id && other->transporter_id==tu->id) return false;
+        }
+        if(tu->stack_id==st->id) return false;
+        st->transporter_id=tu->id;
+        move_stack(s,st,(aow_sim_pos_t){tu->x,tu->y,tu->level},0);
+        aow_sim_update_vision(s);
+        return true;
+    }
+    case AOW_CMD_DISEMBARK: {
+        if(!st || st->owner!=p->id || !st->unit_count || st->transporter_id==AOW_SIM_NO_ID) return false;
+        aow_sim_pos_t dst=cmd->destination;
+        if(dst.level!=st->level || dst.level<0 || dst.level>=s->map.level_count || dst.level>=AOW_MAP_MAX_LEVELS) return false;
+        const aow_map_level_t *dl=&s->map.levels[dst.level];
+        if(!dl->hexes || dst.x<0 || dst.y<0 || dst.x>=dl->width || dst.y>=dl->height) return false;
+        if(aow_hex_distance((aow_hex_t){st->x,st->y},(aow_hex_t){dst.x,dst.y})>1u) return false;
+        for(size_t i=0;i<s->stack_count;i++) {
+            const aow_sim_stack_t *other=&s->stacks[i];
+            if(other->unit_count && other->owner!=p->id && at(other->x,other->y,other->level,dst)) return false;
+        }
+        uint32_t saved_t=st->transporter_id;
+        st->transporter_id=AOW_SIM_NO_ID;
+        uint8_t step_cost=(dst.x==st->x && dst.y==st->y) ? 0 :
+            aow_sim_stack_move_cost(s,st,pos(st),dst);
+        if(step_cost==AOW_MOVE_IMPASSABLE) { st->transporter_id=saved_t; return false; }
+        move_stack(s,st,dst,0);
+        visit(s,st,p);
+        aow_sim_check_hex_events(s,p->id,pos(st));
+        aow_sim_update_vision(s);
+        return true;
+    }
     case AOW_CMD_END_TURN: return aow_sim_end_turn(s,p->id);
     default:return false;
     }
