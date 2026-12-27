@@ -6,6 +6,7 @@
 struct aow_hashmap_entry {
     char *key;
     void *value;
+    uint64_t hash;
     bool tombstone;
 };
 
@@ -33,21 +34,22 @@ static bool keys_equal(const char *a, const char *b)
     return *x == 0 && *y == 0;
 }
 
-static size_t find_slot(const aow_hashmap_t *map, const char *key, bool *found)
+static size_t find_slot(const aow_hashmap_t *map, const char *key, uint64_t hash, bool *found)
 {
-    size_t index = (size_t)(hash_key(key) % map->capacity);
+    size_t mask = map->capacity - 1;
+    size_t index = (size_t)hash & mask;
     size_t first_tombstone = map->capacity, i;
     for (i = 0; i < map->capacity; ++i) {
         const struct aow_hashmap_entry *entry = &map->entries[index];
         if (entry->key != NULL) {
-            if (keys_equal(entry->key, key)) { *found = true; return index; }
+            if (entry->hash == hash && keys_equal(entry->key, key)) { *found = true; return index; }
         } else if (entry->tombstone) {
             if (first_tombstone == map->capacity) first_tombstone = index;
         } else {
             *found = false;
             return first_tombstone == map->capacity ? index : first_tombstone;
         }
-        index = (index + 1) % map->capacity;
+        index = (index + 1) & mask;
     }
     *found = false;
     return first_tombstone;
@@ -57,7 +59,9 @@ static bool rehash(aow_hashmap_t *map, size_t capacity)
 {
     struct aow_hashmap_entry *old = map->entries;
     size_t old_capacity = map->capacity, i;
-    struct aow_hashmap_entry *entries = aow_calloc(capacity, sizeof *entries);
+    struct aow_hashmap_entry *entries;
+    if (capacity == 0 || (capacity & (capacity - 1)) != 0) return false;
+    entries = aow_calloc(capacity, sizeof *entries);
     if (entries == NULL) return false;
     map->entries = entries;
     map->capacity = capacity;
@@ -65,7 +69,7 @@ static bool rehash(aow_hashmap_t *map, size_t capacity)
     for (i = 0; i < old_capacity; ++i) {
         if (old[i].key != NULL) {
             bool found;
-            size_t slot = find_slot(map, old[i].key, &found);
+            size_t slot = find_slot(map, old[i].key, old[i].hash, &found);
             map->entries[slot] = old[i];
         }
     }
@@ -102,9 +106,11 @@ bool aow_hashmap_set(aow_hashmap_t *map, const char *key, void *value)
     bool found;
     size_t slot;
     char *copy;
+    uint64_t hash;
     if (key == NULL) return false;
+    hash = hash_key(key);
     if (map->capacity != 0) {
-        slot = find_slot(map, key, &found);
+        slot = find_slot(map, key, hash, &found);
         if (found) {
             void *old = map->entries[slot].value;
             map->entries[slot].value = value;
@@ -124,11 +130,12 @@ bool aow_hashmap_set(aow_hashmap_t *map, const char *key, void *value)
         }
         if (!rehash(map, capacity)) { aow_free(copy); return false; }
     }
-    slot = find_slot(map, key, &found);
+    slot = find_slot(map, key, hash, &found);
     if (slot == map->capacity) { aow_free(copy); return false; }
     if (map->entries[slot].tombstone) --map->tombstones;
     map->entries[slot].key = copy;
     map->entries[slot].value = value;
+    map->entries[slot].hash = hash;
     map->entries[slot].tombstone = false;
     ++map->count;
     return true;
@@ -139,7 +146,7 @@ void *aow_hashmap_get(const aow_hashmap_t *map, const char *key)
     bool found;
     size_t slot;
     if (map->capacity == 0 || key == NULL) return NULL;
-    slot = find_slot(map, key, &found);
+    slot = find_slot(map, key, hash_key(key), &found);
     return found ? map->entries[slot].value : NULL;
 }
 
@@ -147,7 +154,7 @@ bool aow_hashmap_contains(const aow_hashmap_t *map, const char *key)
 {
     bool found;
     if (map->capacity == 0 || key == NULL) return false;
-    (void)find_slot(map, key, &found);
+    (void)find_slot(map, key, hash_key(key), &found);
     return found;
 }
 
@@ -157,7 +164,7 @@ bool aow_hashmap_remove(aow_hashmap_t *map, const char *key)
     size_t slot;
     struct aow_hashmap_entry *entry;
     if (map->capacity == 0 || key == NULL) return false;
-    slot = find_slot(map, key, &found);
+    slot = find_slot(map, key, hash_key(key), &found);
     if (!found) return false;
     entry = &map->entries[slot];
     aow_free(entry->key);
