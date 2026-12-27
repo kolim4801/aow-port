@@ -25,13 +25,44 @@ int32_t aow_combat_damage_for_roll(int32_t damage, int32_t attack,
         return damage;
 
     int64_t threshold = hit_threshold(attack, defense);
-    if (threshold > (int64_t)roll)
+    if (threshold > (int64_t)roll || threshold >= 18)
         return 0;
 
     int64_t span = 18 - threshold;
     /* Measure from full damage to keep the product small at extreme stats. */
     int64_t reduction = ((int64_t)(damage - 1) * (18 - roll) + (span - 1) / 2) / span;
     return damage - (int32_t)reduction;
+}
+
+int32_t aow_combat_dmdctodv(int32_t n, int32_t a)
+{
+    if (n <= 0)
+        return 0;
+
+    int64_t c = 10 - 2 * (int64_t)a;
+    int64_t d = 18 - c;
+    int64_t value;
+    if (c > 18) {
+        value = n;
+    } else if (c >= 0) {
+        value = (int64_t)n + d + (((int64_t)n - 1) * d + 1) / 2;
+        value += c != 0;
+    } else {
+        int64_t k = -c;
+        int64_t nm1 = (int64_t)n - 1;
+        int64_t r = (nm1 * 361) / (k + 19) + 1;
+        int64_t p_minus_q = 37 * nm1 + 1 - r;
+        int64_t b_odd = (int64_t)((uint64_t)nm1 & (uint64_t)k & 1u);
+        int64_t p_odd = (b_odd + 1) & 1;
+        int64_t q_odd = (b_odd + (nm1 & 1) + (r & 1)) & 1;
+        /* Cancel the common nm1 * k term before calculating the halves. */
+        value = (int64_t)n + 18 + (p_minus_q - p_odd + q_odd) / 2;
+    }
+    if (value > INT32_MAX / 5)
+        return INT32_MAX;
+    if (value < INT32_MIN / 5)
+        return INT32_MIN;
+    return (int32_t)(5 * value);
 }
 
 static int32_t cap_int32(int64_t value)

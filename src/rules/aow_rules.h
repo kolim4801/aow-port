@@ -306,6 +306,7 @@ typedef struct {
 uint32_t aow_combat_hit_chance(int32_t attack, int32_t defense);
 int32_t aow_combat_damage_for_roll(int32_t damage, int32_t attack,
                                    int32_t defense, uint32_t roll);
+int32_t aow_combat_dmdctodv(int32_t n, int32_t a);
 int32_t aow_combat_roll_damage(aow_rng_t *rng, int32_t damage, int32_t attack,
                                int32_t defense, uint32_t types,
                                uint32_t immunity, uint32_t protection,

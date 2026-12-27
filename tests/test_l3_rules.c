@@ -106,10 +106,30 @@ static void damage(void)
     const unsigned chances[] = {10,10,20,30,40,50,60,70,80,90,90};
     for (int a = -5; a <= 5; ++a) {
         CHECK(aow_combat_hit_chance(5+a, 5) == chances[a+5]);
+        for (unsigned r = 0; r < 20; ++r) {
+            int t = 10 - 2 * a;
+            CHECK(aow_combat_damage_for_roll(0, 5+a, 5, r) == 0);
+            CHECK(aow_combat_damage_for_roll(1, 5+a, 5, r) ==
+                  (r >= 18 || (r >= 2 && (int)r >= t)));
+            if (a == -5)
+                CHECK(aow_combat_damage_for_roll(10, 0, 5, r) == (r >= 18 ? 10 : 0));
+        }
         if (a == -5) continue;
         for (unsigned r = 0; r < 20; ++r)
             CHECK(aow_combat_damage_for_roll(10, 5+a, 5, r) == table[a+4][r]);
     }
+    CHECK(aow_combat_dmdctodv(0, 0) == 0);
+    CHECK(aow_combat_dmdctodv(-3, 0) == 0);
+    CHECK(aow_combat_dmdctodv(4, -5) == 20);
+    CHECK(aow_combat_dmdctodv(1, -4) == 10);
+    CHECK(aow_combat_dmdctodv(1, 0) == 50);
+    CHECK(aow_combat_dmdctodv(2, 0) == 75);
+    CHECK(aow_combat_dmdctodv(1, 5) == 95);
+    CHECK(aow_combat_dmdctodv(1, 6) == 95);
+    CHECK(aow_combat_dmdctodv(4, 6) == 260);
+    CHECK(aow_combat_dmdctodv(INT32_MAX, INT32_MAX) == INT32_MAX);
+    CHECK(aow_combat_dmdctodv(1, INT32_MAX) == 95);
+    CHECK(aow_combat_dmdctodv(INT32_MAX, INT32_MIN) == INT32_MAX);
     unsigned fire = AOW_DAMAGE_FIRE;
     aow_rng_t rng = seeded(42), ref = rng;
     CHECK(!aow_combat_roll_damage(&rng, 10, 5, 5, fire, fire, 0, 0));
