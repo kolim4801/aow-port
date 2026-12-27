@@ -359,6 +359,8 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
 void aow_ui_strategic_free(aow_ui_session_t *s)
 {
     if (!s) return;
+    aow_dir_list_free(&s->strategic.save_files);
+    s->strategic.save_files_scanned = false;
     s->strategic.req_count = 0;
     s->strategic.modal_fade = 0.0f;
     for (size_t i = 0; i < AOW_LAYER_COUNT; ++i) {
@@ -1088,6 +1090,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     bool was_inspecting=st->inspect_open;
     bool was_tome=st->tome_open;
     bool was_story=st->story_modal_open;
+    bool was_save_modal=st->save_modal_open;
     bool consumed_cancel=false;
     if (!draw) {
         char ev_song[128] = {0}, ev_sample[128] = {0};
@@ -1131,6 +1134,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         st->story_modal_open=false;
         u->cancel=false;
         u->confirm=false;
+        consumed_cancel=true;
+        aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+    }
+    if (!draw && st->save_modal_open && u->cancel) {
+        st->save_modal_open=false;
+        u->cancel=false;
         consumed_cancel=true;
         aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
     }
@@ -1182,7 +1191,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             (uint32_t)pos.x>=s->sim.map.levels[pos.level].width ||
             (uint32_t)pos.y>=s->sim.map.levels[pos.level].height) st->inspect_open=false;
     }
-    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open || was_story || st->story_modal_open;
+    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open || was_story || st->story_modal_open || was_save_modal || st->save_modal_open;
     if (!draw && !block_background) {
         if (u->wheel && u->mouse_valid && u->mouse_x>=map_inner.x && u->mouse_y>=map_inner.y &&
             u->mouse_x<map_inner.x+map_inner.w && u->mouse_y<map_inner.y+map_inner.h) {
@@ -1929,8 +1938,79 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             st->story_modal_open=false;
         }
     }
+    if (st->save_modal_open && (draw || was_save_modal)) {
+        if (!draw && !st->save_files_scanned) {
+            aow_dir_list_free(&st->save_files);
+            char *udir = aow_user_data_dir(s->config.user_dir);
+            char *sdir = aow_vfs_mod_save_dir(s->vfs, udir);
+            aow_free(udir);
+            if (sdir) (void)aow_dir_list(sdir, &st->save_files);
+            aow_free(sdir);
+            st->save_files_scanned = true;
+            if (!st->save_name[0]) snprintf(st->save_name, sizeof st->save_name, "slot1");
+        }
+        int bw=(int)w<476?(int)w-16:460, bh=(int)h<356?(int)h-16:340;
+        if (bw<180) bw=(int)w>16?(int)w-16:(int)w;
+        if (bh<180) bh=(int)h>16?(int)h-16:(int)h;
+        int bx=((int)w-bw)/2, by=((int)h-bh)/2;
+        aow_rect_t box={bx,by,bw,bh};
+        float fade=st->modal_fade<0.0f?0.0f:st->modal_fade>1.0f?1.0f:st->modal_fade;
+        if (draw) {
+            aow_ui_draw_panel(u,(aow_rect_t){0,0,(int)w,(int)h},(aow_color_t){0,0,0,(uint8_t)(145.0f*fade)});
+            aow_ui_draw_panel(u,box,(aow_color_t){48,44,36,255});
+            aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+            aow_ui_draw_panel(u,(aow_rect_t){bx+8,by+8,bw-16,26},(aow_color_t){154,126,64,255});
+            strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){bx+14,by+9,bw-28,24},"Save / Load",(aow_color_t){38,28,16,255});
+        }
+        u->item_count=0;
+        if (!was_save_modal && !draw) { u->focus=0; u->previous_items=0; }
+        const char *entries[128];
+        int entry_count=0;
+        for (size_t i=0;i<st->save_files.count && entry_count<128;++i) {
+            const aow_dir_entry_t *e=&st->save_files.items[i];
+            if (e->is_dir || !e->name) continue;
+            const char *ext=strrchr(e->name,'.');
+            if (!ext || (strcasecmp(ext,".sav")!=0 && strcasecmp(ext,".asg")!=0)) continue;
+            entries[entry_count++]=e->name;
+        }
+        if (st->save_selected>=entry_count) st->save_selected=entry_count>0?entry_count-1:0;
+        aow_ui_list_begin(u,(aow_rect_t){bx+14,by+42,bw-28,bh-136},entry_count,&st->save_scroll);
+        for (int i=0;i<entry_count;++i) {
+            if (aow_ui_list_item(u,i,entries[i],st->save_selected==i)) {
+                st->save_selected=i;
+                snprintf(st->save_name,sizeof st->save_name,"%s",entries[i]);
+            }
+        }
+        (void)aow_ui_text_field(u,(aow_rect_t){bx+14,by+bh-86,bw-28,28},"Slot",st->save_name,sizeof st->save_name,false);
+        int bwid=(bw-28-12)/4;
+        if (aow_ui_button(u,(aow_rect_t){bx+14,by+bh-46,bwid,30},"Save")) {
+            bool ok=aow_ui_session_save_slot(s,st->save_name);
+            if (!draw) aow_ui_session_play_ui_sfx(s,ok?"Sfx/Int/Btn1.WAV":"Sfx/Int/Btn2.WAV");
+            st->save_files_scanned=false;
+            snprintf(s->status,sizeof s->status,"%s",ok?"Game saved":"Cannot save game");
+            s->status_until_ms=aow_time_ms()+4000;
+        }
+        if (aow_ui_button(u,(aow_rect_t){bx+14+(bwid+4),by+bh-46,bwid,30},"Load")) {
+            if (entry_count>0 && aow_ui_session_load_file(s,entries[st->save_selected])) {
+                st->save_modal_open=false; st->stack_id=0; return;
+            }
+            snprintf(s->status,sizeof s->status,"Cannot load saved game");
+            s->status_until_ms=aow_time_ms()+4000;
+        }
+        if (aow_ui_button(u,(aow_rect_t){bx+14+(bwid+4)*2,by+bh-46,bwid,30},"Delete")) {
+            if (entry_count>0 && aow_ui_session_delete_save(s,entries[st->save_selected])) {
+                st->save_files_scanned=false;
+                snprintf(s->status,sizeof s->status,"Save deleted");
+                s->status_until_ms=aow_time_ms()+3000;
+            }
+        }
+        if (aow_ui_button(u,(aow_rect_t){bx+14+(bwid+4)*3,by+bh-46,bwid,30},"Close")) {
+            if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+            st->save_modal_open=false;
+        }
+    }
     if (st->pause_menu_open) {
-        int bw=220, bh=300;
+        int bw=220, bh=336;
         if (bw>(int)w-16) bw=(int)w-16;
         if (bh>(int)h-16) bh=(int)h-16;
         aow_rect_t box={((int)w-bw)/2,((int)h-bh)/2,bw,bh};
@@ -1949,9 +2029,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_label(u,(aow_rect_t){box.x+52,box.y+16,bw-70,32},"Menu",(aow_color_t){246,235,201,255});
         u->item_count=0;
         if (!was_paused && !draw) { u->focus=0; u->previous_items=0; }
-        int step=(bh-75)/6;
-        static const char *const labels[]={"Resume","Quick Save","Quick Load","Settings","Main Menu","Quit"};
-        for (int i=0;i<6;i++) if (aow_ui_button(u,(aow_rect_t){box.x+25,box.y+52+i*step,bw-50,step-3},labels[i])) {
+        int step=(bh-75)/7;
+        static const char *const labels[]={"Resume","Quick Save","Quick Load","Save / Load","Settings","Main Menu","Quit"};
+        for (int i=0;i<7;i++) if (aow_ui_button(u,(aow_rect_t){box.x+25,box.y+52+i*step,bw-50,step-3},labels[i])) {
             if (i==0) { if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV"); st->pause_menu_open=false; }
             else if (i==1) {
                 bool ok=aow_ui_session_quicksave(s);
@@ -1964,9 +2044,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 s->status_until_ms=aow_time_ms()+4000;
             } else if (i==3) {
                 if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
+                st->pause_menu_open=false; st->save_modal_open=true; st->save_files_scanned=false;
+                if (!st->save_name[0]) snprintf(st->save_name,sizeof st->save_name,"slot1");
+                return;
+            } else if (i==4) {
+                if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 s->settings_return_screen=AOW_SCREEN_STRATEGIC; st->pause_menu_open=false;
                 aow_ui_session_set_screen(s,AOW_SCREEN_SETTINGS); return;
-            } else if (i==4) {
+            } else if (i==5) {
                 if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 st->pause_menu_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_TITLE); return;
             } else { s->running=false; return; }
@@ -2008,7 +2093,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     if (!draw) {
-        if (st->pause_menu_open || st->inspect_open || st->tome_open || st->story_modal_open) {
+        if (st->pause_menu_open || st->inspect_open || st->tome_open || st->story_modal_open || st->save_modal_open) {
             st->modal_fade += 0.20f;
             if (st->modal_fade > 1.0f) st->modal_fade = 1.0f;
         } else st->modal_fade = 0.0f;

@@ -906,35 +906,53 @@ bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
     return ok;
 }
 
-bool aow_ui_session_quicksave(aow_ui_session_t *s)
+static bool valid_save_name(const char *name)
+{
+    if (!name || !name[0] || name[0] == '.' || strstr(name, "..")) return false;
+    for (const char *p = name; *p; ++p) {
+        unsigned char c = (unsigned char)*p;
+        bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                  (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
+        if (!ok) return false;
+    }
+    return true;
+}
+
+bool aow_ui_session_save_slot(aow_ui_session_t *s, const char *name)
 {
     aow_save_t save = {0};
-    char *dir, *path;
+    char *dir, *path, filename[64];
     bool ok;
-    if (!s || !s->has_sim || !aow_sim_export_save(&s->sim, &save)) return false;
+    if (!s || !s->has_sim || !valid_save_name(name)) return false;
+    size_t len = strlen(name);
+    if (len >= 4 && strcasecmp(name + len - 4, ".sav") == 0)
+        snprintf(filename, sizeof filename, "%s", name);
+    else if (snprintf(filename, sizeof filename, "%s.sav", name) >= (int)sizeof filename)
+        return false;
+    if (!aow_sim_export_save(&s->sim, &save)) return false;
     {
         char *udir = aow_user_data_dir(s->config.user_dir);
         dir = aow_vfs_mod_save_dir(s->vfs, udir);
         aow_free(udir);
     }
-    path = dir ? aow_path_join(dir, "quicksave.sav") : NULL;
+    path = dir ? aow_path_join(dir, filename) : NULL;
     ok = path && aow_mkdir_p(dir) && aow_save_save_sav(path, &save);
     aow_free(path); aow_free(dir); aow_save_free(&save);
     return ok;
 }
 
-bool aow_ui_session_quickload(aow_ui_session_t *s)
+bool aow_ui_session_load_file(aow_ui_session_t *s, const char *filename)
 {
     char *dir, *path;
     aow_save_t save = {0};
     bool ok;
-    if (!s || !s->has_rules) return false;
+    if (!s || !s->has_rules || !valid_save_name(filename)) return false;
     {
         char *udir = aow_user_data_dir(s->config.user_dir);
         dir = aow_vfs_mod_save_dir(s->vfs, udir);
         aow_free(udir);
     }
-    path = dir ? aow_path_join(dir, "quicksave.sav") : NULL;
+    path = dir ? aow_path_join(dir, filename) : NULL;
     ok = path && aow_save_load_sav(path, &save);
     if (ok) {
         if (s->has_sim) aow_sim_free(&s->sim);
@@ -948,6 +966,32 @@ bool aow_ui_session_quickload(aow_ui_session_t *s)
     }
     aow_save_free(&save); aow_free(path); aow_free(dir);
     return ok;
+}
+
+bool aow_ui_session_delete_save(aow_ui_session_t *s, const char *filename)
+{
+    char *dir, *path;
+    bool ok;
+    if (!s || !valid_save_name(filename)) return false;
+    {
+        char *udir = aow_user_data_dir(s->config.user_dir);
+        dir = aow_vfs_mod_save_dir(s->vfs, udir);
+        aow_free(udir);
+    }
+    path = dir ? aow_path_join(dir, filename) : NULL;
+    ok = path && remove(path) == 0;
+    aow_free(path); aow_free(dir);
+    return ok;
+}
+
+bool aow_ui_session_quicksave(aow_ui_session_t *s)
+{
+    return aow_ui_session_save_slot(s, "quicksave.sav");
+}
+
+bool aow_ui_session_quickload(aow_ui_session_t *s)
+{
+    return aow_ui_session_load_file(s, "quicksave.sav");
 }
 
 bool aow_ui_session_autosave(aow_ui_session_t *s)

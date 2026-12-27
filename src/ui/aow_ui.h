@@ -220,6 +220,11 @@ typedef struct {
     bool inspect_open;
     bool story_modal_open;
     aow_sim_story_popup_t story_modal;
+    bool save_modal_open;
+    aow_dir_list_t save_files;
+    bool save_files_scanned;
+    int save_selected, save_scroll;
+    char save_name[48];
     bool tome_open;
     int tome_tab;       /* 0=Units, 1=Spells, 2=Abilities, 3=Terrain, 4=Structures */
     int tome_scroll;
@@ -389,6 +394,9 @@ bool aow_ui_session_sync_campaign_from_sim(aow_ui_session_t *session);
 bool aow_ui_session_start_lan(aow_ui_session_t *session, uint16_t port, const char *endpoint);
 bool aow_ui_session_quicksave(aow_ui_session_t *session);
 bool aow_ui_session_quickload(aow_ui_session_t *session);
+bool aow_ui_session_save_slot(aow_ui_session_t *session, const char *name);
+bool aow_ui_session_load_file(aow_ui_session_t *session, const char *filename);
+bool aow_ui_session_delete_save(aow_ui_session_t *session, const char *filename);
 bool aow_ui_session_autosave(aow_ui_session_t *session);
 bool aow_ui_session_capture_f12(aow_ui_session_t *session);
 void aow_ui_session_play_ui_sfx(aow_ui_session_t *session, const char *path);
