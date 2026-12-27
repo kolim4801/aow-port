@@ -95,6 +95,7 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
     hex->has_shields = load_library(vfs, "Int/ShieldsM.ILB", &hex->shields);
     hex->has_flags = load_library(vfs, "Images/Flags.ilb", &hex->flags);
     hex->has_font = load_library(vfs, "Int/Fonts/Age10tb.ILB", &hex->font);
+    if (hex->has_font) (void)aow_ilb_font_prepare(&hex->font);
     return true;
 }
 

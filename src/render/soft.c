@@ -531,6 +531,23 @@ void aow_soft_draw_text_ilb(aow_surface_t *dst, const aow_ilb_t *font, const cha
 {
     if (!valid(dst) || !text || !*text || !tint.a) return;
     percent = aow_ui_scale_clamp(percent);
+    if (font && font->font_cache) {
+        int64_t raw_x = 0;
+        while (*text) {
+            const aow_ilb_glyph_t *g = &font->font_cache->glyphs[(unsigned char)*text++];
+            int32_t left = aow_ui_scale_px((int32_t)raw_x, percent);
+            raw_x += g->advance;
+            if (raw_x > INT32_MAX) break;
+            if (g->present && g->rgba) {
+                aow_surface_t glyph = {g->rgba, g->width, g->height, (size_t)g->width * 4, false};
+                aow_rect_t dr = {x + left, y, aow_ui_scale_px((int32_t)raw_x, percent) - left,
+                                 aow_ui_scale_px((int32_t)g->height, percent)};
+                aow_soft_blit(dst, &glyph, bounds(&glyph), dr, tint,
+                              percent == 100 ? AOW_FILTER_NEAREST : AOW_FILTER_BILINEAR);
+            }
+        }
+        return;
+    }
     uint32_t w, h = font && font->slots && font->slot_count ? aow_ilb_font_line_height(font) : 0;
     aow_surface_t tmp = {0};
     if (!h || !aow_ilb_font_measure(font, text, 0, AOW_ILB_FONT_NORMAL, &w) ||

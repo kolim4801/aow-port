@@ -154,6 +154,11 @@ static void free_slots(aow_ilb_t *lib)
 void aow_ilb_free(aow_ilb_t *lib)
 {
     if (!lib) return;
+    if (lib->font_cache) {
+        for (size_t i = 0; i < 256; ++i) aow_free(lib->font_cache->glyphs[i].rgba);
+        aow_free(lib->font_cache);
+        lib->font_cache = NULL;
+    }
     free_slots(lib);
     aow_free(lib->palettes);
     aow_free(lib->storage);
@@ -461,11 +466,80 @@ uint32_t aow_ilb_font_line_height(const aow_ilb_t *lib)
 {
     uint32_t height = 0;
     if (!lib) return 0;
+    if (lib->font_cache) return lib->font_cache->line_height;
     for (size_t i = 0; i < lib->slot_count; ++i) {
         const image_t *im = &lib->slots[i].image;
         if (im->original_height > height) height = im->original_height;
     }
     return height;
+}
+
+bool aow_ilb_font_prepare(aow_ilb_t *lib)
+{
+    if (!lib) return false;
+    if (lib->font_cache) return true;
+    if (!lib->slots || !lib->slot_count) return false;
+    aow_ilb_font_cache_t *cache = aow_calloc(1, sizeof *cache);
+    if (!cache) return false;
+    cache->line_height = aow_ilb_font_line_height(lib);
+    if (!cache->line_height) { aow_free(cache); return false; }
+    cache->monochrome = true;
+    /* Match soft.c's class-based luma brightening to keep text output identical. */
+    for (size_t i = 0; i < lib->slot_count; ++i) {
+        const slot_t *slot = &lib->slots[i];
+        if (slot->alias_index != AOW_ILB_NO_ALIAS ||
+            !slot->image.width || !slot->image.height) continue;
+        aow_ilb_class_t cls = slot->image.class_id;
+        if (cls != AOW_ILB_CLASS_MASK && cls != AOW_ILB_CLASS_SHADOW &&
+            cls != AOW_ILB_CLASS_PICTURE8 && cls != AOW_ILB_CLASS_RLE8) {
+            cache->monochrome = false;
+            break;
+        }
+    }
+    size_t total_bytes = 0;
+    const size_t max_bytes = 4u * 1024u * 1024u;
+    for (unsigned c = 0; c < 256; ++c) {
+        const slot_t *slot = aow_ilb_resolve_slot(lib, c);
+        aow_ilb_glyph_t *g = &cache->glyphs[c];
+        g->advance = slot ? slot->image.original_width : 5;
+        if (!slot || !g->advance) continue;
+        g->width = g->advance;
+        g->height = cache->line_height;
+        size_t pixels, bytes;
+        if (aow_mul_size_overflow(g->width, g->height, &pixels) ||
+            aow_mul_size_overflow(pixels, 4, &bytes) || bytes > max_bytes - total_bytes)
+            goto fail;
+        total_bytes += bytes;
+        canvas_t dst = {aow_calloc(pixels, 4),
+                        g->width, g->height, (size_t)g->width * 4, 0, 0};
+        if (!dst.data || !render(lib, &slot->image, &dst)) {
+            aow_free(dst.data);
+            goto fail;
+        }
+        if (cache->monochrome) {
+            for (size_t i = 0; i < (size_t)g->width * g->height; ++i) {
+                uint8_t *p = dst.data + i * 4;
+                if (!p[3]) continue;
+                uint8_t luma = p[0] > p[1] ? p[0] : p[1];
+                if (p[2] > luma) luma = p[2];
+                if (luma) p[0] = p[1] = p[2] = (uint8_t)(luma < 160 ? 180 + luma / 3 : 255);
+            }
+        }
+        g->rgba = dst.data;
+        g->present = true;
+    }
+    lib->font_cache = cache;
+    return true;
+
+fail:
+    for (size_t i = 0; i < 256; ++i) aow_free(cache->glyphs[i].rgba);
+    aow_free(cache);
+    return false;
+}
+
+const aow_ilb_glyph_t *aow_ilb_font_glyph(const aow_ilb_t *lib, unsigned char ch)
+{
+    return lib && lib->font_cache ? &lib->font_cache->glyphs[ch] : NULL;
 }
 
 static bool font_run(const aow_ilb_t *lib, const char *text, int spacing,
@@ -493,6 +567,19 @@ static bool font_run(const aow_ilb_t *lib, const char *text, int spacing,
 bool aow_ilb_font_measure(const aow_ilb_t *lib, const char *text, int spacing,
                           aow_ilb_font_case_t mode, uint32_t *out_width)
 {
+    if (lib && lib->font_cache) {
+        if (!text || !out_width || (unsigned)mode > AOW_ILB_FONT_LOWERCASE) return false;
+        int64_t advance = 0;
+        while (*text) {
+            unsigned c = (unsigned char)*text++;
+            if (mode == AOW_ILB_FONT_UPPERCASE && c >= 'a' && c <= 'z') c -= 32;
+            if (mode == AOW_ILB_FONT_LOWERCASE && c >= 'A' && c <= 'Z') c += 32;
+            advance += (int64_t)lib->font_cache->glyphs[c].advance + spacing;
+            if (advance < 0 || advance > UINT32_MAX) return false;
+        }
+        *out_width = (uint32_t)advance;
+        return true;
+    }
     return out_width && font_run(lib, text, spacing, mode, NULL, out_width);
 }
 

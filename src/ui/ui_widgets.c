@@ -677,6 +677,9 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         bool parsed = aow_ilb_load(data, size, &a->library);
         aow_free(data);
         if (!parsed) continue;
+        if (i == AOW_UI_ASSET_AGE10TB ||
+            (i >= AOW_UI_ASSET_FONT_SMALL && i <= AOW_UI_ASSET_FONT_HEADER))
+            (void)aow_ilb_font_prepare(&a->library);
         for (uint32_t j = 0; j < a->library.slot_count; ++j) {
             const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&a->library, j);
             if (!slot || !slot->image.width || !slot->image.height ||

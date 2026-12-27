@@ -174,6 +174,19 @@ typedef struct {
 } aow_ilb_slot_t;
 
 typedef struct {
+    uint8_t *rgba;
+    uint32_t width, height;
+    uint32_t advance;
+    bool present;
+} aow_ilb_glyph_t;
+
+typedef struct aow_ilb_font_cache {
+    aow_ilb_glyph_t glyphs[256];
+    uint32_t line_height;
+    bool monochrome;
+} aow_ilb_font_cache_t;
+
+typedef struct {
     aow_ilb_version_t version;
     aow_ilb_palette_t *palettes;
     size_t palette_count;
@@ -181,6 +194,7 @@ typedef struct {
     size_t slot_count;
     bool slots_sorted;
     uint8_t *storage;
+    aow_ilb_font_cache_t *font_cache;
 } aow_ilb_t;
 
 typedef enum {
@@ -196,6 +210,8 @@ bool aow_ilb_decode_rgba(const aow_ilb_t *library, uint32_t index,
                          uint8_t **out_rgba, uint32_t *out_width,
                          uint32_t *out_height);
 uint32_t aow_ilb_font_line_height(const aow_ilb_t *library);
+bool aow_ilb_font_prepare(aow_ilb_t *library);
+const aow_ilb_glyph_t *aow_ilb_font_glyph(const aow_ilb_t *library, unsigned char ch);
 bool aow_ilb_font_measure(const aow_ilb_t *library, const char *text, int spacing,
                           aow_ilb_font_case_t case_mode, uint32_t *out_width);
 bool aow_ilb_font_draw_rgba(const aow_ilb_t *library, const char *text, int spacing,
