@@ -214,6 +214,77 @@ const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *
     return sp ? sp->key : NULL;
 }
 
+const char *aow_hex_renderer_resolve_unit_anim(aow_hex_renderer_t *hex,
+    const aow_ruleset_t *rules, const aow_gfx_def_t *gfx,
+    const aow_unit_def_t *unit_def, int32_t facing,
+    aow_unit_anim_state_t anim, uint32_t anim_tick)
+{
+    size_t i;
+    (void)facing;
+    if (!hex || !rules) return NULL;
+    if (gfx) {
+        size_t valid_count = 0;
+        size_t preferred_slot = 0;
+        for (i = 0; i < gfx->images.count; ++i) {
+            const aow_image_sequence_t *seq = gfx->images.slots[i];
+            if (seq && seq->library && *seq->library) ++valid_count;
+        }
+        if (valid_count > 0) {
+            size_t target_ord = (size_t)anim % valid_count;
+            size_t ord = 0;
+            for (i = 0; i < gfx->images.count; ++i) {
+                const aow_image_sequence_t *seq = gfx->images.slots[i];
+                if (!seq || !seq->library || !*seq->library) continue;
+                if (ord == target_ord) { preferred_slot = i; break; }
+                ++ord;
+            }
+            for (size_t pass = 0; pass < gfx->images.count; ++pass) {
+                size_t idx = (preferred_slot + pass) % gfx->images.count;
+                const aow_image_sequence_t *seq = gfx->images.slots[idx];
+                uint32_t slot = 0;
+                const char *key;
+                if (!seq || !seq->library || !*seq->library) continue;
+                if (seq->frames.count > 0) {
+                    uint32_t delay = seq->frame_delay > 0 ? (uint32_t)seq->frame_delay : 6u;
+                    size_t fidx;
+                    if (anim == AOW_UNIT_ANIM_DEATH) {
+                        fidx = (size_t)(anim_tick / delay);
+                        if (fidx >= seq->frames.count) fidx = seq->frames.count - 1;
+                    } else {
+                        fidx = (size_t)(anim_tick / delay) % seq->frames.count;
+                    }
+                    slot = (uint32_t)seq->frames.values[fidx];
+                } else if (seq->frame_or_count > 0) {
+                    slot = (uint32_t)seq->frame_or_count;
+                }
+                key = aow_hex_renderer_ensure_sprite(hex, seq->library, slot);
+                if (key) return key;
+            }
+        }
+        if (gfx->library && *gfx->library && gfx->sprite_index >= 0) {
+            const char *key = aow_hex_renderer_ensure_sprite(hex, gfx->library,
+                (uint32_t)gfx->sprite_index);
+            if (key) return key;
+        }
+        for (i = 0; i < gfx->images.count; ++i) {
+            const aow_image_sequence_t *seq = gfx->images.slots[i];
+            if (!seq || !seq->library || !*seq->library) continue;
+            const char *key = aow_hex_renderer_ensure_sprite(hex, seq->library, UINT32_MAX);
+            if (key) return key;
+        }
+        if (gfx->library && *gfx->library) {
+            const char *key = aow_hex_renderer_ensure_sprite(hex, gfx->library, UINT32_MAX);
+            if (key) return key;
+        }
+    }
+    if (unit_def && unit_def->race_id >= 0 && (size_t)unit_def->race_id < rules->race_count) {
+        const char *library = rules->races[unit_def->race_id].library;
+        if (library && *library)
+            return aow_hex_renderer_ensure_sprite(hex, library, UINT32_MAX);
+    }
+    return NULL;
+}
+
 const char *aow_hex_renderer_ensure_inline_sprite(aow_hex_renderer_t *hex, const char *cache_id,
     const uint8_t *ilb_bytes, size_t ilb_size, uint32_t slot_index)
 {

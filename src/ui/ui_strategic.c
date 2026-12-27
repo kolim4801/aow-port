@@ -323,7 +323,8 @@ static int32_t strategic_owner_race(const aow_sim_t *sim, int32_t owner)
     return -1;
 }
 
-static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
+static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
+                                                aow_unit_anim_state_t anim, uint32_t anim_tick)
 {
     const aow_unit_def_t *def = NULL;
     const aow_gfx_def_t *gfx = NULL;
@@ -343,41 +344,16 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
     if (has_gfx_id) {
         if (gfx_id != 0) for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
             if (s->rules.unit_gfx[i].resource.unique_id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
-        if (!gfx)
-        for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
+        if (!gfx) for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
             if (s->rules.unit_gfx[i].resource.id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
-        if (gfx) {
-            for (size_t i = 0; i < gfx->images.count; ++i) {
-                const aow_image_sequence_t *seq = gfx->images.slots[i];
-                if (!seq || !seq->library || !*seq->library) continue;
-                uint32_t slot = seq->frames.count ? (uint32_t)seq->frames.values[0] :
-                                (seq->frame_or_count > 0 ? (uint32_t)seq->frame_or_count : 0);
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, slot);
-                if (key) return key;
-            }
-            if (gfx->library && *gfx->library && gfx->sprite_index >= 0) {
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library,
-                    (uint32_t)gfx->sprite_index);
-                if (key) return key;
-            }
-            for (size_t i = 0; i < gfx->images.count; ++i) {
-                const aow_image_sequence_t *seq = gfx->images.slots[i];
-                if (!seq || !seq->library || !*seq->library) continue;
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, UINT32_MAX);
-                if (key) return key;
-            }
-            if (gfx->library && *gfx->library) {
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library, UINT32_MAX);
-                if (key) return key;
-            }
-        }
-        if (def && def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
-            const char *library = s->rules.races[def->race_id].library;
-            if (library && *library)
-                return aow_hex_renderer_ensure_sprite(&s->hex_renderer, library, UINT32_MAX);
-        }
     }
-    return NULL;
+    return aow_hex_renderer_resolve_unit_anim(&s->hex_renderer, &s->rules, gfx, def,
+        u->facing, anim, anim_tick);
+}
+
+static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
+{
+    return resolve_unit_sprite_key_anim(s, u, AOW_UNIT_ANIM_IDLE, (uint32_t)s->frame_count);
 }
 
 void aow_ui_strategic_free(aow_ui_session_t *s)
@@ -698,10 +674,12 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         const aow_unit_def_t *def = strategic_unit_def(sim->rules, lead);
         if (def) race = def->race_id;
         if (race < 0) race = strategic_owner_race(sim, lead ? lead->owner : st->owner);
+        aow_unit_anim_state_t anim = (ui->move_anim_active && st->id == ui->move_anim_stack_id) ?
+            AOW_UNIT_ANIM_WALK : AOW_UNIT_ANIM_IDLE;
         ui->render_units[units++] = (aow_hex_render_unit_t){.col=st->x,.row=st->y,.layer=(aow_hex_layer_t)st->level,
             .owner=st->owner < 0 ? UINT32_MAX : (uint32_t)st->owner,.selected=st->id==ui->stack_id,
             .hp_pips=(uint8_t)(hp>8?8:hp),.hp_max=8,.mp_pips=(uint8_t)(mp>8?8:mp),.mp_max=8,
-            .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key(s, lead),
+            .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key_anim(s, lead, anim, (uint32_t)s->frame_count),
             .race_id=(uint8_t)(race < 0 ? 0 : race > UINT8_MAX ? UINT8_MAX : race),
             .is_leader=lead && lead->is_leader};
         if (ui->move_anim_active && st->id == ui->move_anim_stack_id) {

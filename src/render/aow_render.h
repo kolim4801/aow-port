@@ -6,6 +6,7 @@
 #include "platform/aow_platform.h"
 #include "vfs/aow_vfs.h"
 #include "fmt/aow_fmt.h"
+#include "rules/aow_rules.h"
 
 struct SDL_Texture;
 
@@ -307,7 +308,19 @@ const aow_render_telemetry_t *aow_renderer_telemetry(const aow_renderer_t *rende
 bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, aow_vfs_t *vfs);
 void aow_render_hex_neighbor(int32_t col, int32_t row, unsigned dir, int32_t *out_col, int32_t *out_row);
 void aow_hex_renderer_destroy(aow_hex_renderer_t *hex);
+typedef enum {
+    AOW_UNIT_ANIM_IDLE = 0,
+    AOW_UNIT_ANIM_WALK = 1,
+    AOW_UNIT_ANIM_ATTACK = 2,
+    AOW_UNIT_ANIM_CAST = 3,
+    AOW_UNIT_ANIM_DEATH = 4
+} aow_unit_anim_state_t;
+
 const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *ilb_path, uint32_t slot_index);
+const char *aow_hex_renderer_resolve_unit_anim(aow_hex_renderer_t *hex,
+    const aow_ruleset_t *rules, const aow_gfx_def_t *gfx,
+    const aow_unit_def_t *unit_def, int32_t facing,
+    aow_unit_anim_state_t anim, uint32_t anim_tick);
 const char *aow_hex_renderer_ensure_inline_sprite(aow_hex_renderer_t *hex,
     const char *cache_id, const uint8_t *ilb_bytes, size_t ilb_size, uint32_t slot_index);
 bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,

@@ -46,7 +46,8 @@ static const aow_unit_def_t *unit_def(const aow_ruleset_t *rules, const aow_sim_
     return NULL;
 }
 
-static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
+static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
+                                                aow_unit_anim_state_t anim, uint32_t anim_tick)
 {
     const aow_unit_def_t *def = NULL;
     const aow_gfx_def_t *gfx = NULL;
@@ -66,41 +67,16 @@ static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_un
     if (has_gfx) {
         if (gfx_id) for (size_t i=0;i<s->rules.unit_gfx_count;i++)
             if (s->rules.unit_gfx[i].resource.unique_id==gfx_id) { gfx=&s->rules.unit_gfx[i]; break; }
-        if (!gfx)
-        for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
-            if (s->rules.unit_gfx[i].resource.id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
-        if (gfx) {
-            for (size_t i = 0; i < gfx->images.count; ++i) {
-                const aow_image_sequence_t *seq = gfx->images.slots[i];
-                if (!seq || !seq->library || !*seq->library) continue;
-                uint32_t slot = seq->frames.count ? (uint32_t)seq->frames.values[0] :
-                                (seq->frame_or_count > 0 ? (uint32_t)seq->frame_or_count : 0);
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, slot);
-                if (key) return key;
-            }
-            if (gfx->library && *gfx->library && gfx->sprite_index >= 0) {
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library,
-                    (uint32_t)gfx->sprite_index);
-                if (key) return key;
-            }
-            for (size_t i = 0; i < gfx->images.count; ++i) {
-                const aow_image_sequence_t *seq = gfx->images.slots[i];
-                if (!seq || !seq->library || !*seq->library) continue;
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, seq->library, UINT32_MAX);
-                if (key) return key;
-            }
-            if (gfx->library && *gfx->library) {
-                const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, gfx->library, UINT32_MAX);
-                if (key) return key;
-            }
-        }
-        if (def && def->race_id >= 0 && (size_t)def->race_id < s->rules.race_count) {
-            const char *library = s->rules.races[def->race_id].library;
-            if (library && *library)
-                return aow_hex_renderer_ensure_sprite(&s->hex_renderer, library, UINT32_MAX);
-        }
+        if (!gfx) for (size_t i=0;i<s->rules.unit_gfx_count;++i)
+            if (s->rules.unit_gfx[i].resource.id==gfx_id) { gfx=&s->rules.unit_gfx[i]; break; }
     }
-    return NULL;
+    return aow_hex_renderer_resolve_unit_anim(&s->hex_renderer, &s->rules, gfx, def,
+        u->facing, anim, anim_tick);
+}
+
+static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
+{
+    return resolve_unit_sprite_key_anim(s, u, AOW_UNIT_ANIM_IDLE, (uint32_t)s->frame_count);
 }
 
 static aow_rect_t begin_page(aow_ui_session_t *s, bool draw)
@@ -228,12 +204,18 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
         const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,u):NULL;
         int32_t race=def?def->race_id:owner_race(&s->sim,u->owner);
         if (race<0) race=owner_race(&s->sim,u->owner);
+        aow_unit_anim_state_t anim=AOW_UNIT_ANIM_IDLE;
+        if (t->attack_anim_frames && u->id==t->attack_anim_unit_id)
+            anim=(aow_unit_anim_state_t)t->attack_anim_kind;
+        else if (t->move_active && u->id==t->move_unit_id)
+            anim=AOW_UNIT_ANIM_WALK;
         t->render_units[map->unit_count++]=(aow_hex_render_unit_t){
             .col=f->pos.x,.row=f->pos.y,.owner=(uint32_t)u->owner,.selected=f==a,
             .race_id=(uint8_t)(race<0?0:race>UINT8_MAX?UINT8_MAX:race),
             .is_leader=u->is_leader || u->hero_index>=0,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
-            .hp_max=8,.mp_max=8,.stack_count=1,.sprite_key=resolve_unit_sprite_key(s, u)};
+            .hp_max=8,.mp_max=8,.stack_count=1,
+            .sprite_key=resolve_unit_sprite_key_anim(s, u, anim, (uint32_t)s->frame_count)};
         if (t->move_active && u->id==t->move_unit_id) {
             float remaining=1.0f-t->move_t;
             double inv=(double)(remaining*remaining*remaining);
@@ -314,6 +296,9 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
         if (!a) continue;
         if (d) target_pos=d->pos;
         else if (!matched_cast || e->target_id!=AOW_SIM_NO_ID) continue;
+        t->attack_anim_unit_id=e->actor_id;
+        t->attack_anim_kind=(uint8_t)(e->event==AOW_CMD_TACTICAL_CAST?AOW_UNIT_ANIM_CAST:AOW_UNIT_ANIM_ATTACK);
+        t->attack_anim_frames=12;
         bool heal=e->event==AOW_CMD_TACTICAL_CAST && d && a->side==d->side && e->value>0;
         if (d && !heal && e->value>0) {
             t->flash_unit_id=e->target_id;
@@ -787,6 +772,7 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
         }
         if (s->tactical.flash_frames>0) --s->tactical.flash_frames;
         if (s->tactical.lunge_frames>0) --s->tactical.lunge_frames;
+        if (s->tactical.attack_anim_frames>0) --s->tactical.attack_anim_frames;
     }
     field_t field={0};
     sync_field(s,&field);

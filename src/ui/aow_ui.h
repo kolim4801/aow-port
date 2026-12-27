@@ -282,6 +282,9 @@ typedef struct {
     uint32_t lunge_unit_id;
     float lunge_dx, lunge_dy;
     uint8_t lunge_frames;
+    uint32_t attack_anim_unit_id;
+    uint8_t attack_anim_kind;
+    uint8_t attack_anim_frames;
 } aow_ui_tactical_state_t;
 
 typedef struct {
