@@ -2,7 +2,7 @@
 
 - Track 1 (`M01`–`M20` Missing Parity Features): **Complete (20/20)**
 - Track 2 (`P01`–`P20` Performance Optimizations): **Complete (20/20)**
-- Track 3 (`S01`–`S20` Polish & Smoothness): **Pending (0/20)**
+- Track 3 (`S01`–`S20` Polish & Smoothness): **Complete (20/20)**
 
 ## Track 1 — Missing Parity Features
 
@@ -27,7 +27,7 @@
 | M17 | `97c6b2c` | Authentic in-game pause menu, quick save/load controls, and AudioImg settings chrome | Done |
 | M18 | `2aabd14` | Scenario metadata preview card, 3-layer Depths switcher, and cave passage button | Done |
 | M19 | `cecb0c1` | Right-click hex/unit/city context inspection popup and multi-res layout check | Done |
-| M20 | `(this commit)` | Track 1 visual verification screenshots, pCloud archive upload, and round tracker | Done |
+| M20 | `723a113` | Track 1 visual verification screenshots, pCloud archive upload, and round tracker | Done |
 
 ## Track 1 Visual Verification
 
@@ -58,7 +58,7 @@ Two minor polish notes are deferred to Track 3: shroud edge smoothing around coa
 | P17 | `70e2f5f` | Fixed-point integer software CRT and LCD PostFX passes | Done |
 | P18 | `e5d1daf` | Cache strategic hover path state and HUD portrait sprite lookup | Done |
 | P19 | `88531a7` | Stack-buffer path normalization in VFS lookups | Done |
-| P20 | `(this commit)` | Final Track 2 benchmark audit, bit-exact `frame_hash` check, and tracker update | Done |
+| P20 | `8b89a51` | Final Track 2 benchmark audit, bit-exact `frame_hash` check, and tracker update | Done |
 
 ## Track 2 Final Benchmark Comparison (P01 vs P10 vs P20)
 
@@ -102,23 +102,58 @@ Strategic sync accounts for 84% of frame time; the headless frame rate is ~19.4 
 
 ## Track 3 — Polish & Smoothness
 
-- [ ] S01
-- [ ] S02
-- [ ] S03
-- [ ] S04
-- [ ] S05
-- [ ] S06
-- [ ] S07
-- [ ] S08
-- [ ] S09
-- [ ] S10
-- [ ] S11
-- [ ] S12
-- [ ] S13
-- [ ] S14
-- [ ] S15
-- [ ] S16
-- [ ] S17
-- [ ] S18
-- [ ] S19
-- [ ] S20
+| Round | Commit | Title | Status |
+| --- | --- | --- | --- |
+| S01 | `4e18023` | Smooth cubic ease-out strategic stack movement glide | Done |
+| S02 | `954ea3d` | Cursor-anchored smooth wheel zoom and centered camera panning | Done |
+| S03 | `c0369a5` | Seamless multi-step shroud edge feathering with zero tile seams | Done |
+| S04 | `3c18e76` | Crisp GenericB stone button hover/press feedback and text contrast | Done |
+| S05 | `d38f18f` | Smooth screen fade-in transitions and modal backdrop easing | Done |
+| S06 | `fbd71a6` | Live cached hover path preview and movement turn/MP tooltip | Done |
+| S07 | `645680d` | Tactical movement glide, hit-flash feedback, and turn-order strip | Done |
+| S08 | `eb28bd0` | Proportional framed tooltips and comprehensive strategic HUD help | Done |
+| S09 | `55f529f` | Ergonomic strategic hotkeys, quick-cycle Center SFX, and save toasts | Done |
+| S10 | `dd10e5e` | Smooth fading top toast notification pill and turn-dawn banner | Done |
+| S11 | `9075726` | Proportional list scrollbars and subtle row hover highlight | Done |
+| S12 | `383946f` | High-contrast minimap viewport box, smooth right-click pan, and layer header | Done |
+| S13 | `5cc7c45` | Tactical hover target ring and live attack/defense preview tooltip | Done |
+| S14 | `956afaf` | Animated selected-stack pulse ring and visual cadence polish | Done |
+| S15 | `db74fe3` | Authentic UI button, spellbook close, and hex inspector WAV SFX polish | Done |
+| S16 | `7bfa000` | City economy income breakdown, morale badge, and production progress bar | Done |
+| S17 | `b591b21` | Hero stat upgrade cost display, affordability cues, and item bonus tooltips | Done |
+| S18 | `707607b` | Responsive 640x480-to-1440p layout polish and consistent Esc navigation | Done |
+| S19 | `52be8e0` | Final Track 3 regression tests and post-polish performance check | Done |
+| S20 | `(this commit)` | Final 60-round visual audit, pCloud comparison upload, and round tracker | Done |
+
+## Track 3 Final Performance Check (S19)
+
+Measured with `./build-rel/aow-bench --data-dir /srv/storage/games/aow-port`:
+
+```text
+soft_blit_1to1_mpix_s=341.168
+soft_blit_scaled_mpix_s=185.659
+soft_blit_bilinear_mpix_s=28.325
+soft_fill_opaque_mpix_s=8384.353
+soft_fill_alpha_mpix_s=436.371
+workload=scenario
+soft_text_ilb_us=1.930
+strategic_sync_us=590.725
+strategic_frame_us=6731.264
+pathfind_us=3.105
+vision_us=31.290
+rss_mb=60.109
+```
+
+The headless frame rate is ~148.6 FPS, 7.6x faster than the P01 baseline of 51,478 us. Compared with P01, `strategic_sync_us` is 72.9x faster, `vision_us` 122.8x faster, `pathfind_us` 25.5x faster, and `soft_text_ilb_us` 9.6x faster; `rss_mb` is 60.11 MB vs 60.28 MB.
+
+## Track 3 Final Visual Verification (S20)
+
+Three headless Release captures were uploaded to `pcloud:AI Archive/aow-port-comparison/`:
+
+- `port-title-v4-s20.png` (538,335 bytes, frame 10 hash `a61b194bb6673658`, RSS 46.7 MB)
+- `port-roc-v4-s20.png` (325,587 bytes, frame 10 hash `526962f04e727e7f`, RSS 59.4 MB)
+- `port-keepers-v4-s20.png` (227,573 bytes, frame 10 hash `96f84ce2362ecbb5`, RSS 53.6 MB)
+
+Folder publink: https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
+
+Visually inspected: seamless feathered shroud edges (S03), crisp `GenericB` stone button text contrast (S04), the high-contrast 2-tone minimap viewport box and multilayer "World Map - Surface" header (S12), and authentic 1999 UI chrome across Title, Reign of Chaos, and Keepers Campaign.
