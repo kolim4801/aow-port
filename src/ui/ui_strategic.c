@@ -66,14 +66,14 @@ static void strategic_income(aow_ui_session_t *s, aow_rect_t r, int amount, int 
     u->font=saved;
 }
 
-static bool strategic_tab(aow_ui_ctx_t *u, aow_rect_t r, const char *label)
+static bool strategic_tab_colored(aow_ui_ctx_t *u, aow_rect_t r, const char *label,
+                                 aow_color_t color, aow_color_t hot_color)
 {
     bool hit = aow_ui_button(u, r, "");
     if (u->drawing) {
         bool hot = !u->modal_open && u->mouse_valid && u->mouse_x >= r.x &&
             u->mouse_x < r.x + r.w && u->mouse_y >= r.y && u->mouse_y < r.y + r.h;
-        aow_renderer_fill_rect(u->renderer, r, hot ? (aow_color_t){196,178,112,255} :
-                                                        (aow_color_t){168,152,92,255});
+        aow_renderer_fill_rect(u->renderer, r, hot ? hot_color : color);
         aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x,r.y,r.w,1}, (aow_color_t){224,210,150,255});
         aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x,r.y,1,r.h}, (aow_color_t){224,210,150,255});
         aow_renderer_fill_rect(u->renderer, (aow_rect_t){r.x,r.y+r.h-1,r.w,1}, (aow_color_t){58,52,32,255});
@@ -88,6 +88,12 @@ static bool strategic_tab(aow_ui_ctx_t *u, aow_rect_t r, const char *label)
                              label, (aow_color_t){32,26,16,255});
     }
     return hit;
+}
+
+static bool strategic_tab(aow_ui_ctx_t *u, aow_rect_t r, const char *label)
+{
+    return strategic_tab_colored(u,r,label,(aow_color_t){168,152,92,255},
+                                 (aow_color_t){196,178,112,255});
 }
 
 static const aow_terrain_def_t *terrain_by_id(const aow_ruleset_t *rules, int32_t id)
@@ -907,7 +913,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             s->sim.map.viewed_layer==1 ? "World Map - Caverns" : "World Map - Depths";
         strategic_font_label(s,AOW_UI_ASSET_FONT_NORMAL,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},map_title,(aow_color_t){40,31,20,255});
         aow_rect_t parchment={st->minimap_rect.x-6,st->minimap_rect.y-6,st->minimap_rect.w+12,st->minimap_rect.h+12};
-        aow_ui_draw_panel(u,parchment,(aow_color_t){156,131,96,255});
+        aow_ui_draw_panel(u,parchment,(aow_color_t){168,142,102,255});
         if (st->show_minimap)
             (void)aow_hex_renderer_draw_minimap(&s->hex_renderer,&st->map,&s->renderer.camera,st->minimap_rect);
         aow_ui_asset_t *scan=&s->assets[AOW_UI_ASSET_SCANWIN];
@@ -920,6 +926,8 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         (void)aow_ui_draw_asset_slot(u,scan,5,(aow_rect_t){x,y+ph-t,t,t});
         (void)aow_ui_draw_asset_slot(u,scan,6,(aow_rect_t){x+t,y+ph-t,pw-2*t,t});
         (void)aow_ui_draw_asset_slot(u,scan,7,(aow_rect_t){x+pw-t,y+ph-t,t,t});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){x,y+ph-1,pw,1},(aow_color_t){58,48,32,255});
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){x+pw-1,y,1,ph},(aow_color_t){58,48,32,255});
         aow_ui_draw_panel(u,ev_rect,(aow_color_t){30,42,28,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
@@ -1038,6 +1046,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_tooltip(u,(aow_rect_t){mana_x,map_pane_h+12,res_w,26},"Mana Pool & Income/Turn");
     }
     static const char *const filter_tips[]={"Toggle Terrain","Toggle Cities","Toggle Units"};
+    if (draw)
+        strategic_recess(u,(aow_rect_t){wm_rect.x+side_w-25,wm_rect.y+39,21,64},
+                         (aow_color_t){62,58,38,255},(aow_color_t){32,28,18,255},
+                         (aow_color_t){190,175,115,255});
     for (int i=0;i<3;i++) {
 
         aow_rect_t button={wm_rect.x+side_w-22,wm_rect.y+42+i*20,15,15};
@@ -1047,14 +1059,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SCANWIN],(uint32_t)(8+i*2+((st->map.minimap_filters & bit)!=0)),button);
     }
     static const char *const layer_names[]={"Surface","Caverns","Depths"};
-    int layer_width=(side_w-24-4*(layers-1))/layers;
     for (int i=0;i<layers;i++) {
-        aow_rect_t r={wm_rect.x+12+i*(layer_width+4),wm_rect.y+wm_h-32,layer_width,22};
-        if (aow_ui_button(u,r,layer_names[i]) && s->sim.map.level_count>i) {
+        int left=(side_w-16)*i/layers, right=(side_w-16)*(i+1)/layers;
+        aow_rect_t r={wm_rect.x+8+left,wm_rect.y+wm_h-26,right-left,20};
+        aow_color_t color=s->sim.map.viewed_layer==i ? (aow_color_t){196,178,112,255} :
+                                                     (aow_color_t){142,130,82,255};
+        if (strategic_tab_colored(u,r,layer_names[i],color,color) && s->sim.map.level_count>i) {
             s->sim.map.viewed_layer=(uint8_t)i; aow_ui_session_sync_music_cue(s);
         }
-        if (s->sim.map.viewed_layer==i)
-            aow_ui_draw_panel(u,(aow_rect_t){r.x+3,r.y+r.h-3,r.w-6,2},(aow_color_t){255,210,90,255});
     }
     if (stack && lead) {
         if (passage && !st->pause_menu_open) {
