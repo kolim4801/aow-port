@@ -389,10 +389,21 @@ bool aow_ui_button(aow_ui_ctx_t *c, aow_rect_t r, const char *label)
             slices = left && middle && right;
         }
         if (!slices) aow_ui_draw_panel(c, r, hot || focused ? active : dark);
+        else if (held || hot || focused) {
+            aow_rect_t inner = {r.x + 2, r.y + 2, r.w - 4, r.h - 4};
+            aow_renderer_fill_rect(c->renderer, inner,
+                                   held ? (aow_color_t){0, 0, 0, 45}
+                                        : (aow_color_t){255, 235, 170, 32});
+        }
         int label_w = aow_ui_measure_text(c, NULL, label) + 2 * aow_ui_scaled(c, 5);
         aow_rect_t label_rect = r;
         if (label_w < r.w) { label_rect.x += (r.w-label_w)/2; label_rect.w = label_w; }
-        aow_ui_draw_label(c, label_rect, label, hot || focused ? gold : ink);
+        if (slices && held) { ++label_rect.x; ++label_rect.y; }
+        aow_color_t label_color = slices
+            ? (hot || focused ? (aow_color_t){255, 244, 210, 255}
+                              : (aow_color_t){242, 230, 194, 255})
+            : (hot || focused ? gold : ink);
+        aow_ui_draw_label(c, label_rect, label, label_color);
     }
     return hit;
 }
