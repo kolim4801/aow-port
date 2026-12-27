@@ -395,22 +395,27 @@ static aow_sim_pos_t strategic_start(const aow_sim_t *sim)
             break;
         }
 
-    const aow_sim_stack_t *first = NULL;
-    for (size_t i = 0; i < sim->stack_count; ++i) {
-        const aow_sim_stack_t *stack = &sim->stacks[i];
-        if (stack->owner != sim->active_player) continue;
-        if (!first) first = stack;
-        for (size_t j = 0; j < stack->unit_count; ++j) {
-            const aow_sim_unit_t *unit = &sim->units[stack->unit_indices[j]];
-            if (unit->id == leader || unit->is_leader)
-                return (aow_sim_pos_t){stack->x, stack->y, stack->level};
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool surface_only = pass == 0;
+        const aow_sim_stack_t *first = NULL;
+        for (size_t i = 0; i < sim->stack_count; ++i) {
+            const aow_sim_stack_t *stack = &sim->stacks[i];
+            if (stack->owner != sim->active_player ||
+                (surface_only && stack->level != AOW_LAYER_SURFACE)) continue;
+            if (!first) first = stack;
+            for (size_t j = 0; j < stack->unit_count; ++j) {
+                const aow_sim_unit_t *unit = &sim->units[stack->unit_indices[j]];
+                if (unit->id == leader || unit->is_leader)
+                    return (aow_sim_pos_t){stack->x, stack->y, stack->level};
+            }
         }
-    }
-    if (first) return (aow_sim_pos_t){first->x, first->y, first->level};
-    for (size_t i = 0; i < sim->city_count; ++i) {
-        const aow_sim_city_t *city = &sim->cities[i];
-        if (city->owner == sim->active_player && city->kind == AOW_STRUCTURE_CITY && !city->razed)
-            return (aow_sim_pos_t){city->x, city->y, city->level};
+        if (first) return (aow_sim_pos_t){first->x, first->y, first->level};
+        for (size_t i = 0; i < sim->city_count; ++i) {
+            const aow_sim_city_t *city = &sim->cities[i];
+            if (city->owner == sim->active_player && city->kind == AOW_STRUCTURE_CITY &&
+                !city->razed && (!surface_only || city->level == AOW_LAYER_SURFACE))
+                return (aow_sim_pos_t){city->x, city->y, city->level};
+        }
     }
     return (aow_sim_pos_t){sim->map.map_width / 2, sim->map.map_height / 2, AOW_LAYER_SURFACE};
 }
@@ -422,6 +427,7 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
     if (s->has_sim) { aow_sim_free(&s->sim); s->has_sim = false; }
     if (!aow_sim_init_from_map(&s->sim, map, &s->rules, s->rmg_config.seed,
                                s->options.gameplay.vanilla_rules)) return false;
+    s->sim.turn = 1;
     s->has_sim = true;
     udir = aow_user_data_dir(s->config.user_dir);
     dir = aow_vfs_mod_save_dir(s->vfs, udir);
@@ -440,8 +446,10 @@ static bool begin_map_session(aow_ui_session_t *s, aow_map_t *map)
     double x, y;
     aow_camera_hex_to_world(camera, start.x, start.y, &x, &y);
     camera->prev_zoom = camera->target_zoom = camera->zoom;
-    aow_camera_pan_to(camera, x - camera->viewport_w / (2 * camera->zoom),
-                      y - (camera->viewport_h + 52 - 96) / (2 * camera->zoom), true);
+    double map_w = camera->viewport_w > 214 ? camera->viewport_w - 214 : camera->viewport_w;
+    double map_h = camera->viewport_h > 48 ? camera->viewport_h - 48 : camera->viewport_h;
+    aow_camera_pan_to(camera, x - map_w / (2 * camera->zoom),
+                      y - map_h / (2 * camera->zoom), true);
     (void)aow_ui_session_autosave(s);
     (void)aow_ui_strategic_sync_map(s);
     aow_ui_session_set_screen(s, AOW_SCREEN_STRATEGIC);

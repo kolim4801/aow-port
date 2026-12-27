@@ -112,6 +112,23 @@ void aow_sim_free(aow_sim_t *s)
     memset(s, 0, sizeof(*s));
 }
 
+static void ensure_active_player(aow_sim_t *t)
+{
+    size_t i;
+    for (i = 0; i < t->player_count; ++i)
+        if (t->players[i].id == t->active_player) break;
+    if (i == t->player_count || t->players[i].is_independent || !t->players[i].alive) {
+        const aow_sim_player_t *fallback = NULL;
+        for (i = 0; i < t->player_count; ++i) {
+            const aow_sim_player_t *p = &t->players[i];
+            if (!p->alive || p->is_independent) continue;
+            if (!fallback || !p->is_ai) fallback = p;
+            if (!p->is_ai) break;
+        }
+        if (fallback) t->active_player = fallback->id;
+    }
+}
+
 bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
                            const aow_ruleset_t *rules, uint64_t seed, bool vanilla_rules)
 {
@@ -134,7 +151,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         if (p->alignment > AOW_ALIGN_NONE) p->alignment = AOW_ALIGN_NONE;
         if (!copy_string(&p->name, m->name)) goto fail;
         p->is_ai = m->is_ai; p->ai_difficulty = m->ai_difficulty;
-        p->is_independent = m->is_independent; p->alive = m->status == 0;
+        p->is_independent = m->is_independent; p->alive = (m->status == 0 || m->status == 1);
         p->gold = m->gold; p->mana = m->mana; p->research_pool = m->research_points;
         p->researching_spell_id = m->researching_spell_id;
         memcpy(p->diplomacy, m->diplomacy, sizeof(p->diplomacy));
@@ -146,6 +163,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         p->fog = aow_calloc(t.hex_count, sizeof(*p->fog));
         if (t.hex_count && !p->fog) goto fail;
     }
+    ensure_active_player(&t);
     t.cities = aow_calloc(map->structure_count, sizeof(*t.cities));
     if (map->structure_count && !t.cities) goto fail;
     t.city_count = map->structure_count;
@@ -441,12 +459,13 @@ bool aow_sim_export_save(const aow_sim_t *sim, aow_save_t *save)
     aow_save_t t = {0};
     size_t i, j;
     if (!sim || !save || !sim_map_clone(&t.map, &sim->map)) return false;
+    t.format_version = 3; t.is_cleanroom_ext = true;
     for (i = 0; i < sim->player_count; ++i) {
         const aow_sim_player_t *p = &sim->players[i];
         for (j = 0; j < t.map.player_count; ++j) if (t.map.players[j].player_id == p->id) {
             aow_map_player_t *m = &t.map.players[j];
             m->gold = p->gold; m->mana = p->mana; m->research_points = p->research_pool;
-            m->researching_spell_id = p->researching_spell_id; m->status = p->alive ? 0 : 1;
+            m->researching_spell_id = p->researching_spell_id; m->status = p->alive ? 0 : 2;
             memcpy(m->diplomacy, p->diplomacy, sizeof m->diplomacy);
             break;
         }
@@ -488,9 +507,14 @@ bool aow_sim_import_save(aow_sim_t *sim, const aow_save_t *save,
                          const aow_ruleset_t *rules, bool vanilla_rules)
 {
     aow_sim_t t = {0};
+    size_t i;
     if (!sim || !save || !aow_sim_init_from_map(&t, &save->map, rules,
                                                 save->rng_state, vanilla_rules)) return false;
+    if (save->is_cleanroom_ext && save->format_version < 3)
+        for (i = 0; i < save->map.player_count; ++i)
+            if (save->map.players[i].status == 1) t.players[i].alive = false;
     t.turn = save->turn_number; t.active_player = save->active_player;
+    ensure_active_player(&t);
     aow_rng_set_state(&t.rng, save->rng_state); t.sim_tick = save->sim_tick;
     if (save->has_campaign_state) {
         t.campaign.active = true;

@@ -217,7 +217,7 @@ Each level has `u8` width, height, and level index in properties 3, 4, and 5 res
 | 4 | `rwBool` flag |
 | 5 | `i32` gold, default `250` |
 | 6 | `i32` mana, default `0` |
-| 10 | `rwData(1)` `TPlayerStatus` 0..2 |
+| 10 | `rwData(1)` `TPlayerStatus` 0..2. Campaign maps can use 1 for active players. Map initialization treats 0 and 1 as alive and values of 2 or higher as defeated. Cleanroom save v3 exports defeated players as 2; legacy v2 saves used 1 for defeated players. |
 | 11 | `rwString`, skipped in mode `0x04` |
 | 12 | `rwString` leader/player display name |
 | 16 | `i32` |
