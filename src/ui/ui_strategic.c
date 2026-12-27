@@ -1820,12 +1820,28 @@ static void do_hero(aow_ui_session_t *s, bool draw)
     const aow_unit_stats_t *stats=&unit->stats;
     static const char *const names[]={"Attack","Defense","Damage","Resistance","HP","MP"};
     int values[]={stats->attack,stats->defense,stats->damage,stats->resistance,stats->hp,stats->mp};
+    aow_unit_stats_t costs=aow_hero_stat_upgrade_costs();
+    int stat_costs[]={costs.attack,costs.defense,costs.damage,costs.resistance,costs.hp,costs.mp};
+    static const int limits[]={10,10,10,10,30,50};
     for (int i=0;i<6;i++) {
-        snprintf(buf,sizeof buf,"%s %d  +",names[i],values[i]);
+        bool capped=values[i]>=limits[i];
+        bool affordable=stat_costs[i]>0 && hero->skill_points>=stat_costs[i];
+        if (capped) snprintf(buf,sizeof buf,"%s %d  (max)",names[i],values[i]);
+        else snprintf(buf,sizeof buf,"%s %d  +(%d %s)",names[i],values[i],stat_costs[i],
+                      stat_costs[i]==1?"pt":"pts");
         int row_h=(bottom-top)/6;
         aow_rect_t button={cx+24,top+i*row_h,center-32,row_h-4};
-        if (aow_ui_button(u,button,buf))
+        if (!capped && affordable && aow_ui_button(u,button,buf))
             detail_command(s,AOW_CMD_HERO_UPGRADE_STAT,hero->unit_id,0,i,0);
+        if (capped || !affordable) {
+            aow_ui_draw_panel(u,button,(aow_color_t){42,40,36,230});
+            aow_ui_draw_label(u,button,buf,(aow_color_t){160,150,130,255});
+            char tip[96];
+            if (capped) snprintf(tip,sizeof tip,"Stat is at maximum");
+            else snprintf(tip,sizeof tip,"Requires %d skill point(s) (have %d)",
+                          stat_costs[i],hero->skill_points);
+            aow_ui_tooltip(u,button,tip);
+        }
         aow_ui_asset_t *icons=&s->assets[AOW_UI_ASSET_ICONS];
         if (icons->loaded && icons->library.slot_count)
             (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)i%icons->library.slot_count,
@@ -1851,10 +1867,10 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         bool gear=i<AOW_SIM_EQUIPMENT_SLOTS;
         int n=gear?i:i-AOW_SIM_EQUIPMENT_SLOTS;
         int id=gear?hero->equipment[n]:hero->backpack[n];
+        const aow_item_def_t *def=id>=0?aow_ruleset_find_item(&s->rules,id):NULL;
         char item[48]="Empty";
         if (id>=0) {
             snprintf(item,sizeof item,"#%d",id);
-            const aow_item_def_t *def=aow_ruleset_find_item(&s->rules,id);
             if (def && def->name) snprintf(item,sizeof item,"%s",def->name);
             else if (def) for (size_t j=0;j<s->rules.item_count;j++) {
                 if (s->rules.items[j].id==id && s->rules.items[j].name) {
@@ -1884,6 +1900,24 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         }
         aow_ui_draw_label(u,(aow_rect_t){cell.x+offset,cell.y,cell.w-offset,cell.h},buf,
                           (aow_color_t){246,235,201,255});
+        if (def) {
+            char tip[256];
+            int bonuses[]={def->bonuses.attack,def->bonuses.defense,def->bonuses.damage,
+                           def->bonuses.resistance,def->bonuses.hp,def->bonuses.mp};
+            static const char *const bonus_names[]={"Att","Def","Dmg","Res","HP","MP"};
+            size_t used=(size_t)snprintf(tip,sizeof tip,"%s",def->name?def->name:item);
+            if (used>=sizeof tip) used=sizeof tip-1;
+            bool first=true;
+            for (int j=0;j<6 && used<sizeof tip-1;j++) if (bonuses[j]) {
+                int written=snprintf(tip+used,sizeof tip-used,"%s%+d %s",
+                                     first?": ":" ",bonuses[j],bonus_names[j]);
+                if (written<0) break;
+                if ((size_t)written>=sizeof tip-used) { used=sizeof tip-1; break; }
+                used+=(size_t)written;
+                first=false;
+            }
+            aow_ui_tooltip(u,cell,tip);
+        }
     }
     if (detail_button(page,10,0,2,"Equip") && hero->backpack[bag]>=0)
         detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,hero->backpack[bag],slot);
