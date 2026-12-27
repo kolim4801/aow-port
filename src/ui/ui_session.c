@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 #include "ui/aow_ui.h"
+#include "ui/ui_video.h"
 #include "platform/aow_platform.h"
 #include "vfs/aow_vfs.h"
 #include <SDL.h>
@@ -8,11 +9,54 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#define strcasecmp _stricmp
+#else
 #include <strings.h>
+#endif
 
 static aow_sfx_t *ui_sfx_cache[24];
 static char *ui_sfx_paths[24];
 static size_t ui_sfx_count;
+
+static void finish_intro(aow_ui_session_t *s, bool clear_audio)
+{
+    if (clear_audio) aow_audio_clear_pcm(s->audio);
+    aow_audio_set_paused(s->audio, false);
+    aow_ui_video_close(s->intro_video);
+    s->intro_video = NULL;
+    aow_free(s->intro_data);
+    s->intro_data = NULL;
+    s->intro_active = false;
+    s->intro_music_pending = !clear_audio && aow_audio_device_open(s->audio) && aow_audio_pcm_has_audible(s->audio);
+    if (!s->intro_music_pending && !clear_audio) aow_audio_clear_pcm(s->audio);
+    if (!s->intro_music_pending) aow_ui_session_sync_music_cue(s);
+}
+
+static void drain_intro_audio(aow_ui_session_t *s)
+{
+    int16_t *pcm; size_t frames; int rate, channels;
+    if (aow_ui_video_take_audio_resync(s->intro_video))
+        aow_audio_clear_pcm(s->audio);
+    while (aow_ui_video_read_audio(s->intro_video, &pcm, &frames, &rate, &channels)) {
+        if (aow_audio_device_open(s->audio) && rate > 0 && (channels == 1 || channels == 2)) {
+            bool queued = pcm ?
+                aow_audio_queue_pcm(s->audio, pcm, frames, (uint32_t)rate, (uint8_t)channels) :
+                aow_audio_queue_silence(s->audio, frames, (uint32_t)rate);
+            if (!queued && pcm)
+                queued = aow_audio_queue_silence(s->audio, frames, (uint32_t)rate);
+            if (!queued) {
+                aow_audio_clear_pcm(s->audio);
+                aow_ui_video_drop_audio(s->intro_video);
+                free(pcm);
+                return;
+            }
+        }
+        free(pcm);
+    }
+    if (aow_audio_device_open(s->audio))
+        aow_audio_trim_pcm_to(s->audio, aow_ui_video_audio_ahead_sec(s->intro_video) + 0.15);
+}
 
 static aow_input_mode_t screen_input_mode(aow_ui_screen_t screen)
 {
@@ -143,6 +187,28 @@ bool aow_ui_session_init(aow_ui_session_t *s, const aow_ui_config_t *config)
     aow_render_config_defaults(&rc);
     rc.width = s->options.display.width;
     rc.height = s->options.display.height;
+    if (!config->headless) {
+        SDL_DisplayMode dm;
+        SDL_SetMainReady();
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO) == 0) {
+            if (SDL_GetDesktopDisplayMode(0, &dm) == 0 && dm.w > 0 && dm.h > 0 &&
+                rc.width > 0 && rc.height > 0 &&
+                (rc.width > (uint32_t)dm.w || rc.height > (uint32_t)dm.h)) {
+                double sx = (double)dm.w / (double)rc.width;
+                double sy = (double)dm.h / (double)rc.height;
+                double scale = sx < sy ? sx : sy;
+                uint32_t nw = (uint32_t)((double)rc.width * scale + 0.5);
+                uint32_t nh = (uint32_t)((double)rc.height * scale + 0.5);
+                if (nw < 1) nw = 1;
+                if (nh < 1) nh = 1;
+                if (nw > (uint32_t)dm.w) nw = (uint32_t)dm.w;
+                if (nh > (uint32_t)dm.h) nh = (uint32_t)dm.h;
+                rc.width = nw;
+                rc.height = nh;
+            }
+            SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        }
+    }
     /* UI mixes direct software draws with renderer sprite calls. */
     rc.backend = AOW_RENDER_BACKEND_SOFTWARE;
     rc.headless = config->headless;
@@ -192,6 +258,18 @@ bool aow_ui_session_init(aow_ui_session_t *s, const aow_ui_config_t *config)
     }
     s->strategic.show_minimap = true;
     s->running = true;
+    if (!config->headless && !config->start_in_editor && !s->has_input_script &&
+        !s->has_replay && !s->intro_played && aow_ui_video_available()) {
+        size_t size = 0;
+        if (aow_vfs_read_file(s->vfs, "Images/Scenes/Intro.avi", (128u * 1024u * 1024u),
+                              &s->intro_data, &size, NULL))
+            s->intro_video = aow_ui_video_open_memory_ex(s->intro_data, size, aow_audio_device_open(s->audio));
+        if (s->intro_video) s->intro_active = s->intro_played = true;
+        else {
+            aow_free(s->intro_data);
+            s->intro_data = NULL;
+        }
+    }
     aow_ui_session_set_screen(s, config->start_in_editor ? AOW_SCREEN_EDITOR : AOW_SCREEN_TITLE);
     ok = true;
 done:
@@ -201,7 +279,12 @@ done:
 
 void aow_ui_session_sync_music_cue(aow_ui_session_t *s)
 {
-    if (!s) return;
+    if (!s || s->intro_active) return;
+    if (s->intro_music_pending) {
+        if (s->screen == AOW_SCREEN_TITLE) return;
+        aow_audio_clear_pcm(s->audio);
+        s->intro_music_pending = false;
+    }
     aow_music_cue_t cue = screen_music_cue(s, s->screen);
     if (s->audio && (!s->has_music_cue || s->music_cue != cue)) {
         (void)aow_audio_play_music_cue(s->audio, cue, 0, 0.5f);
@@ -227,6 +310,41 @@ bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
     aow_input_action_t action;
     uint64_t tick;
     if (!s || !s->running) return false;
+    if (s->intro_active) {
+        bool first_step = s->frame_count == 0;
+        bool was_anchored = s->clock.has_last_time;
+        double dt = !first_step && was_anchored && now_ns >= s->clock.last_time_ns ?
+            (double)(now_ns - s->clock.last_time_ns) / 1000000000.0 : 0.0;
+        if (!first_step) aow_tick_clock_advance(&s->clock, now_ns);
+        while (aow_input_pop_action(&s->input, &action))
+            aow_ui_ctx_action(&s->ui, &action);
+        if (s->ui.clicked || s->ui.confirm || s->ui.cancel)
+            finish_intro(s, true);
+        else {
+            if (!aow_ui_video_step(s->intro_video, dt, NULL)) {
+                bool err = aow_ui_video_failed(s->intro_video);
+                if (!err) drain_intro_audio(s);
+                finish_intro(s, err);
+            } else {
+                if (first_step) {
+                    aow_audio_set_paused(s->audio, true);
+                    drain_intro_audio(s);
+                } else {
+                    drain_intro_audio(s);
+                    if (!was_anchored) aow_audio_set_paused(s->audio, false);
+                }
+            }
+        }
+        s->ui.clicked = s->ui.touch_tap = s->ui.confirm = s->ui.cancel = false;
+        if (s->quit_requested) s->running = false;
+        ++s->frame_count;
+        return s->running;
+    }
+    if (s->intro_music_pending && !aow_audio_pcm_has_audible(s->audio)) {
+        aow_audio_clear_pcm(s->audio);
+        s->intro_music_pending = false;
+        aow_ui_session_sync_music_cue(s);
+    }
     if (s->screen_fade > 0.0f) {
         s->screen_fade -= 0.08f;
         if (s->screen_fade < 0.0f) s->screen_fade = 0.0f;
@@ -319,6 +437,13 @@ bool aow_ui_session_render(aow_ui_session_t *s)
     bool ok;
     if (!s) return false;
     aow_renderer_begin_frame(&s->renderer, (aow_color_t){0, 0, 0, 255});
+    if (s->intro_active) {
+        if (aow_ui_video_step(s->intro_video, 0.0, &s->renderer.framebuffer))
+            return aow_renderer_end_frame(&s->renderer);
+        bool err = aow_ui_video_failed(s->intro_video);
+        if (!err) drain_intro_audio(s);
+        finish_intro(s, err);
+    }
     s->ui.drawing = true;
     s->ui.interactive = false;
     s->ui.item_count = 0;
@@ -378,6 +503,11 @@ int aow_ui_session_run_loop(aow_ui_session_t *s)
 
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) s->quit_requested = true;
+            if (s->intro_active && (event.type == SDL_KEYDOWN ||
+                                    event.type == SDL_MOUSEBUTTONDOWN)) {
+                finish_intro(s, true);
+                continue;
+            }
             if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_RESIZED) {
                 aow_renderer_resize(&s->renderer, (uint32_t)event.window.data1, (uint32_t)event.window.data2);
                 aow_input_set_viewport(&s->input, event.window.data1, event.window.data2);
@@ -409,6 +539,8 @@ void aow_ui_session_destroy(aow_ui_session_t *s)
     size_t i;
     if (!s) return;
     s->running = false;
+    aow_ui_video_close(s->intro_video);
+    aow_free(s->intro_data);
     if (s->audio) {
         for (i = 0; i < ui_sfx_count; ++i) {
             if (ui_sfx_cache[i]) {
@@ -423,6 +555,11 @@ void aow_ui_session_destroy(aow_ui_session_t *s)
     ui_sfx_count = 0;
     aow_ui_screens_free(s);
     aow_ui_strategic_free(s);
+    aow_free(s->tactical.hover_path);
+    aow_free(s->tactical.hover_path_cost);
+    s->tactical.hover_path = NULL;
+    s->tactical.hover_path_cost = NULL;
+    s->tactical.hover_path_cap = s->tactical.hover_path_len = 0;
     aow_ui_tactical_free(s);
     if (s->has_sim) aow_sim_free(&s->sim);
     aow_campaign_free(&s->campaign.campaign);
@@ -593,6 +730,7 @@ bool aow_ui_session_start_campaign(aow_ui_session_t *s, const char *path)
         s->campaign = (aow_campaign_session_t){0};
         ok = aow_campaign_session_init(&s->campaign, &campaign);
         if (ok) {
+            s->campaign.filename = aow_strdup(path);
             ok = false;
             const aow_campaign_node_t *node = aow_campaign_find_node(&s->campaign.campaign,
                 s->campaign.campaign.starting_node_id);
@@ -725,7 +863,7 @@ void aow_ui_session_play_ui_sfx(aow_ui_session_t *s, const char *path)
     aow_sfx_t *sfx;
     aow_sfx_play_params_t params = {.volume = 1.0f, .pan = 0.0f, .pitch = 1.0f, .loop = false};
     if (!s || !s->audio || !path) return;
-    for (i = 0; i < ui_sfx_count; ++i) if (strcmp(ui_sfx_paths[i], path) == 0) {
+    for (i = 0; i < ui_sfx_count; ++i) if (strcasecmp(ui_sfx_paths[i], path) == 0) {
         (void)aow_audio_play_sfx(s->audio, ui_sfx_cache[i], &params);
         return;
     }
