@@ -373,6 +373,16 @@ static void test_economy_magic_rebellion_autosave(void)
     CHECK(aow_ruleset_init_synthetic(&rules, false));
     rules.spells[0].category = AOW_SPELL_GLOBAL;
     CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1234, false));
+    aow_city_rules_state_t initial_city = {.tier = 0, .crops = 2};
+    CHECK(sim.players[0].gold_income == 2 * aow_city_gold_income(&initial_city) +
+          aow_structure_gold_income(AOW_MAP_MINE, true));
+    CHECK(sim.players[0].power_income == 3 * aow_structure_mana_income(AOW_MAP_NODE, true) + 5);
+    CHECK(sim.players[0].mana_income == aow_spell_allocate_power(sim.players[0].power_income, 50, 0, false).mana);
+    CHECK(sim.players[0].gold == 1000 && sim.players[0].mana == 1000);
+    CHECK(sim.players[1].power_income == 5 && sim.players[1].mana_income > 0);
+    initial_city.relation_tier = 3;
+    CHECK(sim.cities[0].morale == aow_city_morale(&initial_city, 0));
+    CHECK(sim.cities[0].civil_status == aow_city_civil_status(sim.cities[0].morale, 3));
     aow_sim_cmd_t cmd = {.player = 0, .actor_id = 0, .kind = AOW_CMD_CITY_SET_PRODUCTION};
     size_t units = sim.unit_count;
     CHECK(aow_sim_exec_cmd(&sim, &cmd));

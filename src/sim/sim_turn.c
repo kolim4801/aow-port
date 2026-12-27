@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "sim/aow_sim.h"
+#include "sim/sim_internal.h"
 #include <limits.h>
 #include <stdio.h>
 #include <string.h>
@@ -32,7 +32,38 @@ static void owner(aow_sim_t *s,aow_sim_city_t *c,int32_t id)
 { c->owner=id; if(c->structure_index<s->map.structure_count) s->map.structures[c->structure_index].owner_player=(uint8_t)id; }
 static aow_city_rules_state_t city_state(const aow_sim_city_t *c)
 { return (aow_city_rules_state_t){.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,.relation_tier=2,.crops=c->crops,.population=c->population,.action=c->action,.anarchy=c->anarchy,.razed=c->razed,.gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0}; }
-static void morale(aow_sim_t *s,aow_sim_city_t *c)
+void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
+                                int32_t *gold, int32_t *power, int32_t *mana)
+{
+    *gold = 0; *power = 0;
+    for (size_t j = 0; j < s->city_count; ++j) {
+        const aow_sim_city_t *c = &s->cities[j];
+        if (c->owner != p->id || c->razed) continue;
+        if (c->kind == AOW_STRUCTURE_CITY) {
+            aow_city_rules_state_t cs = city_state(c);
+            *gold += aow_city_gold_income(&cs) + c->gold_bonus;
+        } else if (c->kind == AOW_STRUCTURE_PRODUCTION)
+            *gold += aow_structure_gold_income(AOW_MAP_MINE, true);
+        if (c->kind == AOW_STRUCTURE_CITY || c->kind == AOW_STRUCTURE_PRODUCTION) {
+            int32_t amount = aow_structure_mana_income(AOW_MAP_NODE, true) + c->mana_bonus;
+            *power += (s->ngplus.modifiers & AOW_NGPLUS_HOSTILE_MAGIC_NODES) ? amount / 2 : amount;
+        }
+    }
+    if (p->is_ai) {
+        if (p->ai_difficulty == 3) *gold *= 2;
+        else if (p->ai_difficulty == 4) *gold = *gold * 5 / 2 + 50;
+        else if (p->ai_difficulty == 5) *gold = *gold * 3 + 100;
+    }
+    if (p->leader_alive) {
+        int32_t spheres = 0;
+        for (size_t j = 0; j < s->hero_count; ++j)
+            if (s->heroes[j].unit_id == p->leader_unit_id) { spheres = s->heroes[j].sphere_count; break; }
+        *power += 5 * spheres + 5;
+    }
+    *mana = aow_spell_allocate_power(*power, p->research_percent,
+                                     p->is_ai ? p->ai_difficulty : 0, false).mana;
+}
+void aow_sim_update_city_morale(aow_sim_t *s,aow_sim_city_t *c)
 { aow_city_rules_state_t cs=city_state(c); aow_sim_player_t *p=player(s,c->owner); cs.relation_tier=0; if(p) { if(p->race_id==c->race_id) cs.relation_tier=3; else if(s->rules) for(size_t i=0;i<s->rules->race_count;i++) if(s->rules->races[i].resource.id==p->race_id) { int32_t relation=aow_race_relation(&s->rules->races[i],c->race_id); cs.relation_tier=(uint8_t)(relation<0?0:relation>3?3:relation); break; } } for(size_t i=0;i<s->unit_count;i++) { aow_sim_unit_t *u=&s->units[i]; if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++; } c->morale=aow_city_morale(&cs,(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0); c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier); }
 static bool spawn(aow_sim_t *s,int32_t own,int32_t id,aow_sim_pos_t p)
 {
@@ -67,7 +98,7 @@ static bool summon_adjacent(aow_sim_t *s, int32_t own, int32_t id, aow_sim_pos_t
 static void visit(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p)
 {
     for(size_t i=0;i<s->city_count;i++) { aow_sim_city_t *c=&s->cities[i]; if(!at(c->x,c->y,c->level,pos(st)) || c->razed) continue;
-        if(c->kind==AOW_STRUCTURE_CITY || c->kind==AOW_STRUCTURE_PRODUCTION) { if(c->owner!=p->id) { char msg[64]; snprintf(msg,sizeof msg,"Captured %s",c->name && *c->name ? c->name : "site"); owner(s,c,p->id); morale(s,c); aow_sim_push_event(s,p->id,AOW_SIM_EV_CITY_CAPTURED,pos(st),c->city_size,msg); } }
+        if(c->kind==AOW_STRUCTURE_CITY || c->kind==AOW_STRUCTURE_PRODUCTION) { if(c->owner!=p->id) { char msg[64]; snprintf(msg,sizeof msg,"Captured %s",c->name && *c->name ? c->name : "site"); owner(s,c,p->id); aow_sim_update_city_morale(s,c); aow_sim_push_event(s,p->id,AOW_SIM_EV_CITY_CAPTURED,pos(st),c->city_size,msg); } }
         if(!c->explored && (c->kind==AOW_STRUCTURE_EXPLORATION || c->kind==AOW_STRUCTURE_ITEM_SITE || c->kind==AOW_STRUCTURE_DUNGEON || c->kind==AOW_STRUCTURE_ITEM)) {
             c->explored=true; uint32_t r=aow_rng_next_range_u32(&s->rng,0,3); aow_sim_hero_t *h=NULL;
             for(size_t j=0;j<st->unit_count;j++) { uint32_t n=st->unit_indices[j]; if(n<s->unit_count && s->units[n].hp>0 && s->units[n].hero_index>=0 && (size_t)s->units[n].hero_index<s->hero_count) { h=&s->heroes[s->units[n].hero_index]; break; } }
@@ -193,23 +224,10 @@ bool aow_sim_end_round(aow_sim_t *s)
     }
     for(size_t i=0;i<s->player_count;i++) {
         aow_sim_player_t *p=&s->players[i]; if(!p->alive) continue;
-        for(size_t j=0;j<s->city_count;j++) {
-            aow_sim_city_t *c=&s->cities[j]; if(c->owner!=p->id || c->razed) continue;
-            if(c->kind==AOW_STRUCTURE_CITY) { aow_city_rules_state_t cs=city_state(c); p->gold_income+=aow_city_gold_income(&cs)+c->gold_bonus; }
-            else if(c->kind==AOW_STRUCTURE_PRODUCTION) p->gold_income+=aow_structure_gold_income(AOW_MAP_MINE,true);
-            if(c->kind==AOW_STRUCTURE_CITY || c->kind==AOW_STRUCTURE_PRODUCTION) {
-                int32_t power=aow_structure_mana_income(AOW_MAP_NODE,true)+c->mana_bonus;
-                p->power_income+=(s->ngplus.modifiers&AOW_NGPLUS_HOSTILE_MAGIC_NODES)?power/2:power;
-            }
-        }
-        if(p->is_ai) { if(p->ai_difficulty==3) p->gold_income*=2; else if(p->ai_difficulty==4) p->gold_income=p->gold_income*5/2+50; else if(p->ai_difficulty==5) p->gold_income=p->gold_income*3+100; }
+        aow_sim_calc_player_income(s,p,&p->gold_income,&p->power_income,&p->mana_income);
         p->gold+=p->gold_income;
-        if(p->leader_alive) {
-            int32_t spheres=0; for(size_t j=0;j<s->hero_count;j++) if(s->heroes[j].unit_id==p->leader_unit_id) { spheres=s->heroes[j].sphere_count; break; }
-            p->power_income+=5*spheres+5;
-        }
         aow_power_allocation_t alloc=aow_spell_allocate_power(p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,false);
-        p->mana+=alloc.mana; p->mana_income=alloc.mana;
+        p->mana+=p->mana_income;
         if(p->researching_spell_id>=0) {
             int32_t surplus=aow_spell_research(&p->research_remaining,alloc.research);
             if(p->research_remaining<=0) {
@@ -247,7 +265,7 @@ bool aow_sim_end_round(aow_sim_t *s)
             if(c->production_cost_remaining<=0) { (void)spawn(s,c->owner,c->production_unit_id,(aow_sim_pos_t){c->x,c->y,c->level}); aow_sim_push_event(s,c->owner,AOW_SIM_EV_PROD_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->production_unit_id,"Production complete"); c->action=AOW_CITY_NONE; c->production_turns=0; c->production_cost_remaining=0; }
             else c->production_turns=aow_city_production_turns(c->production_cost_remaining,production);
         } else if(c->action==AOW_CITY_MIGRATE && --c->migration_turns<=0) { c->race_id=c->migration_target_race; aow_sim_push_event(s,c->owner,AOW_SIM_EV_MIGRATE_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->race_id,"Migration complete"); c->action=AOW_CITY_NONE; c->migration_turns=0; }
-        morale(s,c);
+        aow_sim_update_city_morale(s,c);
         if((c->civil_status==AOW_CIVIL_UNRULY || c->civil_status==AOW_CIVIL_UNREST) && aow_city_rebellion(&s->rng,c->civil_status)) c->anarchy=true;
     }
     size_t total=0, alive=0; int32_t last=-1;

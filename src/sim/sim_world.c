@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-#include "sim/aow_sim.h"
+#include "sim/sim_internal.h"
 #include "platform/aow_platform.h"
 
 #include <stdio.h>
@@ -185,7 +185,6 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
     t.city_count = map->structure_count;
     for (i = 0; i < t.city_count; ++i) {
         const aow_map_structure_t *m = &map->structures[i]; aow_sim_city_t *c = &t.cities[i];
-        aow_city_rules_state_t cs = {0};
         c->structure_index = i; c->kind = m->kind; if (!copy_string(&c->name, m->name)) goto fail;
         c->x = m->x; c->y = m->y; c->level = m->level; c->owner = m->owner_player;
         c->race_id = m->race_id; c->city_size = m->city_size; c->population = m->population;
@@ -193,8 +192,6 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         c->wall_hp = m->walls == AOW_WALL_STONE ? 13 : m->walls == AOW_WALL_WOOD ? 7 : 0;
         c->crops = m->city_size ? (int32_t)m->city_size * 2 : 2;
         c->production_unit_id = m->production_item_id;
-        cs.tier = m->city_size; cs.walls = (uint8_t)m->walls; cs.crops = c->crops; cs.population = c->population;
-        c->morale = aow_city_morale(&cs, 0); c->civil_status = aow_city_civil_status(c->morale, cs.relation_tier);
         c->has_link = m->has_link; c->dst_x = m->dst_x; c->dst_y = m->dst_y; c->dst_level = m->dst_level;
     }
     t.units = aow_calloc(map->unit_count, sizeof(*t.units));
@@ -263,6 +260,11 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
             t.players[i].leader_unit_id = t.units[m->leader_unit_idx].id;
             t.players[i].leader_alive = t.units[m->leader_unit_idx].hp > 0;
         }
+    }
+    for (i = 0; i < t.city_count; ++i) aow_sim_update_city_morale(&t, &t.cities[i]);
+    for (i = 0; i < t.player_count; ++i) if (t.players[i].alive) {
+        aow_sim_player_t *p = &t.players[i];
+        aow_sim_calc_player_income(&t, p, &p->gold_income, &p->power_income, &p->mana_income);
     }
     aow_sim_update_vision(&t); aow_sim_free(out); *out = t; return true;
 fail:
