@@ -552,14 +552,20 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, &proj, col, row, DRAW_ROADS);
     for (row = b.min_row; row <= b.max_row; ++row)
         for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, &proj, col, row, DRAW_OBJECTS);
+    unsigned int pulse_phase = map->water_anim_frame % 12u;
+    unsigned int pulse_step = pulse_phase <= 6u ? pulse_phase : 12u - pulse_phase;
+    uint8_t pulse_alpha = (uint8_t)(190u + (pulse_step * 65u) / 6u);
+    uint8_t halo_alpha = (uint8_t)(55u + (pulse_step * 55u) / 6u);
     if (map->has_selection && map->selected_col >= b.min_col && map->selected_col <= b.max_col &&
         map->selected_row >= b.min_row && map->selected_row <= b.max_row) {
         const aow_hex_render_cell_t *c = cell_at(map, map->selected_col, map->selected_row);
         if (c && !shrouded(map, c)) {
             double x, y;
             proj_hex(&proj, map->selected_col, map->selected_row, &x, &y);
+            aow_soft_draw_hex(s, x, y, proj.w + 2.0, proj.h + 2.0,
+                              (aow_color_t){255, 225, 90, halo_alpha}, (aow_color_t){0, 0, 0, 0});
             aow_soft_draw_hex(s, x, y, proj.w, proj.h,
-                              (aow_color_t){255, 225, 70, 255}, (aow_color_t){0, 0, 0, 0});
+                              (aow_color_t){255, 225, 70, pulse_alpha}, (aow_color_t){0, 0, 0, 0});
         }
     }
     if (map->has_hover) {
@@ -608,7 +614,12 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         proj_hex(&proj, u->col, u->row, &x, &y);
         x += u->offset_x * camera->zoom;
         y += u->offset_y * camera->zoom;
-        if (u->selected) aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55, (aow_color_t){255, 230, 80, 255}, (aow_color_t){0, 0, 0, 0});
+        if (u->selected) {
+            aow_soft_draw_hex(s, x, y, w * 0.8 + 2.0, h * 0.55 + 2.0,
+                              (aow_color_t){255, 235, 110, halo_alpha}, (aow_color_t){0, 0, 0, 0});
+            aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55,
+                              (aow_color_t){255, 230, 80, pulse_alpha}, (aow_color_t){0, 0, 0, 0});
+        }
         if (hex->has_unit_shadow) {
             sp = aow_sprite_cache_get(&hex->renderer->cache, "hex-unit-shadow#0");
             if (!sp) sp = slot(hex->renderer, &hex->unit_shadow, "hex-unit-shadow", 0);
