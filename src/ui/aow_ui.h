@@ -49,7 +49,8 @@ typedef enum {
     AOW_UI_ASSET_SCANWIN, AOW_UI_ASSET_GENERICF, AOW_UI_ASSET_SHIELDSM,
     AOW_UI_ASSET_EVENTICN, AOW_UI_ASSET_DRAGMENU,
     AOW_UI_ASSET_FONT_SMALL, AOW_UI_ASSET_FONT_BOLD, AOW_UI_ASSET_FONT_GOLD,
-    AOW_UI_ASSET_FONT_HEADER, AOW_UI_ASSET_CURSORS, AOW_UI_ASSET_COUNT
+    AOW_UI_ASSET_FONT_HEADER, AOW_UI_ASSET_CURSORS,
+    AOW_UI_ASSET_GENERICB, AOW_UI_ASSET_PRODWIN, AOW_UI_ASSET_PRODICON, AOW_UI_ASSET_COUNT
 } aow_ui_asset_id_t;
 
 typedef enum {
@@ -69,6 +70,7 @@ typedef struct aow_ui_session aow_ui_session_t;
 typedef struct {
     aow_renderer_t *renderer;
     const aow_ilb_t *font;
+    aow_ui_asset_t *genericb;
     int ui_scale;
     int32_t mouse_x, mouse_y, click_x, click_y;
     bool mouse_valid, clicked, down, touch_tap, confirm, cancel;

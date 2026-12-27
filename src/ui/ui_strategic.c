@@ -804,7 +804,8 @@ static detail_page_t detail_begin(aow_ui_session_t *s, bool draw, aow_ui_asset_i
     if (!h) h=s->config.height?(int)s->config.height:600;
     aow_rect_t full=strategic_rect(0,0,w,h);
     if (draw) aow_renderer_fill_rect(&s->renderer,full,(aow_color_t){0,0,0,255});
-    aow_ui_draw_backdrop(u,&s->assets[asset],full);
+    if (asset != AOW_UI_ASSET_CITYWIN || !aow_ui_draw_asset_slot(u,&s->assets[asset],0,full))
+        aow_ui_draw_backdrop(u,&s->assets[asset],full);
     aow_ui_draw_panel(u,full,(aow_color_t){12,16,24,205});
     return (detail_page_t){u,w,h};
 }
@@ -864,28 +865,65 @@ static void do_city(aow_ui_session_t *s, bool draw)
     const aow_sim_city_t *c=&s->sim.cities[index];
     static const char *const civil[]={"Unruly","Unrest","Stable","Oppressed","Content","Slavery","Cheerful"};
     char buf[192];
-    snprintf(buf,sizeof buf,"%s   Population %d   Gold %+d   Mana %+d",
-             c->name?c->name:"City",c->population,c->gold_bonus,c->mana_bonus);
-    detail_label(page,0,buf);
-    snprintf(buf,sizeof buf,"Walls %s   Morale %d   Civil status %s",
-             c->walls==AOW_WALL_STONE?"Stone":c->walls==AOW_WALL_WOOD?"Wood":"None",
-             c->morale,(unsigned)c->civil_status<7?civil[c->civil_status]:"Unknown");
-    detail_label(page,1,buf);
-    detail_label(page,2,"Production");
-    aow_ui_list_begin(page.ui,detail_area(page,3,7,0,1),(int)s->rules.unit_count,&s->city.scroll);
+    aow_ui_ctx_t *u=page.ui;
+    int w=page.w, h=page.h, margin=12, header_h=h*28/100;
+    int action_h=h/12, action_y=h-action_h-margin;
+    aow_rect_t header={margin,margin,w-2*margin,header_h-margin};
+    aow_rect_t body={margin,header_h+4,w-2*margin,action_y-header_h-12};
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,0,w,h},false);
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_CITYWIN],1,header);
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],
+        (uint32_t)(26+(c->race_id>=0?c->race_id%13:0)),
+        (aow_rect_t){header.x+8,header.y+8,header.h/3,header.h/3});
+    aow_ui_draw_label(u,(aow_rect_t){header.x+header.h/3+12,header.y+4,header.w-header.h/3-20,header.h/3},
+        c->name?c->name:"City",(aow_color_t){255,240,200,255});
+    char stats[6][80];
+    snprintf(stats[0],sizeof stats[0],"Population %d",c->population);
+    snprintf(stats[1],sizeof stats[1],"Gold %+d",c->gold_bonus);
+    snprintf(stats[2],sizeof stats[2],"Mana %+d",c->mana_bonus);
+    snprintf(stats[3],sizeof stats[3],"Walls %s",c->walls==AOW_WALL_STONE?"Stone":c->walls==AOW_WALL_WOOD?"Wood":"None");
+    snprintf(stats[4],sizeof stats[4],"Morale %d",c->morale);
+    snprintf(stats[5],sizeof stats[5],"Civil %s",(unsigned)c->civil_status<7?civil[c->civil_status]:"Unknown");
+    for (int i=0;i<6;i++) {
+        int x=header.x+8+(i%3)*(header.w-16)/3;
+        int y=header.y+header.h/3+(i/3)*(header.h/3);
+        int cell=(header.w-16)/3, icon=header.h/5;
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_PRODICON],(uint32_t)(i%4),(aow_rect_t){x,y,icon,icon});
+        aow_ui_draw_label(u,(aow_rect_t){x+icon,y,cell-icon,header.h/3},stats[i],(aow_color_t){255,240,200,255});
+    }
+    int forge_w=body.w*42/100;
+    aow_rect_t forge={body.x,body.y,forge_w,body.h};
+    aow_rect_t list={body.x+forge_w+8,body.y,body.w-forge_w-8,body.h};
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_PRODWIN],0,forge);
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],forge,false);
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],list,false);
+    const aow_unit_def_t *produced=NULL;
+    if (c->action==AOW_CITY_PRODUCE)
+        for (size_t i=0;i<s->rules.unit_count;i++)
+            if (s->rules.units[i].resource.id==c->production_unit_id) { produced=&s->rules.units[i]; break; }
+    snprintf(buf,sizeof buf,"Production: %s",produced && produced->name?produced->name:"None");
+    aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+10,forge.w-16,body.h/5},buf,(aow_color_t){255,240,200,255});
+    int cost=produced?(produced->gold_cost>0?produced->gold_cost:60):0;
+    snprintf(buf,sizeof buf,"Cost %d   Remaining %d",cost,produced?c->production_cost_remaining:0);
+    aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+body.h/3,forge.w-16,body.h/5},buf,(aow_color_t){255,240,200,255});
+    aow_ui_progress_bar(u,(aow_rect_t){forge.x+12,forge.y+body.h*2/3,forge.w-24,18},
+        cost>0?1.0-(double)c->production_cost_remaining/cost:0.0);
+    aow_ui_list_begin(u,(aow_rect_t){list.x+8,list.y+8,list.w-16,list.h-16},(int)s->rules.unit_count,&s->city.scroll);
     for (int i=page.ui->list_first;i<page.ui->list_first+page.ui->list_rows;i++) {
         const aow_unit_def_t *unit=&s->rules.units[i];
         snprintf(buf,sizeof buf,"%s  #%d   %d gold",unit->name?unit->name:"Unit",unit->resource.id,unit->gold_cost);
         if (aow_ui_list_item(page.ui,i,buf,c->action==AOW_CITY_PRODUCE && c->production_unit_id==unit->resource.id))
             detail_command(s,AOW_CMD_CITY_SET_PRODUCTION,actor,0,unit->resource.id,0);
     }
-    if (detail_button(page,10,0,5,"Upgrade")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,0);
-    if (detail_button(page,10,1,5,"Fortify")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,1);
-    if (detail_button(page,10,2,5,"Migrate")) detail_command(s,AOW_CMD_CITY_MIGRATE,actor,0,p->race_id,0);
-    if (detail_button(page,10,3,5,"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
-    if (detail_button(page,10,4,5,"Raze") && detail_command(s,AOW_CMD_CITY_RAZE,actor,0,0,0))
+    int bw=(w-2*margin)/6;
+    if (aow_ui_button(u,(aow_rect_t){margin,action_y,bw-4,action_h},"Upgrade")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,0);
+    if (aow_ui_button(u,(aow_rect_t){margin+bw,action_y,bw-4,action_h},"Fortify")) detail_command(s,AOW_CMD_CITY_UPGRADE,actor,0,0,1);
+    if (aow_ui_button(u,(aow_rect_t){margin+2*bw,action_y,bw-4,action_h},"Migrate")) detail_command(s,AOW_CMD_CITY_MIGRATE,actor,0,p->race_id,0);
+    if (aow_ui_button(u,(aow_rect_t){margin+3*bw,action_y,bw-4,action_h},"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
+    if (aow_ui_button(u,(aow_rect_t){margin+4*bw,action_y,bw-4,action_h},"Raze") && detail_command(s,AOW_CMD_CITY_RAZE,actor,0,0,0))
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
-    detail_back(s,page);
+    if (aow_ui_button(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel))
+        aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
 }
 
 void aow_ui_city_update(aow_ui_session_t *s) { do_city(s,false); }

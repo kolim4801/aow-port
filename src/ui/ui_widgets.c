@@ -367,7 +367,26 @@ bool aow_ui_button(aow_ui_ctx_t *c, aow_rect_t r, const char *label)
 {
     int id = reserve_items(c, 1);
     bool hit = activate(c, id, r);
-    face(c, id, r, label, false);
+    if (paint(c) && label && *label) {
+        bool hot = !c->modal_open && hover(c, r);
+        bool focused = !c->modal_open && c->focus == id;
+        bool held = hot && c->down;
+        bool slices = false;
+        if (c->genericb && c->genericb->loaded && r.w >= 28 && r.h >= 18) {
+            uint32_t base = (hot || focused || held) ? 3u : 0u;
+            int cap = r.h * 13 / 23;
+            if (cap > r.w / 2) cap = r.w / 2;
+            bool left = aow_ui_draw_asset_slot(c, c->genericb, base, (aow_rect_t){r.x,r.y,cap,r.h});
+            bool middle = aow_ui_draw_asset_slot(c, c->genericb, base+1, (aow_rect_t){r.x+cap,r.y,r.w-2*cap,r.h});
+            bool right = aow_ui_draw_asset_slot(c, c->genericb, base+2, (aow_rect_t){r.x+r.w-cap,r.y,cap,r.h});
+            slices = left && middle && right;
+        }
+        if (!slices) aow_ui_draw_panel(c, r, hot || focused ? active : dark);
+        int label_w = aow_ui_measure_text(c, NULL, label) + 2 * aow_ui_scaled(c, 5);
+        aow_rect_t label_rect = r;
+        if (label_w < r.w) { label_rect.x += (r.w-label_w)/2; label_rect.w = label_w; }
+        aow_ui_draw_label(c, label_rect, label, hot || focused ? gold : ink);
+    }
     return hit;
 }
 
@@ -576,6 +595,7 @@ void aow_ui_assets_free(aow_ui_session_t *s)
     for (int i = 0; i < AOW_UI_ASSET_COUNT; ++i) {
         aow_ui_asset_t *a = &s->assets[i];
         if (s->ui.font == &a->library) s->ui.font = NULL;
+        if (s->ui.genericb == a) s->ui.genericb = NULL;
         if (a->loaded) aow_ilb_free(&a->library);
         *a = (aow_ui_asset_t){0};
     }
@@ -613,7 +633,10 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_FONT_BOLD] = "Int/Fonts/Age10b.ILB",
         [AOW_UI_ASSET_FONT_GOLD] = "Int/Fonts/Age14G.ILB",
         [AOW_UI_ASSET_FONT_HEADER] = "Int/Fonts/Age15WhGr.ILB",
-        [AOW_UI_ASSET_CURSORS] = "Images/Cursors.ilb"
+        [AOW_UI_ASSET_CURSORS] = "Images/Cursors.ilb",
+        [AOW_UI_ASSET_GENERICB] = "Int/GenericB.ILB",
+        [AOW_UI_ASSET_PRODWIN] = "Int/ProdWin.ILB",
+        [AOW_UI_ASSET_PRODICON] = "Int/ProdIcon.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);
@@ -631,7 +654,8 @@ void aow_ui_assets_load(aow_ui_session_t *s)
             const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&a->library, j);
             if (!slot || !slot->image.width || !slot->image.height ||
                 (slot->image.class_id == AOW_ILB_CLASS_NODE &&
-                 i != AOW_UI_ASSET_AGE10TB && i < AOW_UI_ASSET_FONT_SMALL)) continue;
+                 i != AOW_UI_ASSET_AGE10TB &&
+                 (i < AOW_UI_ASSET_FONT_SMALL || i > AOW_UI_ASSET_FONT_HEADER))) continue;
             a->slot = j;
             a->loaded = true;
             snprintf(a->sprite_key, sizeof a->sprite_key, "%s", paths[i]);

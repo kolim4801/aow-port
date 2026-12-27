@@ -253,6 +253,7 @@ bool aow_ui_session_step_frame(aow_ui_session_t *s, uint64_t now_ns)
     }
     aow_ui_ctx_begin(&s->ui, &s->renderer, (int)s->options.display.ui_scale,
                      s->assets[AOW_UI_ASSET_AGE10TB].loaded ? &s->assets[AOW_UI_ASSET_AGE10TB].library : NULL);
+    s->ui.genericb = s->assets[AOW_UI_ASSET_GENERICB].loaded ? &s->assets[AOW_UI_ASSET_GENERICB] : NULL;
     if (s->modal_message[0] && aow_ui_modal(&s->ui, s->modal_message)) s->modal_message[0] = '\0';
     else dispatch_update(s);
     aow_ui_ctx_end(&s->ui);

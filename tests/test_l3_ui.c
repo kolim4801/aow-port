@@ -202,6 +202,10 @@ static bool corpus(Session *s)
 {
     CHECK(s->rules.unit_count > 100 && s->dict_aow && s->assets[AOW_UI_ASSET_WMBACKG].loaded);
     CHECK(s->assets[AOW_UI_ASSET_CURSORS].loaded && s->assets[AOW_UI_ASSET_CURSORS].library.slot_count > 0);
+    const aow_ui_asset_id_t city_assets[] = { AOW_UI_ASSET_GENERICB, AOW_UI_ASSET_CITYWIN,
+        AOW_UI_ASSET_PRODWIN, AOW_UI_ASSET_PRODICON };
+    for (size_t i = 0; i < sizeof city_assets / sizeof city_assets[0]; ++i)
+        CHECK(s->assets[city_assets[i]].loaded && s->assets[city_assets[i]].library.slot_count > 0);
     for (int i = AOW_UI_ASSET_FONT_SMALL; i <= AOW_UI_ASSET_FONT_HEADER; ++i)
         CHECK(s->assets[i].loaded && s->assets[i].library.slot_count > 0);
     const aow_ilb_t *bold = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
