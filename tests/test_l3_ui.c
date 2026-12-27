@@ -75,6 +75,23 @@ static bool layer_switcher(Session *s)
     return true;
 }
 
+static bool minimap_right_pan(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    aow_ui_ctx_end(&s->ui);
+    s->strategic.show_minimap = true;
+    aow_camera_pan_to(&s->renderer.camera, 0, 0, true);
+    s->ui.right_clicked = true;
+    s->ui.right_x = s->strategic.minimap_rect.x + s->strategic.minimap_rect.w - 1;
+    s->ui.right_y = s->strategic.minimap_rect.y + s->strategic.minimap_rect.h - 1;
+    double old_x = s->renderer.camera.x, old_y = s->renderer.camera.y;
+    aow_ui_strategic_update(s);
+    CHECK(!s->strategic.inspect_open && !s->ui.right_clicked);
+    CHECK(s->renderer.camera.target_x != old_x || s->renderer.camera.target_y != old_y);
+    CHECK(s->renderer.camera.x == old_x && s->renderer.camera.y == old_y);
+    return true;
+}
+
 static bool wheel_zoom(Session *s)
 {
     CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
@@ -584,6 +601,7 @@ static bool suite(const char *root, const char *capture)
     CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, layer_switcher, NULL));
     CHECK(run(&cfg, wheel_zoom, NULL));
+    CHECK(run(&cfg, minimap_right_pan, NULL));
     CHECK(run(&cfg, queued_actions, NULL));
     CHECK(run(&cfg, toast_pixels, NULL));
     CHECK(run(&cfg, move_glide, NULL));

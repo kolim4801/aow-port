@@ -664,6 +664,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     }
     aow_rect_t map_inner={6,6,map_pane_w-12,map_pane_h-12};
     aow_rect_t wm_rect={map_pane_w,0,side_w,wm_h};
+    st->minimap_rect=(aow_rect_t){wm_rect.x+22,wm_rect.y+38,side_w-44,wm_h-84};
     aow_rect_t ev_rect={map_pane_w,wm_h,side_w,map_pane_h-wm_h};
     aow_rect_t bar_rect={0,map_pane_h,(int)w,bar_h};
     aow_rect_t saved_vp=s->renderer.viewport;
@@ -682,6 +683,19 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         st->pause_menu_open=!st->pause_menu_open;
         if (st->pause_menu_open) st->inspect_open=false;
         u->cancel=false;
+    }
+    if (!draw && !st->pause_menu_open && !st->inspect_open && !consumed_cancel &&
+        st->show_minimap && u->right_clicked && s->sim.map.map_width && s->sim.map.map_height &&
+        u->right_x>=st->minimap_rect.x && u->right_y>=st->minimap_rect.y &&
+        u->right_x<st->minimap_rect.x+st->minimap_rect.w && u->right_y<st->minimap_rect.y+st->minimap_rect.h) {
+        int32_t col=(int32_t)((double)(u->right_x-st->minimap_rect.x)/st->minimap_rect.w*s->sim.map.map_width);
+        int32_t row=(int32_t)((double)(u->right_y-st->minimap_rect.y)/st->minimap_rect.h*s->sim.map.map_height);
+        if (col<0) col=0;
+        if ((uint32_t)col>=s->sim.map.map_width) col=(int32_t)s->sim.map.map_width-1;
+        if (row<0) row=0;
+        if ((uint32_t)row>=s->sim.map.map_height) row=(int32_t)s->sim.map.map_height-1;
+        pan_center_hex(&s->renderer.camera,col,row,false);
+        u->right_clicked=false;
     }
     if (!draw && !st->pause_menu_open && !consumed_cancel && u->right_clicked &&
         u->right_x>=map_inner.x && u->right_x<map_inner.x+map_inner.w &&
@@ -716,7 +730,6 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     }
     bool saved_modal=u->modal_open;
     if (block_background) u->modal_open=true;
-    st->minimap_rect=(aow_rect_t){wm_rect.x+22,wm_rect.y+38,side_w-44,wm_h-84};
     st->map.parchment_shroud=true;
     aow_sim_player_t *p=strategic_player(s);
     aow_sim_stack_t *stack=strategic_stack(s,st->stack_id);
@@ -789,7 +802,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,wm_rect,(aow_color_t){78,86,68,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],wm_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
-        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},"World Map",(aow_color_t){40,31,20,255});
+        const char *map_title=s->sim.map.level_count<=1 ? "World Map" :
+            s->sim.map.viewed_layer==0 ? "World Map - Surface" :
+            s->sim.map.viewed_layer==1 ? "World Map - Caverns" : "World Map - Depths";
+        strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){wm_rect.x+6,wm_rect.y+5,side_w-12,22},map_title,(aow_color_t){40,31,20,255});
         aow_rect_t parchment={st->minimap_rect.x-6,st->minimap_rect.y-6,st->minimap_rect.w+12,st->minimap_rect.h+12};
         aow_ui_draw_panel(u,parchment,(aow_color_t){156,131,96,255});
         if (st->show_minimap)

@@ -789,7 +789,23 @@ bool aow_hex_renderer_draw_minimap(aow_hex_renderer_t *hex, const aow_hex_render
     world_h = ((double)map->height + (map->width > 1 ? 0.5 : 0.0)) * camera->hex_row_step;
     wx1 = fmax(0, fmin(world_w, wx1 + camera->hex_w * 0.5)); wx2 = fmax(0, fmin(world_w, wx2 + camera->hex_w * 0.5));
     wy1 = fmax(0, fmin(world_h, wy1 + camera->hex_row_step * 0.5)); wy2 = fmax(0, fmin(world_h, wy2 + camera->hex_row_step * 0.5));
-    aow_soft_stroke_rect(s, (aow_rect_t){inner.x + clamp_i32(wx1 / world_w * inner.w), inner.y + clamp_i32(wy1 / world_h * inner.h), clamp_i32(fmax(1, (wx2 - wx1) / world_w * inner.w)), clamp_i32(fmax(1, (wy2 - wy1) / world_h * inner.h))}, (aow_color_t){255, 255, 210, 255});
+    aow_rect_t vp = {inner.x + clamp_i32(wx1 / world_w * inner.w),
+                     inner.y + clamp_i32(wy1 / world_h * inner.h),
+                     clamp_i32(fmax(1, (wx2 - wx1) / world_w * inner.w)),
+                     clamp_i32(fmax(1, (wy2 - wy1) / world_h * inner.h))};
+    if (vp.x >= inner.x + inner.w) vp.x = inner.x + inner.w - 1;
+    if (vp.y >= inner.y + inner.h) vp.y = inner.y + inner.h - 1;
+    if (vp.x < inner.x) vp.x = inner.x;
+    if (vp.y < inner.y) vp.y = inner.y;
+    if (vp.w > inner.x + inner.w - vp.x) vp.w = inner.x + inner.w - vp.x;
+    if (vp.h > inner.y + inner.h - vp.y) vp.h = inner.y + inner.h - vp.y;
+    aow_rect_t outer = vp;
+    if (outer.x > inner.x) { --outer.x; ++outer.w; }
+    if (outer.y > inner.y) { --outer.y; ++outer.h; }
+    if (outer.x + outer.w < inner.x + inner.w) ++outer.w;
+    if (outer.y + outer.h < inner.y + inner.h) ++outer.h;
+    aow_soft_stroke_rect(s, outer, (aow_color_t){16, 14, 10, 235});
+    aow_soft_stroke_rect(s, vp, (aow_color_t){255, 250, 220, 255});
     return true;
 }
 
