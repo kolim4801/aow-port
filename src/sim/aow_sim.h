@@ -340,6 +340,7 @@ bool aow_sim_end_turn(aow_sim_t *sim, int32_t player);
 bool aow_sim_end_round(aow_sim_t *sim);
 bool aow_sim_combat_begin(aow_sim_t *sim, uint32_t attacker_stack, uint32_t defender_stack,
                           const aow_map_t *tactical_map);
+bool aow_sim_combat_apply_arena(aow_sim_t *sim, const aow_map_t *map);
 /* Returns a route independent of current MP. The caller owns out->steps. */
 bool aow_sim_combat_find_path(const aow_sim_t *sim, uint32_t unit_id,
                               aow_sim_pos_t goal, aow_sim_path_t *out);

@@ -817,9 +817,14 @@ static void apply_hex_overlay(aow_tactical_battle_t *b, uint8_t ov)
         }
 }
 
-bool aow_sim_combat_begin(aow_sim_t *s, uint32_t attacker_stack, uint32_t defender_stack, const aow_map_t *map)
+static bool combat_begin_internal(aow_sim_t *s, uint32_t attacker_stack, uint32_t defender_stack,
+                                  const aow_map_t *map, bool replace_existing)
 {
-    if (!s || s->battle.active) return false;
+    if (!s) return false;
+    if (replace_existing) {
+        if (!s->battle.active || s->battle.has_map || s->battle.round != 1 ||
+            s->battle.log_count != 0 || !map || !map->level_count || !map->levels[0].hexes) return false;
+    } else if (s->battle.active) return false;
     aow_sim_stack_t *a = stack(s,attacker_stack), *d = stack(s,defender_stack);
     if (!a || !d || a->owner == d->owner) return false;
     bool al = false, dl = false;
@@ -828,7 +833,9 @@ bool aow_sim_combat_begin(aow_sim_t *s, uint32_t attacker_stack, uint32_t defend
     if (!al || !dl) return false;
     aow_tactical_battle_t pending = {0};
     aow_tactical_battle_t *b = &pending;
-    b->combat_id=s->next_combat_id; b->attacker_player=a->owner; b->defender_player=d->owner; b->round=1; b->result=AOW_COMBAT_ONGOING;
+    b->combat_id = replace_existing ? s->battle.combat_id : s->next_combat_id;
+    b->has_map = map && map->level_count && map->levels[0].hexes;
+    b->attacker_player=a->owner; b->defender_player=d->owner; b->round=1; b->result=AOW_COMBAT_ONGOING;
     aow_sim_city_t *c = city_at(s, d);
     if (c) b->wall_type = c->walls;
     init_battlefield(b, map, aow_map_hex_at(&s->map, d->x, d->y, d->level));
@@ -975,7 +982,7 @@ deployment_complete:
     b->active = true;
     s->battle = pending;
     b = &s->battle;
-    ++s->next_combat_id;
+    if (!replace_existing) ++s->next_combat_id;
     for (unsigned side = 0; side < 2; ++side) {
         aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX + 1];
         size_t count = team(b, side, list);
@@ -988,6 +995,17 @@ deployment_complete:
 deployment_failed:
     if (b->has_map) aow_map_free(&b->map);
     return false;
+}
+
+bool aow_sim_combat_begin(aow_sim_t *s, uint32_t attacker_stack, uint32_t defender_stack, const aow_map_t *map)
+{
+    return combat_begin_internal(s, attacker_stack, defender_stack, map, false);
+}
+
+bool aow_sim_combat_apply_arena(aow_sim_t *s, const aow_map_t *map)
+{
+    if (!s || !s->battle.active) return false;
+    return combat_begin_internal(s, s->battle.attacker.stack_id, s->battle.defender.stack_id, map, true);
 }
 static void advance(aow_sim_t *s)
 {

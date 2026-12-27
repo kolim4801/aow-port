@@ -1489,15 +1489,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                         bool loaded = aow_vfs_read_file(s->vfs, paths[attempt], SIZE_MAX, &data, &size, NULL) &&
                             aow_map_load_hsm_memory(data, size, &arena) &&
                             arena.level_count && arena.levels[0].hexes;
-                        if (loaded) {
-                            const aow_map_level_t *level = &arena.levels[0];
-                            uint32_t height = level->height < AOW_SIM_TACTICAL_HEIGHT ? level->height : AOW_SIM_TACTICAL_HEIGHT;
-                            uint32_t width = level->width < AOW_SIM_TACTICAL_WIDTH ? level->width : AOW_SIM_TACTICAL_WIDTH;
-                            memset(s->sim.battle.terrain, 0, sizeof s->sim.battle.terrain);
-                            for (uint32_t y = 0; y < height; ++y) for (uint32_t x = 0; x < width; ++x)
-                                s->sim.battle.terrain[y][x] = (uint8_t)level->hexes[(size_t)y * level->width + x].terrain_id;
-                            s->sim.battle.has_map = true;
-                        }
+                        if (loaded) loaded = aow_sim_combat_apply_arena(&s->sim, &arena);
                         aow_free(data);
                         aow_map_free(&arena);
                         if (loaded) break;
