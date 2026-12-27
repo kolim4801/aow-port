@@ -290,7 +290,7 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
     size_t count=b->log_count<AOW_SIM_COMBAT_LOG_MAX?b->log_count:AOW_SIM_COMBAT_LOG_MAX;
     for (size_t i=t->last_log_count;i<count;i++) {
         const aow_combat_log_entry_t *e=&b->log[i];
-        if (e->event!=AOW_CMD_TACTICAL_ATTACK && e->event!=AOW_CMD_TACTICAL_CAST) continue;
+        if (e->event!=AOW_CMD_TACTICAL_ATTACK && e->event!=AOW_CMD_TACTICAL_CAST && e->event!=AOW_CMD_TACTICAL_ABILITY) continue;
         const fighter_t *a=NULL, *d=NULL;
         for (int j=0;j<field->count;j++) {
             if (field->roster[j].unit->id==e->actor_id) a=&field->roster[j];
@@ -592,8 +592,9 @@ static void combat_log(aow_ui_session_t *s, aow_rect_t area)
     aow_ui_list_begin(&s->ui,area,count,&s->tactical.log_scroll);
     for (int i=0;i<count;i++) {
         const aow_combat_log_entry_t *entry=&b->log[count-1-i];
-        const char *name=entry->event>=AOW_CMD_TACTICAL_MOVE && entry->event<=AOW_CMD_TACTICAL_AUTO_RESOLVE?
-                         actions[entry->event-AOW_CMD_TACTICAL_MOVE]:"Event";
+        const char *name=entry->event==AOW_CMD_TACTICAL_ABILITY?"Ability":
+            entry->event>=AOW_CMD_TACTICAL_MOVE && entry->event<=AOW_CMD_TACTICAL_AUTO_RESOLVE?
+            actions[entry->event-AOW_CMD_TACTICAL_MOVE]:"Event";
         char line[128];
         snprintf(line,sizeof line,"R%u   #%u  %s  #%u   %d",entry->round,entry->actor_id,
                  name,entry->target_id,entry->value);
@@ -620,10 +621,14 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
         if (!sim->rules || !sim->rules->spell_count) return;
         size_t index=s->spellbook.index<sim->rules->spell_count?s->spellbook.index:0;
         cmd.value=s->tactical.selected_spell_id?s->tactical.selected_spell_id:sim->rules->spells[index].id;
+    } else if (kind==AOW_CMD_TACTICAL_ABILITY) {
+        cmd.value=argument;
+        cmd.argument=0;
     }
     /* The defending side can act during another player's strategic turn. */
     if (aow_sim_combat_step(sim,&cmd)) {
         s->tactical.selected_spell_id=0;
+        s->tactical.active_ability=0;
         if (kind==AOW_CMD_TACTICAL_MOVE) {
             if (s->tactical.move_active && s->tactical.move_unit_id==actor->id) {
                 float remaining=1.0f-s->tactical.move_t;
@@ -693,6 +698,11 @@ static void field_click(aow_ui_session_t *s, const field_t *field)
     int occupant=field->occupied[k];
     if (t->selected_spell_id) {
         act(s,field,AOW_CMD_TACTICAL_CAST,occupant?field->roster[occupant-1].unit->id:AOW_SIM_NO_ID,pos,0);
+        return;
+    }
+    if (t->active_ability) {
+        uint32_t ab_id=(uint32_t)(t->active_ability-1);
+        act(s,field,AOW_CMD_TACTICAL_ABILITY,occupant?field->roster[occupant-1].unit->id:AOW_SIM_NO_ID,pos,(int)ab_id);
         return;
     }
     if (!occupant && wall_at(&s->sim.battle,pos.x,pos.y) && field->enemy && !field->actor->side) {
@@ -768,6 +778,18 @@ static aow_rect_t inspect_rect(const aow_ui_tactical_state_t *t, aow_rect_t page
     if (x<0) x=0;
     if (y<0) y=0;
     return (aow_rect_t){x,y,w,h};
+}
+
+static bool actor_has_ability_ci(const aow_ui_session_t *s, const aow_sim_unit_t *u, const char *needle)
+{
+    if (!s || !u || !needle || !s->sim.rules || !s->sim.rules->abilities || !u->abilities.bits) return false;
+    for (size_t i=0;i<s->sim.rules->ability_count;i++) {
+        const aow_ability_def_t *a=&s->sim.rules->abilities[i];
+        if (a->id<0 || !text_contains_ci(a->description,needle)) continue;
+        size_t id=(size_t)a->id;
+        if (id<u->abilities.bit_count && (u->abilities.bits[id/8u]&(1u<<(id%8u)))) return true;
+    }
+    return false;
 }
 
 static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_player_t *player)
@@ -949,6 +971,36 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     u->interactive=!draw && !blocked;
     combat_log(s,(aow_rect_t){0,top,page.w,page.h-44-top});
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,top,page.w,page.h-44-top},false);
+    int ab_ids[9]; int ab_count=0;
+    static const char *const ab_labels[9]={"Heal","Seduce","Web","Boulder","Raise","Turn","Repair","Gaze","Breath"};
+    if (b->active && !ai && field.actor) {
+        const aow_sim_unit_t *au=field.actor->unit;
+        if (actor_has_ability_ci(s,au,"heal")) ab_ids[ab_count++]=0;
+        if (actor_has_ability_ci(s,au,"seduce")) ab_ids[ab_count++]=1;
+        if (actor_has_ability_ci(s,au,"web") || actor_has_ability_ci(s,au,"net") || actor_has_ability_ci(s,au,"entangle")) ab_ids[ab_count++]=2;
+        if (actor_has_ability_ci(s,au,"hurl boulder") || actor_has_ability_ci(s,au,"boulder")) ab_ids[ab_count++]=3;
+        if (actor_has_ability_ci(s,au,"raise dead") || actor_has_ability_ci(s,au,"animate dead") || actor_has_ability_ci(s,au,"reanimate")) ab_ids[ab_count++]=4;
+        if (actor_has_ability_ci(s,au,"turn undead")) ab_ids[ab_count++]=5;
+        if (actor_has_ability_ci(s,au,"repair")) ab_ids[ab_count++]=6;
+        if (actor_has_ability_ci(s,au,"stone gaze") || actor_has_ability_ci(s,au,"petrify")) ab_ids[ab_count++]=7;
+        if (actor_has_ability_ci(s,au,"breath")) ab_ids[ab_count++]=8;
+    }
+    int fired_ab=-1;
+    if (ab_count>0) {
+        int px=4, py=top-28;
+        if (py<70) py=70;
+        for (int i=0;i<ab_count;i++) {
+            int pw=68;
+            aow_rect_t pr={px,py,pw,24};
+            bool active_pill=(s->tactical.active_ability==ab_ids[i]+1);
+            if (active_pill) aow_ui_draw_panel(u,pr,(aow_color_t){154,126,64,255});
+            if (aow_ui_button(u,pr,ab_labels[ab_ids[i]])) {
+                if (ab_ids[i]==5) fired_ab=5;
+                else s->tactical.active_ability=(uint8_t)(active_pill?0:(ab_ids[i]+1));
+            }
+            px+=pw+4;
+        }
+    }
     int width=page.w/6;
     int action=-1;
     u->interactive=!draw && !blocked && !s->tactical.spell_picker_open && b->active && !ai;
@@ -965,9 +1017,14 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     bool picker_was_open=s->tactical.spell_picker_open;
     tactical_popups(s,page,player);
     if (draw) { overlays(s); return; }
-    if (u->cancel) { s->tactical.spell_picker_open=false; s->tactical.selected_spell_id=0; s->tactical.inspect_open=false; return; }
+    if (u->cancel) { s->tactical.spell_picker_open=false; s->tactical.selected_spell_id=0; s->tactical.active_ability=0; s->tactical.inspect_open=false; return; }
     if (picker_was_open) return;
     if (blocked) return;
+    if (fired_ab>=0) {
+        act(s,&field,AOW_CMD_TACTICAL_ABILITY,AOW_SIM_NO_ID,(aow_sim_pos_t){0},fired_ab);
+        if (!b->active) aow_ui_session_set_screen(s,s->sim.game_over?AOW_SCREEN_VICTORY:AOW_SCREEN_STRATEGIC);
+        return;
+    }
     if (u->right_clicked && u->right_y>=66 && u->right_y<top) {
         int32_t x,y; aow_camera_screen_to_hex(cam,u->right_x,u->right_y,&x,&y);
         int occupant=inside(x,y)?field.occupied[y*FIELD_W+x]:0;

@@ -1947,10 +1947,130 @@ static void test_deeper_diplomacy_and_allies(void)
     aow_map_free(&map);
 }
 
+static void test_tactical_active_and_passive_abilities(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.unit_count = 4;
+    aow_free(map.units);
+    map.units = aow_calloc(4, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 10, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 1, .y = 0, .hp = 20, .mp = 20};
+    map.units[3] = (aow_map_unit_t){.owner_player = 1, .x = 1, .y = 0, .hp = 20, .mp = 20};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    static const char *const ab_names[12] = {
+        "Healing Touch", "Seduce", "Web", "Hurl Boulder", "Raise Dead",
+        "Turn Undead", "Repair", "Stone Gaze", "Undead", "Machine",
+        "Pass Wall", "Cause Fear"
+    };
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    aow_ability_def_t custom_ab[12] = {0};
+    for (int i = 0; i < 12; ++i) { custom_ab[i].id = i; custom_ab[i].description = ab_names[i]; }
+    rules.abilities = custom_ab;
+    rules.ability_count = 12;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 71, false));
+    uint8_t u0_ab[2] = {0xffu, 0x0cu}; /* 0..7 + 10 (Pass Wall) + 11 (Cause Fear) */
+    uint8_t u1_ab[2] = {0x00u, 0x02u}; /* 9 (Machine) */
+    uint8_t u2_ab[2] = {0x00u, 0x01u}; /* 8 (Undead) */
+    for (int i = 0; i < 4; ++i) { aow_free(sim.units[i].abilities.bits); sim.units[i].abilities.bits = aow_calloc(2, 1); sim.units[i].abilities.bit_count = 16; }
+    memcpy(sim.units[0].abilities.bits, u0_ab, 2);
+    memcpy(sim.units[1].abilities.bits, u1_ab, 2);
+    memcpy(sim.units[2].abilities.bits, u2_ab, 2);
+    sim.units[0].stats = (aow_unit_stats_t){20, 20, 12, 5, 6, 5};
+    sim.units[1].max_hp = 20; sim.units[1].hp = 10;
+    sim.units[2].stats.resistance = 0; sim.units[3].stats.resistance = 0;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){11, 11, 0};
+    /* Healing Touch */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = sim.units[1].id, .value = 0}));
+    CHECK(sim.units[1].hp == 16);
+    /* Repair Machine */
+    sim.units[0].acted = false; sim.battle.active_side = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = sim.units[1].id, .value = 6}));
+    CHECK(sim.units[1].hp == 20);
+    /* Web enemy (bounded retry for authentic 10% natural resist) */
+    for (int t = 0; t < 16 && !(sim.units[3].tactical_status & AOW_TC_ST_WEBBED); ++t) {
+        sim.units[0].acted = false; sim.battle.active_side = 0;
+        CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+            .actor_id = sim.units[0].id, .target_id = sim.units[3].id, .value = 2}));
+    }
+    CHECK((sim.units[3].tactical_status & AOW_TC_ST_WEBBED) != 0);
+    /* Turn Undead damages undead enemy */
+    sim.units[0].acted = false; sim.battle.active_side = 0;
+    int32_t u2_hp = sim.units[2].hp;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = AOW_SIM_NO_ID, .value = 5}));
+    CHECK(sim.units[2].hp < u2_hp);
+    /* Stone Gaze petrifies */
+    for (int t = 0; t < 16 && !(sim.units[3].tactical_status & AOW_TC_ST_PETRIFIED); ++t) {
+        sim.units[0].acted = false; sim.battle.active_side = 0;
+        CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+            .actor_id = sim.units[0].id, .target_id = sim.units[3].id, .value = 7}));
+    }
+    CHECK((sim.units[3].tactical_status & AOW_TC_ST_PETRIFIED) != 0);
+    /* Hurl Boulder hits enemy */
+    sim.units[0].acted = false; sim.battle.active_side = 0;
+    int32_t u3_hp = sim.units[3].hp;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = sim.units[3].id, .value = 3}));
+    CHECK(sim.units[3].hp < u3_hp);
+    /* Raise Dead revives friendly slain unit */
+    sim.units[1].hp = 0; sim.units[0].acted = false; sim.battle.active_side = 0;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = sim.units[1].id, .value = 4}));
+    CHECK(sim.units[1].hp == 10);
+    /* Seduce enemy unit 3 onto attacker side (move adjacent to (10,10)) */
+    sim.units[3].hp = 20; sim.units[3].max_hp = 20;
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){10, 9, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){11, 10, 0};
+    for (int t = 0; t < 16 && sim.units[3].owner != 0; ++t) {
+        sim.units[0].acted = false; sim.battle.active_side = 0;
+        CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+            .actor_id = sim.units[0].id, .target_id = sim.units[3].id, .value = 1}));
+    }
+    CHECK(sim.units[3].owner == 0);
+    /* Cause Fear + Pass Wall pathing across intact wall */
+    sim.battle.obstacle[10][12] = AOW_TC_OBS_WALL;
+    sim.battle.wall_hp_grid[10][12] = 10;
+    sim.battle.wall_max_hp_grid[10][12] = 10;
+    aow_sim_path_t wp = {0};
+    CHECK(aow_sim_combat_find_path(&sim, sim.units[0].id, (aow_sim_pos_t){12, 10, 0}, &wp));
+    aow_free(wp.steps);
+    sim.units[2].abilities.bits[1] = 0; /* Clear Undead so Cause Fear applies */
+    sim.units[2].tactical_status = 0;   /* Clear Turn Undead panic so loop exercises Cause Fear */
+    sim.units[2].morale = 50; sim.units[2].hp = sim.units[2].max_hp = 100;
+    sim.units[0].hp = sim.units[0].max_hp = 100;
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){10, 9, 0};
+    for (int t = 0; t < 16 && !(sim.units[2].tactical_status & AOW_TC_ST_PANICKED); ++t) {
+        sim.units[0].acted = false; sim.battle.active_side = 0;
+        sim.units[0].hp = 100; sim.units[2].hp = 100;
+        (void)aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK, .player = 0,
+            .actor_id = sim.units[0].id, .target_id = sim.units[2].id, .argument = 0});
+    }
+    CHECK(sim.units[2].morale <= 35 && (sim.units[2].tactical_status & AOW_TC_ST_PANICKED) != 0);
+    CHECK(aow_sim_combat_end(&sim, AOW_COMBAT_DRAW));
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_tactical_active_and_passive_abilities();
     test_deeper_diplomacy_and_allies();
     test_hero_abilities_offers_and_capture_victory();
     test_city_actions_parley_and_sites();

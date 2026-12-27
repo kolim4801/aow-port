@@ -416,7 +416,27 @@ static bool airborne(const aow_sim_t *s, const aow_sim_unit_t *u)
 static bool bypasses_walls(const aow_sim_t *s, const aow_sim_unit_t *u, bool air)
 {
     return air || ability(s, u, "wall climbing") || ability(s, u, "phase") ||
-           ability(s, u, "teleport");
+           ability(s, u, "teleport") || ability(s, u, "pass wall") || ability(s, u, "ethereal");
+}
+
+static int hex_elevation_bonus(const aow_tactical_battle_t *b, aow_sim_pos_t from, aow_sim_pos_t to)
+{
+    if (!b->has_map || !b->map.level_count || !b->map.levels[0].hexes) return 0;
+    const aow_map_level_t *lvl = &b->map.levels[0];
+    if (from.x < 0 || from.y < 0 || from.x >= lvl->width || from.y >= lvl->height ||
+        to.x < 0 || to.y < 0 || to.x >= lvl->width || to.y >= lvl->height) return 0;
+    int fe = lvl->hexes[(size_t)from.y * (size_t)lvl->width + (size_t)from.x].elevation;
+    int te = lvl->hexes[(size_t)to.y * (size_t)lvl->width + (size_t)to.x].elevation;
+    return fe > te ? 1 : 0;
+}
+
+static int terrain_cover_penalty(const aow_tactical_battle_t *b, aow_sim_pos_t to)
+{
+    if (!in_bounds(to)) return 0;
+    if ((b->obstacle[to.y][to.x] & ROUGH_FLAG) ||
+        b->terrain[to.y][to.x] == 2 || b->terrain[to.y][to.x] == 3)
+        return 1;
+    return 0;
 }
 
 static int tile_cost(const aow_tactical_battle_t *b, aow_sim_pos_t p, bool land, bool water, bool walls)
@@ -1075,6 +1095,48 @@ static void advance(aow_sim_t *s)
         if (!u || u->hp <= 0) continue;
         u->acted = u->waiting = u->guarding = u->moved = false;
         u->mp = u->max_mp;
+        if (ability(s, u, "regeneration") && u->hp < u->max_hp) {
+            int32_t r = u->max_hp - u->hp;
+            u->hp += r > 2 ? 2 : r;
+        }
+    }
+}
+static void mind_control_unit(aow_sim_t *s, aow_tactical_battle_t *b, unsigned as, unsigned ds,
+                              aow_sim_unit_t *a, aow_sim_unit_t *d)
+{
+    aow_tactical_stack_t *alist[AOW_SIM_REINFORCEMENTS_MAX+1], *dlist[AOW_SIM_REINFORCEMENTS_MAX+1];
+    size_t an=team(b,as,alist), dn=team(b,ds,dlist);
+    aow_tactical_stack_t *ts_a=NULL, *ts_d=NULL;
+    unsigned d_slot=0;
+    for(size_t j=0;j<an && !ts_a;++j) for(unsigned i=0;i<alist[j]->unit_count;++i)
+        if(alist[j]->unit_ids[i]==a->id) { ts_a=alist[j]; break; }
+    for(size_t j=0;j<dn && !ts_d;++j) for(unsigned i=0;i<dlist[j]->unit_count;++i)
+        if(dlist[j]->unit_ids[i]==d->id) { ts_d=dlist[j]; d_slot=i; break; }
+    aow_sim_stack_t *st_a=ts_a?stack(s,ts_a->stack_id):NULL;
+    aow_sim_stack_t *st_d=ts_d?stack(s,ts_d->stack_id):NULL;
+    if(ts_a && ts_d && st_a && st_d && ts_a->unit_count<AOW_SIM_STACK_MAX && st_a->unit_count<AOW_SIM_STACK_MAX) {
+        aow_sim_pos_t pos_d=ts_d->positions[d_slot];
+        for(unsigned i=d_slot+1;i<ts_d->unit_count;++i) {
+            ts_d->unit_ids[i-1]=ts_d->unit_ids[i];
+            ts_d->positions[i-1]=ts_d->positions[i];
+        }
+        ts_d->unit_count--;
+        ts_a->unit_ids[ts_a->unit_count]=d->id;
+        ts_a->positions[ts_a->unit_count++]=pos_d;
+        size_t dix=unit_index(s,d->id);
+        for(unsigned i=0;i<st_d->unit_count;++i) {
+            if(st_d->unit_indices[i]==dix) {
+                for(unsigned k=i+1;k<st_d->unit_count;++k) st_d->unit_indices[k-1]=st_d->unit_indices[k];
+                st_d->unit_count--;
+                break;
+            }
+        }
+        st_a->unit_indices[st_a->unit_count++]=(uint32_t)dix;
+        d->owner=a->owner; d->stack_id=st_a->id;
+        d->x=st_a->x; d->y=st_a->y; d->level=st_a->level;
+        d->acted=true;
+    } else {
+        update_status(d,AOW_TC_ST_PARALYZED,0,3);
     }
 }
 static int damage(aow_sim_t *s, const aow_combatant_t *a, aow_sim_unit_t *target, int penalty)
@@ -1092,6 +1154,39 @@ static int damage(aow_sim_t *s, const aow_combatant_t *a, aow_sim_unit_t *target
     if(dmg>INT32_MAX) dmg=INT32_MAX;
     int amount=aow_combat_roll_damage(&s->rng,(int32_t)dmg,(int32_t)atk,d.stats.defense,a->damage_types,d.immunities,d.protections,d.weaknesses);
     return aow_combat_apply_damage(&target->hp,amount);
+}
+static bool run_breath_cone(aow_sim_t *s, aow_tactical_battle_t *b, aow_sim_unit_t *a,
+                            unsigned ds, const aow_combatant_t *ac, aow_sim_pos_t ap,
+                            aow_sim_pos_t dp, int32_t *out_value)
+{
+    uint64_t dist=aow_hex_distance((aow_hex_t){ap.x,ap.y},(aow_hex_t){dp.x,dp.y});
+    aow_hex_t tiles[32]; aow_hex_direction_t dir=AOW_HEX_N; uint64_t best=UINT64_MAX;
+    for(int k=0;k<6;++k) {
+        aow_hex_t probe[32];
+        size_t n=aow_combat_breath_mask((aow_hex_t){ap.x,ap.y},(aow_hex_direction_t)k,probe,32);
+        for(size_t i=0;i<n && i<32;++i) {
+            uint64_t x=aow_hex_distance(probe[i],(aow_hex_t){dp.x,dp.y});
+            if(x<best) { best=x; dir=(aow_hex_direction_t)k; }
+        }
+    }
+    if (best != 0) return false;
+    size_t n=aow_combat_breath_mask((aow_hex_t){ap.x,ap.y},dir,tiles,32);
+    aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1];
+    size_t count=team(b,ds,list);
+    int64_t total = 0;
+    for(size_t j=0;j<count;++j) for(unsigned i=0;i<list[j]->unit_count;++i) {
+        aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]);
+        aow_sim_pos_t p=list[j]->positions[i];
+        if(!v || v->hp<=0) continue;
+        for(size_t k=0;k<n && k<32;++k) if(tiles[k].x==p.x && tiles[k].y==p.y) {
+            int hit=damage(s,ac,v,(int)(dist/4)+wall_cover_penalty(b,ap,p));
+            total+=hit;
+            if(hit) award(s,a,v->hp<=0?20:5);
+            break;
+        }
+    }
+    *out_value = clamp_int32(total);
+    return true;
 }
 bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
 {
@@ -1181,6 +1276,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             if (dp->x != ap->x || dp->y != ap->y)
                 a->facing = hex_dir_between(ap->x, ap->y, dp->x, dp->y);
             aow_combatant_t ac=build_combatant(s,a,a->guarding,a->moved), dc=build_combatant(s,d,d->guarding,d->moved);
+            ac.stats.attack = clamp_int32((int64_t)ac.stats.attack + hex_elevation_bonus(b, *ap, *dp));
             if(dist==1 && cmd->argument!=2) {
                 aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1]; size_t n=team(b,as,list); bool flank=false;
                 for(size_t j=0;j<n && !flank;++j) for(unsigned i=0;i<list[j]->unit_count;++i) { aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]); if(v && v!=a && v->hp>0 && aow_hex_distance(hex(list[j]->positions[i]),hex(*dp))==1) { flank=true; break; } }
@@ -1196,6 +1292,24 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                     if(ability(s,a,"paralyze")) status|=AOW_TC_ST_PARALYZED;
                     if(ability(s,a,"freeze")) status|=AOW_TC_ST_FROZEN;
                     if(status && !aow_combat_spell_resisted(&s->rng,ac.stats.attack,dc.stats.resistance)) update_status(d,status,0,2);
+                    if(ability(s,a,"cause fear") && !ability(s,d,"fearless") &&
+                       !ability(s,d,"undead") && !ability(s,d,"mind immunity") &&
+                       !aow_combat_spell_resisted(&s->rng,ac.stats.attack,dc.stats.resistance)) {
+                        d->morale = d->morale > 15 ? d->morale - 15 : 0;
+                        update_status(d, AOW_TC_ST_PANICKED, 0, 1);
+                    }
+                }
+                if(ability(s,a,"round attack") && a->hp>0) {
+                    aow_tactical_stack_t *elist[AOW_SIM_REINFORCEMENTS_MAX+1];
+                    size_t en=team(b,ds,elist);
+                    for(size_t ej=0;ej<en;++ej) for(unsigned ei=0;ei<elist[ej]->unit_count;++ei) {
+                        aow_sim_unit_t *ev=unit(s,elist[ej]->unit_ids[ei]);
+                        if(!ev || ev==d || ev->hp<=0) continue;
+                        if(aow_hex_distance(hex(*ap),hex(elist[ej]->positions[ei]))==1) {
+                            int ehit=damage(s,&ac,ev,0);
+                            if(ehit>0) { value=clamp_int32((int64_t)value+ehit); award(s,a,ev->hp<=0?20:5); }
+                        }
+                    }
                 }
                 bool air=airborne(s,a);
                 int step_cost=tile_cost(b,*dp,navigates_land(s,a,air),navigates_water(s,a,air),bypasses_walls(s,a,air));
@@ -1206,21 +1320,14 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 }
             }
             else if(cmd->argument==2) {
-                if(!ability(s,a,"breath")) return false;
-                aow_hex_t tiles[32]; aow_hex_direction_t dir=AOW_HEX_N; uint64_t best=UINT64_MAX;
-                for(int k=0;k<6;++k) { aow_hex_t probe[32]; size_t n=aow_combat_breath_mask((aow_hex_t){ap->x,ap->y},(aow_hex_direction_t)k,probe,32); for(size_t i=0;i<n && i<32;++i) { uint64_t x=aow_hex_distance(probe[i],(aow_hex_t){dp->x,dp->y}); if(x<best) { best=x; dir=(aow_hex_direction_t)k; } } }
-                if (best != 0) return false;
-                size_t n=aow_combat_breath_mask((aow_hex_t){ap->x,ap->y},dir,tiles,32); aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1]; size_t count=team(b,ds,list);
-                int64_t total = 0;
-                for(size_t j=0;j<count;++j) for(unsigned i=0;i<list[j]->unit_count;++i) { aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]); aow_sim_pos_t p=list[j]->positions[i]; if(!v || v->hp<=0) continue; for(size_t k=0;k<n && k<32;++k) if(tiles[k].x==p.x && tiles[k].y==p.y) { int hit=damage(s,&ac,v,(int)(dist/4)+wall_cover_penalty(b, *ap, p)); total+=hit; if(hit) award(s,a,v->hp<=0?20:5); break; } }
-                value = clamp_int32(total);
+                if(!ability(s,a,"breath") || !run_breath_cone(s,b,a,ds,&ac,*ap,*dp,&value)) return false;
             } else {
                 if(s->rules && !ranged_ability(s,a,dist)) return false;
                 int32_t m_atk = 0, m_dmg = 0;
                 aow_combat_marksmanship_bonus(marksmanship_level(s, a), &m_atk, &m_dmg);
                 ac.stats.attack = clamp_int32((int64_t)ac.stats.attack + m_atk);
                 ac.stats.damage = clamp_int32((int64_t)ac.stats.damage + m_dmg);
-                value=damage(s,&ac,d,(int)(dist/4)+wall_cover_penalty(b, *ap, *dp));
+                value=damage(s,&ac,d,(int)(dist/4)+wall_cover_penalty(b, *ap, *dp)+terrain_cover_penalty(b,*dp));
             }
             if(value>0 && cmd->argument!=2) award(s,a,d->hp<=0?20:5);
         }
@@ -1380,40 +1487,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         else if(mind_ctrl) {
             aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
             if(!aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) {
-                aow_tactical_stack_t *alist[AOW_SIM_REINFORCEMENTS_MAX+1], *dlist[AOW_SIM_REINFORCEMENTS_MAX+1];
-                size_t an=team(b,as,alist), dn=team(b,ds,dlist);
-                aow_tactical_stack_t *ts_a=NULL, *ts_d=NULL;
-                unsigned d_slot=0;
-                for(size_t j=0;j<an && !ts_a;++j) for(unsigned i=0;i<alist[j]->unit_count;++i)
-                    if(alist[j]->unit_ids[i]==a->id) { ts_a=alist[j]; break; }
-                for(size_t j=0;j<dn && !ts_d;++j) for(unsigned i=0;i<dlist[j]->unit_count;++i)
-                    if(dlist[j]->unit_ids[i]==d->id) { ts_d=dlist[j]; d_slot=i; break; }
-                aow_sim_stack_t *st_a=ts_a?stack(s,ts_a->stack_id):NULL;
-                aow_sim_stack_t *st_d=ts_d?stack(s,ts_d->stack_id):NULL;
-                if(ts_a && ts_d && st_a && st_d && ts_a->unit_count<AOW_SIM_STACK_MAX && st_a->unit_count<AOW_SIM_STACK_MAX) {
-                    aow_sim_pos_t pos_d=ts_d->positions[d_slot];
-                    for(unsigned i=d_slot+1;i<ts_d->unit_count;++i) {
-                        ts_d->unit_ids[i-1]=ts_d->unit_ids[i];
-                        ts_d->positions[i-1]=ts_d->positions[i];
-                    }
-                    ts_d->unit_count--;
-                    ts_a->unit_ids[ts_a->unit_count]=d->id;
-                    ts_a->positions[ts_a->unit_count++]=pos_d;
-                    size_t dix=unit_index(s,d->id);
-                    for(unsigned i=0;i<st_d->unit_count;++i) {
-                        if(st_d->unit_indices[i]==dix) {
-                            for(unsigned k=i+1;k<st_d->unit_count;++k) st_d->unit_indices[k-1]=st_d->unit_indices[k];
-                            st_d->unit_count--;
-                            break;
-                        }
-                    }
-                    st_a->unit_indices[st_a->unit_count++]=(uint32_t)dix;
-                    d->owner=a->owner; d->stack_id=st_a->id;
-                    d->x=st_a->x; d->y=st_a->y; d->level=st_a->level;
-                    d->acted=true;
-                } else {
-                    update_status(d,AOW_TC_ST_PARALYZED,0,3);
-                }
+                mind_control_unit(s,b,as,ds,a,d);
                 value=1;
             }
         }
@@ -1430,6 +1504,123 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             value=clamp_int32(total);
         }
         p->mana-=cost; p->casting_points-=cost;
+        a->acted=true; break;
+    }
+    case AOW_CMD_TACTICAL_ABILITY: {
+        if(disabled(a)) return false;
+        switch(cmd->value) {
+        case 0: { /* Healing Touch */
+            if(!ability(s,a,"heal") || !d || d->hp<=0 || as!=ds) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>1u) return false;
+            value=d->max_hp-d->hp; if(value>6) value=6;
+            d->hp+=value;
+            break;
+        }
+        case 1: { /* Seduce */
+            if(!ability(s,a,"seduce") || !d || d->hp<=0 || as==ds || d->is_leader ||
+               ability(s,d,"mind immunity") || ability(s,d,"magic immunity")) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>1u) return false;
+            aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+            if(!aow_combat_spell_resisted(&s->rng,clamp_int32((int64_t)a->stats.attack+2),dc.stats.resistance)) {
+                mind_control_unit(s,b,as,ds,a,d);
+                value=1;
+            }
+            break;
+        }
+        case 2: { /* Web / Throw Net / Entangle */
+            if(!(ability(s,a,"web") || ability(s,a,"net") || ability(s,a,"entangle")) ||
+               !d || d->hp<=0 || as==ds) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>4u) return false;
+            aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+            if(!aow_combat_spell_resisted(&s->rng,a->stats.attack,dc.stats.resistance)) {
+                update_status(d,AOW_TC_ST_WEBBED,0,2);
+                value=1;
+            }
+            break;
+        }
+        case 3: { /* Hurl Boulder */
+            if(!(ability(s,a,"hurl boulder") || ability(s,a,"boulder"))) return false;
+            if(in_bounds(cmd->destination) && intact_wall(b,cmd->destination)) {
+                if(aow_hex_distance(hex(*ap),hex(cmd->destination))>6u) return false;
+                int32_t wdmg=clamp_int32((int64_t)a->stats.damage+4);
+                value=aow_combat_roll_damage(&s->rng,wdmg,a->stats.attack,0,AOW_DAMAGE_WALL|AOW_DAMAGE_PHYSICAL,0,0,0);
+                int hp=b->wall_hp_grid[cmd->destination.y][cmd->destination.x]-value;
+                b->wall_hp_grid[cmd->destination.y][cmd->destination.x]=(int16_t)(hp>0?hp:0);
+                if(hp<=0) breach_wall(b,cmd->destination.x,cmd->destination.y);
+                sync_wall_summary(b);
+            } else {
+                if(!d || d->hp<=0 || as==ds || aow_hex_distance(hex(*ap),hex(*dp))>6u) return false;
+                aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+                int32_t bdmg=clamp_int32((int64_t)a->stats.damage+2);
+                int hit=aow_combat_roll_damage(&s->rng,bdmg,a->stats.attack,dc.stats.defense,AOW_DAMAGE_PHYSICAL,dc.immunities,dc.protections,dc.weaknesses);
+                value=aow_combat_apply_damage(&d->hp,hit);
+                if(value>0) award(s,a,d->hp<=0?20:5);
+            }
+            break;
+        }
+        case 4: { /* Raise Dead / Animate Dead */
+            if(!(ability(s,a,"raise dead") || ability(s,a,"animate dead") || ability(s,a,"reanimate")) ||
+               !d || d->hp>0 || as!=ds) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>3u) return false;
+            bool occupied[TILE_COUNT]={false}; (void)combat_positions(s,AOW_SIM_NO_ID,NULL,occupied);
+            if(occupied[tile_index(*dp)]) {
+                aow_sim_pos_t where={0}; uint64_t best=UINT64_MAX;
+                bool air=airborne(s,d), land=navigates_land(s,d,air), water=navigates_water(s,d,air), walls=bypasses_walls(s,d,air);
+                for(int y=0;y<AOW_SIM_TACTICAL_HEIGHT;++y) for(int x=0;x<AOW_SIM_TACTICAL_WIDTH;++x) {
+                    aow_sim_pos_t q={x,y,0}; uint64_t dist=aow_hex_distance(hex(*dp),hex(q));
+                    if(!occupied[tile_index(q)] && tile_cost(b,q,land,water,walls)>0 && dist<best) { best=dist; where=q; }
+                }
+                if(best==UINT64_MAX) return false;
+                *dp=where;
+            }
+            d->hp=d->max_hp/2; if(d->hp<1) d->hp=1; value=d->hp;
+            break;
+        }
+        case 5: { /* Turn Undead */
+            if(!ability(s,a,"turn undead")) return false;
+            aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1];
+            size_t n=team(b,1-as,list);
+            int64_t total=0;
+            for(size_t j=0;j<n;++j) for(unsigned i=0;i<list[j]->unit_count;++i) {
+                aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]);
+                if(!v || v->hp<=0 || !ability(s,v,"undead")) continue;
+                if(aow_hex_distance(hex(*ap),hex(list[j]->positions[i]))>3u) continue;
+                aow_combatant_t vc=build_combatant(s,v,v->guarding,false);
+                int hit=aow_combat_roll_damage(&s->rng,5,a->stats.attack,vc.stats.defense,AOW_DAMAGE_MAGIC,vc.immunities,vc.protections,vc.weaknesses);
+                int applied=aow_combat_apply_damage(&v->hp,hit);
+                total+=applied;
+                if(v->hp>0 && !aow_combat_spell_resisted(&s->rng,a->stats.attack,vc.stats.resistance))
+                    update_status(v,AOW_TC_ST_PANICKED,0,2);
+                if(applied>0) award(s,a,v->hp<=0?20:5);
+            }
+            value=clamp_int32(total);
+            break;
+        }
+        case 6: { /* Repair Machine */
+            if(!ability(s,a,"repair") || !d || d->hp<=0 || as!=ds || !ability(s,d,"machine")) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>1u) return false;
+            value=d->max_hp-d->hp; if(value>8) value=8;
+            d->hp+=value;
+            break;
+        }
+        case 7: { /* Stone Gaze / Petrify */
+            if(!(ability(s,a,"stone gaze") || ability(s,a,"petrify")) || !d || d->hp<=0 || as==ds) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>3u) return false;
+            aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+            if(!aow_combat_spell_resisted(&s->rng,a->stats.attack,dc.stats.resistance)) {
+                update_status(d,AOW_TC_ST_PETRIFIED,0,2);
+                value=1;
+            }
+            break;
+        }
+        case 8: { /* Breath */
+            if(!ability(s,a,"breath") || !d || d->hp<=0 || as==ds) return false;
+            aow_combatant_t ac=build_combatant(s,a,a->guarding,a->moved);
+            if(!run_breath_cone(s,b,a,ds,&ac,*ap,*dp,&value)) return false;
+            break;
+        }
+        default: return false;
+        }
         a->acted=true; break;
     }
     default: return false;
