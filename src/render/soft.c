@@ -586,28 +586,40 @@ void aow_soft_draw_text_ilb(aow_surface_t *dst, const aow_ilb_t *font, const cha
     aow_soft_destroy(&tmp);
 }
 
-static uint8_t channel(float v)
+static uint8_t clamp_u8(int32_t v)
 {
-    return v <= 0 ? 0 : v >= 255 ? 255 : (uint8_t)(v + 0.5f);
+    return (uint8_t)(v <= 0 ? 0 : v >= 255 ? 255 : v);
 }
 
-static void composite_row(uint8_t *p, uint32_t width, float scan)
+/* Division rounded down, including for negative detail values. */
+static int32_t floor_q10(int32_t v)
 {
-    const float warm[] = {1.05f, 1.0f, 0.92f};
-    const float luma[] = {0.299f, 0.587f, 0.114f};
+    return v >= 0 ? v / 1024 : -(((-v) + 1023) / 1024);
+}
+
+static void composite_row(uint8_t *p, uint32_t width, bool odd_row)
+{
+    const int32_t warm[] = {1075, 1024, 942};
+    int32_t scan = odd_row ? 922 : 1024;
     uint8_t left[3];
     memcpy(left, p, 3);
     for (uint32_t x = 0; x < width; ++x, p += 4) {
         const uint8_t *right = x + 1 < width ? p + 4 : p;
-        float blur[3], detail = 0;
+        int32_t blur[3];
+        int64_t detail_num = 0;
+        const int32_t luma[] = {306, 601, 117};
         for (int k = 0; k < 3; ++k) {
-            blur[k] = (left[k] + 2 * p[k] + right[k]) * 0.25f;
-            detail += luma[k] * (p[k] - blur[k]);
+            int32_t blur4 = left[k] + 2 * p[k] + right[k];
+            blur[k] = (blur4 + 2) >> 2;
+            detail_num += (int64_t)luma[k] * (4 * p[k] - blur4);
             left[k] = p[k];
         }
+        int64_t scaled_detail = detail_num * 717;
+        int32_t d = (int32_t)((scaled_detail + (scaled_detail >= 0 ? 2097152 : -2097152)) / 4194304);
         for (int k = 0; k < 3; ++k) {
-            float v = blur[k] + 0.7f * detail + (0.12f / 255) * blur[k] * blur[k];
-            p[k] = channel(v * warm[k] * scan);
+            int32_t bloom = (blur[k] * blur[k] * 123) >> 18;
+            int32_t gain = (warm[k] * scan + 512) >> 10;
+            p[k] = clamp_u8(floor_q10((blur[k] + d + bloom) * gain + 512));
         }
     }
 }
@@ -619,27 +631,38 @@ void aow_soft_apply_postfx(aow_surface_t *dst, aow_crt_mode_t mode)
         uint8_t *p = pixel(dst, 0, y);
         uint32_t row = dst->height - 1 - y; /* GL fragment coordinates start at the bottom. */
         if (mode == AOW_CRT_COMPOSITE) {
-            composite_row(p, dst->width, row & 1 ? 0.90f : 1.0f);
+            composite_row(p, dst->width, (row & 1) != 0);
             continue;
         }
-        float dy = (2.0f * y + 1) / dst->height - 1;
+        if (mode == AOW_CRT_LCD_SUBPIXEL) {
+            uint16_t gain_lut[3][3];
+            int32_t row_gain = row % 3 == 2 ? 799 : 1024;
+            for (unsigned s = 0; s < 3; ++s) {
+                int32_t stripe_gain = s == 2 ? 963 : 1024;
+                for (unsigned k = 0; k < 3; ++k)
+                    gain_lut[s][k] = (uint16_t)(((int64_t)row_gain * stripe_gain *
+                                                  (s == k ? 1280 : 717) + (1 << 19)) >> 20);
+            }
+            for (uint32_t x = 0; x < dst->width; ++x, p += 4) {
+                const uint16_t *gain = gain_lut[x % 3];
+                for (unsigned k = 0; k < 3; ++k)
+                    p[k] = clamp_u8((p[k] * gain[k] + 512) >> 10);
+            }
+            continue;
+        }
+        if (mode != AOW_CRT_APERTURE) return;
+        int32_t row_gain = row & 1 ? 840 : 1024;
+        int64_t dy = (((int64_t)2 * y + 1 - dst->height) * 65536) / dst->height;
+        int64_t dy2 = (dy * dy) >> 16;
         for (uint32_t x = 0; x < dst->width; ++x, p += 4) {
             unsigned stripe = x % 3;
-            float gain, base, boost;
-            if (mode == AOW_CRT_APERTURE) {
-                float dx = (2.0f * x + 1) / dst->width - 1;
-                gain = (row & 1 ? 0.82f : 1.0f) * (1 - 0.06f * (dx * dx + dy * dy));
-                base = 0.82f;
-                boost = 0.32f;
-            } else if (mode == AOW_CRT_LCD_SUBPIXEL) {
-                gain = (row % 3 == 2 ? 0.78f : 1.0f) * (stripe == 2 ? 0.94f : 1.0f);
-                base = 0.70f;
-                boost = 0.55f;
-            } else {
-                return;
-            }
+            int64_t dx = (((int64_t)2 * x + 1 - dst->width) * 65536) / dst->width;
+            int64_t dx2 = (dx * dx) >> 16;
+            int32_t vignette = 65536 - (int32_t)(((dx2 + dy2) * 3932) >> 16);
+            int32_t gain = (int32_t)((row_gain * (int64_t)vignette + 32768) >> 16);
             for (unsigned k = 0; k < 3; ++k)
-                p[k] = channel(p[k] * gain * (base + (stripe == k ? boost : 0)));
+                p[k] = clamp_u8((int32_t)(((int64_t)p[k] * gain *
+                                            (stripe == k ? 1167 : 840) + (1 << 19)) >> 20));
         }
     }
 }
