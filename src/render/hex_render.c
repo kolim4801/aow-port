@@ -103,6 +103,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
 {
     size_t i;
     if (!hex) return;
+    aow_soft_destroy(&hex->minimap_cache);
     aow_ilb_free(&hex->earth); aow_ilb_free(&hex->water);
     aow_ilb_free(&hex->water_anim); aow_ilb_free(&hex->unit_shadow);
     aow_ilb_free(&hex->hextrans);
@@ -628,46 +629,95 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
     return true;
 }
 
-bool aow_hex_renderer_draw_minimap(const aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
+static uint64_t minimap_hash_value(uint64_t hash, uint64_t value)
+{
+    for (unsigned int i = 0; i < 8; ++i) {
+        hash = (hash ^ (value & 0xffu)) * UINT64_C(1099511628211);
+        value >>= 8;
+    }
+    return hash;
+}
+
+bool aow_hex_renderer_draw_minimap(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                                    const aow_camera_t *camera, aow_rect_t dst_rect)
 {
-    aow_surface_t *s;
+    aow_surface_t *s, *base;
     uint32_t x, y;
     size_t i;
     double sx, sy, wx1, wy1, wx2, wy2, world_w, world_h;
-    aow_rect_t inner;
+    aow_rect_t inner, base_rect;
     aow_color_t bg;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    bool size_changed, cached;
     if (!hex || !hex->renderer || !valid_map(map) || !camera || camera->zoom <= 0 || dst_rect.w < 3 || dst_rect.h < 3 || camera->hex_w <= 0 || camera->hex_row_step <= 0) return false;
     s = &hex->renderer->framebuffer;
     bg = map->parchment_shroud ? (aow_color_t){156, 131, 96, 255} : (aow_color_t){0, 0, 0, 255};
     hex->renderer->sw_dirty = true;
-    aow_soft_fill_rect(s, dst_rect, bg);
     aow_soft_stroke_rect(s, dst_rect, (aow_color_t){190, 180, 145, 255});
     inner = (aow_rect_t){dst_rect.x + 1, dst_rect.y + 1, dst_rect.w - 2, dst_rect.h - 2};
     sx = (double)inner.w / map->width; sy = (double)inner.h / map->height;
+    hash = minimap_hash_value(hash, map->width);
+    hash = minimap_hash_value(hash, map->height);
+    hash = minimap_hash_value(hash, map->active_layer);
+    hash = minimap_hash_value(hash, map->show_fog);
+    hash = minimap_hash_value(hash, map->parchment_shroud);
+    hash = minimap_hash_value(hash, map->minimap_filters);
+    hash = minimap_hash_value(hash, (uint32_t)inner.w);
+    hash = minimap_hash_value(hash, (uint32_t)inner.h);
+    for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
+        const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
+        hash = minimap_hash_value(hash, c->terrain);
+        hash = minimap_hash_value(hash, c->fog);
+        hash = minimap_hash_value(hash, c->elevation);
+        hash = minimap_hash_value(hash, c->feature);
+        hash = minimap_hash_value(hash, c->owner);
+    }
+    size_changed = hex->minimap_w != (uint32_t)inner.w || hex->minimap_h != (uint32_t)inner.h;
+    if (size_changed || !hex->minimap_cache.rgba) {
+        aow_soft_destroy(&hex->minimap_cache);
+        hex->has_minimap_cache = false;
+        if (aow_soft_create(&hex->minimap_cache, (uint32_t)inner.w, (uint32_t)inner.h)) {
+            hex->minimap_w = (uint32_t)inner.w;
+            hex->minimap_h = (uint32_t)inner.h;
+        } else {
+            hex->minimap_w = hex->minimap_h = 0;
+        }
+    }
+    cached = hex->minimap_cache.rgba != NULL;
+    base = cached ? &hex->minimap_cache : s;
+    base_rect = cached ? (aow_rect_t){0, 0, inner.w, inner.h} : inner;
+    if (!cached || !hex->has_minimap_cache || hash != hex->minimap_hash) {
+    aow_soft_fill_rect(base, base_rect, bg);
     for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
         const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
         bool explored = map->show_fog && c->fog == AOW_FOG_EXPLORED;
         aow_color_t color = shrouded(map, c) ? bg : terrain_color(c->terrain, map->active_layer, c->elevation, explored);
         if (!shrouded(map, c) && (map->minimap_filters & AOW_MINIMAP_HIDE_TERRAIN) && c->terrain != AOW_TERRAIN_WATER && c->terrain != AOW_TERRAIN_LAVA)
             color = shade((aow_color_t){122, 104, 78, 255}, explored ? 0.55 : 1.0);
-        aow_rect_t pixel = {inner.x + clamp_i32(x * sx), inner.y + clamp_i32(y * sy), (int32_t)fmax(1, ceil((x + 1) * sx) - floor(x * sx)), (int32_t)fmax(1, ceil((y + 1) * sy) - floor(y * sy))};
-        aow_soft_fill_rect(s, pixel, color);
+        aow_rect_t pixel = {base_rect.x + clamp_i32(x * sx), base_rect.y + clamp_i32(y * sy), (int32_t)fmax(1, ceil((x + 1) * sx) - floor(x * sx)), (int32_t)fmax(1, ceil((y + 1) * sy) - floor(y * sy))};
+        aow_soft_fill_rect(base, pixel, color);
     }
     if (!(map->minimap_filters & AOW_MINIMAP_HIDE_CITIES)) for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
         const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
         if (!shrouded(map, c) && c->feature == AOW_FEATURE_CITY) {
             bool explored = map->show_fog && c->fog == AOW_FOG_EXPLORED;
             aow_color_t city_color = c->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[c->owner % 8];
-            aow_rect_t marker = {inner.x + clamp_i32(x * sx), inner.y + clamp_i32(y * sy), 3, 3};
+            aow_rect_t marker = {base_rect.x + clamp_i32(x * sx), base_rect.y + clamp_i32(y * sy), 3, 3};
             marker.w = inner.w < marker.w ? inner.w : marker.w;
             marker.h = inner.h < marker.h ? inner.h : marker.h;
-            if (marker.x > inner.x + inner.w - marker.w) marker.x = inner.x + inner.w - marker.w;
-            if (marker.y > inner.y + inner.h - marker.h) marker.y = inner.y + inner.h - marker.h;
-            aow_soft_fill_rect(s, marker, (aow_color_t){35, 30, 25, 255});
-            aow_soft_fill_rect(s, (aow_rect_t){marker.x + (marker.w > 1), marker.y + (marker.h > 1), 1, 1}, shade(city_color, explored ? 0.55 : 1.0));
+            if (marker.x > base_rect.x + inner.w - marker.w) marker.x = base_rect.x + inner.w - marker.w;
+            if (marker.y > base_rect.y + inner.h - marker.h) marker.y = base_rect.y + inner.h - marker.h;
+            aow_soft_fill_rect(base, marker, (aow_color_t){35, 30, 25, 255});
+            aow_soft_fill_rect(base, (aow_rect_t){marker.x + (marker.w > 1), marker.y + (marker.h > 1), 1, 1}, shade(city_color, explored ? 0.55 : 1.0));
         }
     }
+    if (cached) {
+        hex->minimap_hash = hash;
+        hex->has_minimap_cache = true;
+    }
+    }
+    if (cached) aow_soft_blit(s, &hex->minimap_cache, (aow_rect_t){0, 0, inner.w, inner.h},
+                              inner, (aow_color_t){255, 255, 255, 255}, AOW_FILTER_NEAREST);
     if (!(map->minimap_filters & AOW_MINIMAP_HIDE_UNITS) && map->units) for (i = 0; i < map->unit_count; ++i) {
         const aow_hex_render_unit_t *u = &map->units[i];
         const aow_hex_render_cell_t *c = cell_at(map, u->col, u->row);

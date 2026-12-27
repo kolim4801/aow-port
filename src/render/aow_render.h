@@ -221,6 +221,10 @@ typedef struct {
     bool has_water_anim, has_unit_shadow;
     bool has_targhex, has_icon_move;
     bool has_scan_obj;
+    aow_surface_t minimap_cache;
+    uint64_t minimap_hash;
+    uint32_t minimap_w, minimap_h;
+    bool has_minimap_cache;
 } aow_hex_renderer_t;
 
 bool aow_crt_mode_parse(const char *text, aow_crt_mode_t *out);
@@ -302,7 +306,7 @@ const char *aow_hex_renderer_ensure_inline_sprite(aow_hex_renderer_t *hex,
     const char *cache_id, const uint8_t *ilb_bytes, size_t ilb_size, uint32_t slot_index);
 bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                            const aow_camera_t *camera);
-bool aow_hex_renderer_draw_minimap(const aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
+bool aow_hex_renderer_draw_minimap(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                                    const aow_camera_t *camera, aow_rect_t dst_rect);
 void aow_hex_renderer_draw_hud(const aow_hex_renderer_t *hex, const char *title, const char *status,
                                aow_hex_layer_t layer, double zoom);
