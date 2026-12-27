@@ -606,6 +606,68 @@ static bool run(const aow_ui_config_t *cfg, bool (*test)(Session *), Hashes *out
     return true;
 }
 
+static bool round_s19(Session *s)
+{
+    CHECK(game(s));
+    for (int i = 0; i < 2; ++i) {
+        int scroll = i ? 999 : -5;
+        aow_ui_ctx_begin(&s->ui, &s->renderer, 100, NULL);
+        s->ui.focus = -1;
+        s->ui.previous_items = 0;
+        s->ui.modal_open = false;
+        s->ui.wheel = 0;
+        aow_ui_list_begin(&s->ui, (aow_rect_t){0, 0, 120, 100}, 40, &scroll);
+        CHECK(s->ui.list_count == 40 && s->ui.list_rows > 0 &&
+              scroll == (i ? 40 - s->ui.list_rows : 0));
+        (void)aow_ui_list_item(&s->ui, scroll, "Scrollbar row", false);
+        aow_ui_ctx_end(&s->ui);
+    }
+    size_t city = 0;
+    while (city < s->sim.city_count &&
+           (s->sim.cities[city].kind != AOW_STRUCTURE_CITY || s->sim.cities[city].razed ||
+            s->sim.cities[city].owner != s->sim.active_player)) ++city;
+    CHECK(city < s->sim.city_count);
+    s->city.index = city;
+    size_t hero = 0;
+    for (; hero < s->sim.hero_count; ++hero) {
+        size_t unit = 0;
+        while (unit < s->sim.unit_count &&
+               (s->sim.units[unit].id != s->sim.heroes[hero].unit_id ||
+                s->sim.units[unit].owner != s->sim.active_player)) ++unit;
+        if (unit < s->sim.unit_count) break;
+    }
+    CHECK(hero < s->sim.hero_count);
+    s->hero.index = hero;
+    s->sim.heroes[hero].skill_points = 0;
+    const aow_ui_screen_t screens[] = {AOW_SCREEN_CITY, AOW_SCREEN_HERO};
+    for (size_t i = 0; i < sizeof screens / sizeof screens[0]; ++i) {
+        aow_ui_session_set_screen(s, screens[i]);
+        SDL_ClearError();
+        CHECK(aow_ui_session_render(s));
+        CHECK(SDL_GetError()[0] == '\0');
+        const aow_surface_t *fb = &s->renderer.framebuffer;
+        bool pixels = false;
+        for (uint32_t y = 0; y < fb->height && !pixels; ++y)
+            for (uint32_t x = 0; x < fb->width && !pixels; ++x) {
+                const uint8_t *p = &fb->rgba[y * fb->stride + 4u * x];
+                pixels = p[0] || p[1] || p[2];
+            }
+        CHECK(pixels);
+    }
+    CHECK(screen(s, AOW_SCREEN_STRATEGIC));
+    s->status[0] = '\0';
+    CHECK(aow_ui_session_render(s));
+    uint64_t empty = aow_renderer_framebuffer_hash(&s->renderer);
+    snprintf(s->status, sizeof s->status, "Toast test");
+    s->status_until_ms = aow_time_ms() - 1;
+    CHECK(aow_ui_session_render(s));
+    CHECK(aow_renderer_framebuffer_hash(&s->renderer) == empty);
+    s->status_until_ms = aow_time_ms() + 1000;
+    CHECK(aow_ui_session_render(s));
+    CHECK(aow_renderer_framebuffer_hash(&s->renderer) != empty);
+    return true;
+}
+
 static bool suite(const char *root, const char *capture)
 {
     aow_ui_ctx_t text_ctx = {.ui_scale = 150};
@@ -659,7 +721,13 @@ int main(void)
     char root[] = "/srv/storage/tmp/aow-test-l3-ui-XXXXXX";
     if (!mkdtemp(root)) { perror("mkdtemp"); return EXIT_FAILURE; }
     char *capture = aow_path_join(root, "internal.png");
-    bool ok = capture && suite(root, capture);
+    aow_ui_config_t cfg;
+    aow_ui_config_defaults(&cfg);
+    cfg.headless = true;
+    cfg.width = 640;
+    cfg.height = 480;
+    cfg.user_dir = cfg.screenshot_dir = root;
+    bool ok = capture && run(&cfg, round_s19, NULL) && suite(root, capture);
     aow_free(capture);
     if (!aow_rmdir_recursive(root)) ok = false;
     return ok ? EXIT_SUCCESS : EXIT_FAILURE;
