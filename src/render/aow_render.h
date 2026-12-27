@@ -138,6 +138,8 @@ typedef struct {
     uint8_t elevation;
     const char *terrain_sprite_key, *road_sprite_key, *overlay_sprite_key, *structure_sprite_key;
     const char *road_arm_keys[6];
+    uint8_t terraform_overlay; /* 0=none, 1=ice, 2=barren, 3=fertile, 4=holy, 5=unholy, 6=poison */
+    bool enchanted;
 } aow_hex_render_cell_t;
 typedef struct {
     int32_t col, row;
@@ -228,6 +230,7 @@ typedef struct {
     uint64_t minimap_hash;
     uint32_t minimap_w, minimap_h;
     bool has_minimap_cache;
+    char terraform_keys[7][320], enchant_keys[8][320];
 } aow_hex_renderer_t;
 
 bool aow_crt_mode_parse(const char *text, aow_crt_mode_t *out);

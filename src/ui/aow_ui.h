@@ -72,6 +72,7 @@ typedef struct {
 } aow_ui_asset_t;
 
 typedef struct aow_ui_session aow_ui_session_t;
+struct aow_ui_video;
 
 typedef struct {
     aow_renderer_t *renderer;
@@ -214,6 +215,10 @@ typedef struct {
     aow_rect_t minimap_rect;
     bool show_minimap, show_grid, pause_menu_open;
     bool inspect_open;
+    bool tome_open;
+    int tome_tab;       /* 0=Units, 1=Spells, 2=Abilities, 3=Terrain, 4=Structures */
+    int tome_scroll;
+    int tome_selected;
     uint8_t req_queue[16]; uint8_t req_count;
     float modal_fade;
     aow_sim_pos_t inspect_pos;
@@ -253,6 +258,30 @@ typedef struct {
     int log_scroll;
     aow_ui_tactical_fx_t fx[16];
     size_t last_log_count;
+    bool spell_picker_open;
+    int spell_picker_scroll;
+    int32_t selected_spell_id;
+    bool pending_cast_valid;
+    uint32_t pending_cast_actor_id;
+    uint32_t pending_cast_target_id;
+    int32_t pending_cast_spell_id;
+    aow_sim_pos_t pending_cast_pos;
+    bool inspect_open;
+    uint32_t inspect_unit_id;
+    int32_t inspect_x, inspect_y;
+    aow_sim_pos_t *hover_path;
+    size_t hover_path_len;
+    int *hover_path_cost;
+    size_t hover_path_cap;
+    aow_sim_pos_t hover_path_goal;
+    uint32_t hover_path_unit_id;
+    uint64_t hover_path_tick;
+    aow_sim_pos_t hover_path_origin;
+    bool hover_path_valid;
+    bool hover_path_cached;
+    uint32_t lunge_unit_id;
+    float lunge_dx, lunge_dy;
+    uint8_t lunge_frames;
 } aow_ui_tactical_state_t;
 
 typedef struct {
@@ -293,6 +322,10 @@ struct aow_ui_session {
     aow_ui_ai_hook_t ai_hook;
     aow_ui_screen_t screen, prev_screen, settings_return_screen;
     bool running, quit_requested;
+    bool intro_active, intro_played;
+    bool intro_music_pending;
+    struct aow_ui_video *intro_video;
+    uint8_t *intro_data;
     aow_tick_clock_t clock;
     uint64_t frame_count, sim_ticks;
     float screen_fade;

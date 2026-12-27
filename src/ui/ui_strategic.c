@@ -4,6 +4,7 @@
 #include "platform/aow_platform.h"
 #include "render/mountain_slots.h"
 #include "vfs/aow_vfs.h"
+#include <ctype.h>
 #include <inttypes.h>
 #include <limits.h>
 #include <math.h>
@@ -11,6 +12,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <strings.h>
+
+static bool strategic_name_contains_word(const char *haystack, const char *word)
+{
+    if (!haystack || !word || !*word) return false;
+    for (const char *p = haystack; *p; ++p) {
+        if (p != haystack && isalpha((unsigned char)p[-1])) continue;
+        const char *a = p, *b = word;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) {
+            ++a;
+            ++b;
+        }
+        if (!*b && !isalpha((unsigned char)*a)) return true;
+    }
+    return false;
+}
 
 static void strategic_font_label(aow_ui_session_t *s, aow_ui_asset_id_t id,
                                  aow_rect_t rect, const char *text, aow_color_t color)
@@ -589,6 +605,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         dst->feature = ui->static_features[l][idx];
         dst->flags = ui->static_flags[l][idx];
         dst->structure_sprite_key = NULL;
+        dst->enchanted = false;
         const aow_map_hex_t *src = &sim->map.levels[l].hexes[idx];
         dst->owner = src->owner_id < 0 ? UINT32_MAX : (uint32_t)src->owner_id;
     }
@@ -602,6 +619,15 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         size_t l = (size_t)site->level, idx = (size_t)site->y * ui->map.width + (size_t)site->x;
         if (idx > UINT32_MAX) return false;
         aow_hex_render_cell_t *dst = &ui->map.layers[l][idx];
+        dst->enchanted = site->kind == AOW_STRUCTURE_CITY && (site->enchantments != 0 || site->named_enchantments != 0);
+        if (site->kind == AOW_STRUCTURE_CITY && !dst->enchanted) {
+            size_t full_bytes = site->active_spells.bit_count / 8u;
+            for (size_t b = 0; b < full_bytes; ++b)
+                if (site->active_spells.bits[b] != 0) dst->enchanted = true;
+            unsigned remaining = site->active_spells.bit_count % 8u;
+            if (remaining && (site->active_spells.bits[full_bytes] & ((1u << remaining) - 1u)))
+                dst->enchanted = true;
+        }
         ui->stamped_cells[ui->stamped_count] = (uint32_t)idx;
         ui->stamped_layers[ui->stamped_count++] = (uint8_t)l;
         int32_t res_id = site->structure_index < sim->map.structure_count ?
@@ -638,6 +664,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             for (uint32_t x = 0; x < level->width && x < ui->map.width; ++x) {
                 aow_hex_render_cell_t *dst = &ui->map.layers[l][(size_t)y * ui->map.width + x];
                 size_t fi = fog_offset + (size_t)y * level->width + x;
+                dst->terraform_overlay = sim->hex_overlays && fi < sim->hex_count ? sim->hex_overlays[fi] : 0;
                 dst->fog = AOW_FOG_EXPLORED;
                 if (player && fi < player->shroud.bit_count && player->shroud.bits &&
                     (player->shroud.bits[fi >> 3] & (uint8_t)(1u << (fi & 7)))) dst->fog = AOW_FOG_SHROUD;
@@ -779,6 +806,87 @@ static void pan_center_hex(aow_camera_t *cam, int32_t col, int32_t row, bool ins
                       wy - cam->viewport_h / (2.0 * z), instant);
 }
 
+static void strategic_tome(aow_ui_session_t *s, int w, int h)
+{
+    aow_ui_ctx_t *u=&s->ui;
+    aow_ui_strategic_state_t *st=&s->strategic;
+    const aow_ruleset_t *r=s->sim.rules;
+    static const char *const tabs[]={"Units","Spells","Abilities","Terrain","Structures"};
+    int bw=w<640?w-16:624, bh=h<440?h-16:424;
+    if (bw < 100 || bh < 240) {
+        if (w <= 0 || h <= 0) { st->tome_open = false; return; }
+        aow_ui_draw_panel(u, (aow_rect_t){0, 0, w, h}, (aow_color_t){0, 0, 0, 150});
+        if (aow_ui_button(u, (aow_rect_t){0, 0, w, h}, "Close")) {
+            if (!u->drawing) aow_ui_session_play_ui_sfx(s, "Sfx/Int/Btn2.WAV");
+            st->tome_open = false;
+        }
+        return;
+    }
+    int x=(w-bw)/2, y=(h-bh)/2, list_w=bw/2-12, rows=(bh-120)/24;
+    aow_color_t ink={246,235,201,255};
+    aow_ui_draw_panel(u,(aow_rect_t){0,0,w,h},(aow_color_t){0,0,0,150});
+    aow_rect_t box={x,y,bw,bh};
+    aow_ui_draw_panel(u,box,(aow_color_t){55,53,45,255});
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
+    aow_ui_draw_label(u,(aow_rect_t){x+12,y+8,bw-24,20},"Tome of Wonders",ink);
+    for (int i=0;i<5;i++)
+        if (aow_ui_button(u,(aow_rect_t){x+8+i*(bw-16)/5,y+32,(bw-16)/5-2,22},tabs[i])) {
+            st->tome_tab=i; st->tome_scroll=0; st->tome_selected=0;
+        }
+    if (st->tome_tab<0 || st->tome_tab>4) st->tome_tab=0;
+    size_t count=0;
+    if (r) {
+        const size_t counts[]={r->unit_count,r->spell_count,r->ability_count,r->terrain_count,r->structure_count};
+        count=counts[st->tome_tab];
+    }
+    int n=count>(size_t)INT_MAX?INT_MAX:(int)count;
+    int max_scroll=n>rows?n-rows:0;
+    if (!u->drawing && u->wheel && u->mouse_valid && u->mouse_x>=x && u->mouse_x<x+list_w &&
+        u->mouse_y>=y+58 && u->mouse_y<y+bh-45) {
+        if (u->wheel>0) st->tome_scroll--;
+        else st->tome_scroll++;
+    }
+    if (aow_ui_button(u,(aow_rect_t){x+8,y+bh-50,32,20},"^")) st->tome_scroll--;
+    if (aow_ui_button(u,(aow_rect_t){x+44,y+bh-50,32,20},"v")) st->tome_scroll++;
+    if (st->tome_scroll<0) st->tome_scroll=0;
+    if (st->tome_scroll>max_scroll) st->tome_scroll=max_scroll;
+    if (st->tome_selected<0 || st->tome_selected>=n) st->tome_selected=0;
+    for (int i=0;i<rows && i<n-st->tome_scroll;i++) {
+        int j=st->tome_scroll+i; const char *name=NULL; char fallback[48];
+        if (st->tome_tab==0) name=r->units[j].name;
+        else if (st->tome_tab==3) name=r->terrains[j].label;
+        else if (st->tome_tab==4) name=r->structures[j].name;
+        else if (st->tome_tab==1) name=r->spells[j].description;
+        else name=r->abilities[j].description;
+        if (!name || !*name) { snprintf(fallback,sizeof fallback,"%s %d",tabs[st->tome_tab],j+1); name=fallback; }
+        if (aow_ui_button(u,(aow_rect_t){x+8,y+60+i*24,list_w,22},aow_ui_tr(s,name))) st->tome_selected=j;
+    }
+    if (n) {
+        int j=st->tome_selected, dx=x+list_w+20; char title[128], stats[192]; const char *desc=NULL, *name=NULL;
+        if (st->tome_tab==0) {
+            const aow_unit_def_t *d=&r->units[j]; name=d->name; desc=d->description;
+            snprintf(stats,sizeof stats,"HP %d  MP %d  AT %d  DF %d  DM %d  RS %d  Gold %d  Mana %d",d->stats.hp,d->stats.mp,d->stats.attack,d->stats.defense,d->stats.damage,d->stats.resistance,d->gold_cost,d->mana_cost);
+        } else if (st->tome_tab==1) {
+            const aow_spell_def_t *d=&r->spells[j]; desc=d->description;
+            snprintf(title,sizeof title,"Spell %d",d->id); name=title;
+            snprintf(stats,sizeof stats,"Sphere %d  Cast mana %d  Research %d  Upkeep %d",d->sphere,d->cast_cost,d->research_cost,d->upkeep);
+        } else if (st->tome_tab==2) {
+            const aow_ability_def_t *d=&r->abilities[j]; desc=d->description;
+            snprintf(title,sizeof title,"Ability %d",d->id); name=title;
+            snprintf(stats,sizeof stats,"ID %d  Value %d  Cost %d",d->id,d->value,d->cost);
+        } else {
+            const aow_terrain_def_t *d=st->tome_tab==3?&r->terrains[j]:&r->structures[j].map;
+            name=st->tome_tab==3?d->label:r->structures[j].name;
+            if (st->tome_tab==4) desc=r->structures[j].description;
+            snprintf(stats,sizeof stats,"ID %d  Kind %d  Movement %d  Category %u",d->resource.id,(int)d->kind,d->movement_cost,(unsigned)d->category);
+        }
+        aow_ui_draw_label(u,(aow_rect_t){dx,y+62,bw-list_w-30,30},aow_ui_tr(s,name?name:"Unnamed"),ink);
+        aow_ui_draw_label(u,(aow_rect_t){dx,y+96,bw-list_w-30,64},stats,ink);
+        if (desc) aow_ui_draw_label(u,(aow_rect_t){dx,y+164,bw-list_w-30,bh-220},aow_ui_tr(s,desc),ink);
+    }
+    if (aow_ui_button(u,(aow_rect_t){x+bw-90,y+bh-30,80,22},"Close")) st->tome_open=false;
+}
+
 static void do_strategic(aow_ui_session_t *s, bool draw)
 {
     if (!s || !s->has_sim) return;
@@ -827,7 +935,11 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     u->drawing=draw; u->interactive=!draw; u->item_count=0;
     bool was_paused=st->pause_menu_open;
     bool was_inspecting=st->inspect_open;
+    bool was_tome=st->tome_open;
     bool consumed_cancel=false;
+    if (!draw && st->tome_open && u->cancel) {
+        st->tome_open=false; u->cancel=false; consumed_cancel=true;
+    }
     if (!draw && st->inspect_open && u->cancel) {
         aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
         st->inspect_open=false; u->cancel=false; consumed_cancel=true;
@@ -838,7 +950,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (st->pause_menu_open) st->inspect_open=false;
         u->cancel=false;
     }
-    if (!draw && !st->pause_menu_open && !st->inspect_open && !consumed_cancel &&
+    if (!draw && !st->pause_menu_open && !st->inspect_open && !st->tome_open && !consumed_cancel &&
         st->show_minimap && u->right_clicked && s->sim.map.map_width && s->sim.map.map_height &&
         u->right_x>=st->minimap_rect.x && u->right_y>=st->minimap_rect.y &&
         u->right_x<st->minimap_rect.x+st->minimap_rect.w && u->right_y<st->minimap_rect.y+st->minimap_rect.h) {
@@ -851,7 +963,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         pan_center_hex(&s->renderer.camera,col,row,false);
         u->right_clicked=false;
     }
-    if (!draw && !st->pause_menu_open && !consumed_cancel && u->right_clicked &&
+    if (!draw && !st->pause_menu_open && !st->tome_open && !consumed_cancel && u->right_clicked &&
         u->right_x>=map_inner.x && u->right_x<map_inner.x+map_inner.w &&
         u->right_y>=map_inner.y && u->right_y<map_inner.y+map_inner.h) {
         int32_t col,row;
@@ -873,7 +985,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             (uint32_t)pos.x>=s->sim.map.levels[pos.level].width ||
             (uint32_t)pos.y>=s->sim.map.levels[pos.level].height) st->inspect_open=false;
     }
-    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open;
+    bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open || was_tome || st->tome_open;
     if (!draw && !block_background) {
         if (u->wheel && u->mouse_valid && u->mouse_x>=map_inner.x && u->mouse_y>=map_inner.y &&
             u->mouse_x<map_inner.x+map_inner.w && u->mouse_y<map_inner.y+map_inner.h) {
@@ -1320,15 +1432,64 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                     const aow_sim_stack_t *battle_stack = strategic_stack(s, s->sim.battle.defender.stack_id);
                     if (!battle_stack) battle_stack = strategic_stack(s, s->sim.battle.attacker.stack_id);
                     int32_t battle_layer = battle_stack ? battle_stack->level : (int32_t)s->sim.map.viewed_layer;
-                    const char *path = s->sim.battle.wall_type == AOW_WALL_STONE ? "TCMaps/CiyW2.HSM" :
-                                       s->sim.battle.wall_type == AOW_WALL_WOOD ? "TCMaps/CiyW1.HSM" :
-                                       battle_layer > 0 ? "TCMaps/CaveE000.hsm" : "TCMaps/Blank000.HSM";
-                    uint8_t *data = NULL;
-                    size_t size = 0;
-                    aow_map_t arena = {0};
-                    if (aow_vfs_read_file(s->vfs, path, SIZE_MAX, &data, &size, NULL) &&
-                        aow_map_load_hsm_memory(data, size, &arena)) {
-                        if (arena.level_count && arena.levels[0].hexes) {
+                    const char *path = "TCMaps/Blank000.HSM";
+                    const char *fallback = NULL;
+                    const aow_map_hex_t *hex = battle_stack ? aow_map_hex_at(&s->sim.map,
+                        battle_stack->x, battle_stack->y, battle_layer) : NULL;
+                    {
+                        const aow_map_structure_t *structure = hex && hex->structure_index >= 0 &&
+                            (size_t)hex->structure_index < s->sim.map.structure_count ?
+                            &s->sim.map.structures[hex->structure_index] : NULL;
+                        const char *name = structure ? structure->name : NULL;
+                        aow_structure_kind_t kind = structure ? structure->kind : AOW_STRUCTURE_OTHER;
+                        aow_wall_type_t walls = structure ? structure->walls : AOW_WALL_NONE;
+                        for (size_t i = 0; hex && i < s->sim.city_count; ++i) {
+                            const aow_sim_city_t *city = &s->sim.cities[i];
+                            if (city->x == battle_stack->x && city->y == battle_stack->y &&
+                                city->level == battle_layer) {
+                                walls = city->walls;
+                                kind = city->kind;
+                                if (city->name && *city->name) name = city->name;
+                                break;
+                            }
+                        }
+                        aow_wall_type_t battle_walls = s->sim.battle.wall_type != AOW_WALL_NONE ?
+                            s->sim.battle.wall_type : walls;
+                        if (battle_walls == AOW_WALL_STONE)
+                            path = "TCMaps/CiyW2.HSM";
+                        else if (battle_walls == AOW_WALL_WOOD)
+                            path = "TCMaps/CiyW1.HSM";
+                        else if (battle_layer > 0) {
+                            path = "TCMaps/CaveE000.hsm";
+                            fallback = "TCMaps/CaveN000.hsm";
+                        } else if (hex) {
+                            aow_hex_terrain_t terrain = strategic_terrain(hex, s->sim.rules);
+                            bool bridge = kind != AOW_STRUCTURE_CITY &&
+                                strategic_name_contains_word(name, "bridge");
+                            if (bridge)
+                                path = terrain == AOW_TERRAIN_LAVA ? "TCMaps/BrLaA000.hsm" :
+                                       terrain == AOW_TERRAIN_SNOW ? "TCMaps/BrIcA000.hsm" :
+                                       "TCMaps/BrWaA000.hsm";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "farm")) path = "TCMaps/Farmx000.hsm";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "inn")) path = "TCMaps/Innxx000.hsm";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "mine")) path = "TCMaps/Minex000.hsm";
+                            else if (kind != AOW_STRUCTURE_CITY && (strategic_name_contains_word(name, "ruin") || strategic_name_contains_word(name, "ruins"))) path = "TCMaps/eRuin000.HSM";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "dungeon")) path = "TCMaps/eDung000.HSM";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "crypt")) path = "TCMaps/eCrpt000.HSM";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "ziggurat")) path = "TCMaps/eZigg000.HSM";
+                            else if (kind != AOW_STRUCTURE_CITY && strategic_name_contains_word(name, "node")) path = "TCMaps/NodeA000.HSM";
+                        }
+                    }
+                    const char *paths[] = {path, fallback, "TCMaps/Blank000.HSM"};
+                    for (size_t attempt = 0; attempt < sizeof paths / sizeof paths[0]; ++attempt) {
+                        uint8_t *data = NULL;
+                        size_t size = 0;
+                        aow_map_t arena = {0};
+                        if (!paths[attempt]) continue;
+                        bool loaded = aow_vfs_read_file(s->vfs, paths[attempt], SIZE_MAX, &data, &size, NULL) &&
+                            aow_map_load_hsm_memory(data, size, &arena) &&
+                            arena.level_count && arena.levels[0].hexes;
+                        if (loaded) {
                             const aow_map_level_t *level = &arena.levels[0];
                             uint32_t height = level->height < AOW_SIM_TACTICAL_HEIGHT ? level->height : AOW_SIM_TACTICAL_HEIGHT;
                             uint32_t width = level->width < AOW_SIM_TACTICAL_WIDTH ? level->width : AOW_SIM_TACTICAL_WIDTH;
@@ -1337,9 +1498,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                                 s->sim.battle.terrain[y][x] = (uint8_t)level->hexes[(size_t)y * level->width + x].terrain_id;
                             s->sim.battle.has_map = true;
                         }
+                        aow_free(data);
+                        aow_map_free(&arena);
+                        if (loaded) break;
                     }
-                    aow_free(data);
-                    aow_map_free(&arena);
                 }
                 aow_ui_session_set_screen(s,AOW_SCREEN_TACTICAL);
             }
@@ -1473,6 +1635,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_ui_draw_panel(u,box,(aow_color_t){35,33,29,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],box,false);
         aow_color_t ink={246,235,201,255};
+        if (aow_ui_button(u,(aow_rect_t){x+pw-65,y+5,55,20},"Tome")) {
+            st->inspect_open=false; st->pause_menu_open=false; st->tome_open=true;
+        }
         char line[192];
         snprintf(line,sizeof line,"%s (%d, %d)",fog==AOW_FOG_SHROUD?"Unexplored":"Hex",pos.x,pos.y);
         aow_ui_draw_label(u,(aow_rect_t){x+12,y+12,pw-24,20},line,ink);
@@ -1544,6 +1709,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             st->inspect_open=false;
         }
     }
+    if (st->tome_open && (draw || was_tome)) strategic_tome(s,(int)w,(int)h);
     if (st->pause_menu_open) {
         int bw=220, bh=300;
         if (bw>(int)w-16) bw=(int)w-16;
@@ -1623,7 +1789,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     if (!draw) {
-        if (st->pause_menu_open || st->inspect_open) {
+        if (st->pause_menu_open || st->inspect_open || st->tome_open) {
             st->modal_fade += 0.20f;
             if (st->modal_fade > 1.0f) st->modal_fade = 1.0f;
         } else st->modal_fade = 0.0f;
@@ -1889,7 +2055,18 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     char buf[256];
     aow_color_t ink={255,240,200,255};
     unsigned enchantments=0;
-    for (uint64_t bits=p->enchantments;bits;bits>>=1) enchantments+=(unsigned)(bits & 1u);
+    if (p->active_global_spells.bits) {
+        size_t full_bytes=p->active_global_spells.bit_count/8u;
+        for (size_t b=0;b<full_bytes;b++)
+            for (unsigned bits=p->active_global_spells.bits[b];bits;bits>>=1) enchantments+=bits & 1u;
+        unsigned remaining=p->active_global_spells.bit_count%8u;
+        if (remaining)
+            for (unsigned bits=p->active_global_spells.bits[full_bytes] & ((1u<<remaining)-1u);bits;bits>>=1)
+                enchantments+=bits & 1u;
+    }
+    if (!enchantments && p->enchantments) {
+        for (uint64_t legacy=p->enchantments;legacy;legacy>>=1) enchantments+=(unsigned)(legacy & 1u);
+    }
     snprintf(buf,sizeof buf,"Mana %d   Casting Points %d/%d   Research Remaining %d   Active Enchantments %u",
              p->mana,p->casting_points,p->casting_limit,p->research_remaining,enchantments);
     aow_ui_draw_panel(u,(aow_rect_t){0,0,w,28},(aow_color_t){12,16,24,220});
@@ -1999,11 +2176,14 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
     static const char *const alignment[]={"Pure good","Good","Pure neutral","Neutral","Evil","Pure evil","None"};
     size_t count=s->sim.player_count<12?s->sim.player_count:12;
     size_t selected=s->diplomacy.index;
-    if (selected>=count || s->sim.players[selected].id==p->id) {
+    if (selected>=count || s->sim.players[selected].id==p->id ||
+        s->sim.players[selected].is_independent || !s->sim.players[selected].alive) {
         selected=0;
-        while (selected<count && s->sim.players[selected].id==p->id) selected++;
+        while (selected<count && (s->sim.players[selected].id==p->id ||
+               s->sim.players[selected].is_independent || !s->sim.players[selected].alive)) selected++;
+        s->diplomacy.index=selected;
     }
-    aow_rect_t list=detail_area(page,1,9,0,1);
+    aow_rect_t list=detail_area(page,1,5,0,1);
     list.w=list.w*2/3;
     aow_ui_list_begin(page.ui,list,(int)count,&s->diplomacy.scroll);
     for (size_t i=0;i<count;i++) {
@@ -2017,7 +2197,8 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         char buf[192];
         snprintf(buf,sizeof buf,"%s   %s   %s",other->name?other->name:"Player",
                  (unsigned)other->alignment<7?alignment[other->alignment]:"Unknown",state);
-        if (aow_ui_list_item(page.ui,(int)i,buf,i==selected) && other->id!=p->id) selected=i;
+        if (aow_ui_list_item(page.ui,(int)i,buf,i==selected) && other->id!=p->id &&
+            other->alive && !other->is_independent) selected=i;
     }
     if (!draw) s->diplomacy.index=selected;
     if (selected<count) {
@@ -2040,11 +2221,42 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         aow_rect_t badge_rect={card.x+12,card.y+145,card.w-24,28};
         aow_ui_draw_panel(page.ui,badge_rect,badge);
         aow_ui_draw_label(page.ui,badge_rect,state,(aow_color_t){255,245,220,255});
-        static const char *const labels[]={"Peace","Alliance","War"};
-        static const aow_diplomacy_t states[]={AOW_DIPLOMACY_PEACE,AOW_DIPLOMACY_ALLIANCE,AOW_DIPLOMACY_WAR};
-        for (int i=0;i<3;i++)
-            if (detail_button(page,10,i,3,labels[i]))
+        static const char *const labels[]={"Peace","War"};
+        static const aow_diplomacy_t states[]={AOW_DIPLOMACY_PEACE,AOW_DIPLOMACY_WAR};
+        for (int i=0;i<2;i++)
+            if (detail_button(page,10,i,2,labels[i]))
                 detail_command(s,AOW_CMD_DIPLO_SET_STATE,0,(uint32_t)s->sim.players[selected].id,states[i],0);
+        static const char *const offers[]={"Offer Peace","Offer Alliance","Send 50g","Send 25m"};
+        static const aow_diplo_offer_kind_t kinds[]={AOW_DIPLO_OFFER_PEACE,AOW_DIPLO_OFFER_ALLIANCE,
+            AOW_DIPLO_OFFER_TRIBUTE_GOLD,AOW_DIPLO_OFFER_TRIBUTE_MANA};
+        static const int amounts[]={0,0,50,25};
+        for (int i=0;i<4;i++)
+            if (detail_button(page,6,i,4,offers[i]))
+                detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,kinds[i],amounts[i]);
+    }
+    detail_label(page,7,"Incoming Proposals");
+    size_t incoming=0;
+    for (size_t i=0;i<s->sim.diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++)
+        if (s->sim.diplo_offers[i].pending && s->sim.diplo_offers[i].to_player==s->sim.active_player) incoming++;
+    aow_rect_t area=detail_area(page,8,2,0,1);
+    size_t row=0;
+    for (size_t i=0;i<s->sim.diplo_offer_count && i<AOW_SIM_DIPLO_OFFERS_MAX;i++) {
+        const aow_diplo_offer_t *offer=&s->sim.diplo_offers[i];
+        if (!offer->pending || offer->to_player!=s->sim.active_player) continue;
+        int top=area.y+(int)(row*(size_t)area.h/incoming);
+        int bottom=area.y+(int)((row+1)*(size_t)area.h/incoming);
+        int width=area.w/4;
+        char text[96];
+        static const char *const names[]={"Unknown","Peace","Alliance","Gold","Mana","Vassal"};
+        unsigned kind=(unsigned)offer->kind;
+        snprintf(text,sizeof text,"Player %d: %s (%d)",offer->from_player,
+                 kind<sizeof names/sizeof names[0]?names[kind]:names[0],offer->amount);
+        aow_ui_draw_label(page.ui,(aow_rect_t){area.x,top,width*2,bottom-top},text,(aow_color_t){255,240,200,255});
+        if (aow_ui_button(page.ui,(aow_rect_t){area.x+width*2,top,width-4,bottom-top},"Accept"))
+            detail_command(s,AOW_CMD_DIPLO_RESPOND,0,offer->id,0,1);
+        if (aow_ui_button(page.ui,(aow_rect_t){area.x+width*3,top,width-4,bottom-top},"Decline"))
+            detail_command(s,AOW_CMD_DIPLO_RESPOND,0,offer->id,0,0);
+        row++;
     }
     detail_back(s,page);
 }

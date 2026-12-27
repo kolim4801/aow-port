@@ -136,7 +136,10 @@ static void do_title(Session *s, bool draw)
                 (aow_rect_t){pan_x,0,crop_w,432}, (aow_rect_t){0,0,w,pano_h});
             aow_ui_draw_asset_slot(u, &s->assets[AOW_UI_ASSET_TITLE], 1,
                 (aow_rect_t){(w-logo_w)/2,h*10/480,logo_w,logo_h});
-            aow_ui_draw_text_shadowed(u, s->assets[AOW_UI_ASSET_FONT_SMALL].loaded ? &s->assets[AOW_UI_ASSET_FONT_SMALL].library : NULL, w-142, h-18, "Version: 1.36.0053", (aow_color_t){200,195,165,255});
+            const aow_ilb_t *font = s->assets[AOW_UI_ASSET_FONT_SMALL].loaded ? &s->assets[AOW_UI_ASSET_FONT_SMALL].library : NULL;
+            const char *ver = "Version: 1.36.0053";
+            int vx = w - aow_ui_measure_text(u, font, ver) - 16;
+            aow_ui_draw_text_shadowed(u, font, vx < 0 ? 0 : vx, h-22, ver, (aow_color_t){200,195,165,255});
             if (s->status_until_ms > aow_time_ms())
                 aow_ui_draw_text(u, 8, h-22, s->status, (aow_color_t){255,220,140,255});
         }
@@ -144,10 +147,14 @@ static void do_title(Session *s, bool draw)
         static const aow_ui_screen_t orb_screens[] = {AOW_SCREEN_SCENARIO,AOW_SCREEN_CAMPAIGN,
             AOW_SCREEN_RMG_SETUP,AOW_SCREEN_TITLE,AOW_SCREEN_TITLE};
         int orb_h = h * 125 / 480, orb_w = orb_h * 82 / 125;
+        int margin = w / 10;
+        if (orb_w > (w - 2 * margin) / 5) {
+            orb_w = (w - 2 * margin) / 5;
+            orb_h = orb_w * 125 / 82;
+        }
         int orb_y = h - orb_h - h * 18 / 480;
-        int span = w * 86 / 100, start_x = (w-span)/2, step = (span-orb_w)/4;
         for (int i = 0; i < 5; ++i) {
-            aow_rect_t orb = {start_x+i*step,orb_y,orb_w,orb_h};
+            aow_rect_t orb = {margin + i * (w - 2 * margin - orb_w) / 4,orb_y,orb_w,orb_h};
             bool hovered = u->mouse_valid && u->mouse_x >= orb.x && u->mouse_x < orb.x+orb.w &&
                 u->mouse_y >= orb.y && u->mouse_y < orb.y+orb.h;
             u->drawing = false;
@@ -301,6 +308,75 @@ static void briefing(Page p, const char *str, int *scroll)
         *scroll = line > lines ? line-lines : 0;
 }
 
+static void campaign_map(Page p, aow_rect_t map, aow_campaign_t *cam)
+{
+    if (!cam->node_count || map.w < 24 || map.h < 24) return;
+    int32_t minx = cam->nodes[0].map_x, maxx = minx, miny = cam->nodes[0].map_y, maxy = miny;
+    int x[AOW_CAM_MAX_NODES], y[AOW_CAM_MAX_NODES];
+    size_t count = cam->node_count < AOW_CAM_MAX_NODES ? cam->node_count : AOW_CAM_MAX_NODES;
+    for (size_t i = 1; i < count; ++i) {
+        if (cam->nodes[i].map_x < minx) minx = cam->nodes[i].map_x;
+        if (cam->nodes[i].map_x > maxx) maxx = cam->nodes[i].map_x;
+        if (cam->nodes[i].map_y < miny) miny = cam->nodes[i].map_y;
+        if (cam->nodes[i].map_y > maxy) maxy = cam->nodes[i].map_y;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        x[i] = map.x + 12 + (maxx == minx ? (map.w - 24) / 2 :
+            (int)(((int64_t)cam->nodes[i].map_x - minx) * (map.w - 24) / ((int64_t)maxx - minx)));
+        y[i] = map.y + 12 + (maxy == miny ? (map.h - 24) / 2 :
+            (int)(((int64_t)cam->nodes[i].map_y - miny) * (map.h - 24) / ((int64_t)maxy - miny)));
+    }
+    if (p.ui->drawing && p.ui->renderer) {
+        for (size_t i = 0; i < count; ++i) for (size_t j = 0; j < count; ++j) {
+            bool edge = cam->nodes[i].next_on_victory == cam->nodes[j].node_id;
+            for (size_t k = 0; k < cam->nodes[i].branch_count && k < AOW_CAM_MAX_BRANCHES; ++k)
+                if (cam->nodes[i].branch_targets[k] == cam->nodes[j].node_id) edge = true;
+            if (edge) aow_soft_line(&p.ui->renderer->framebuffer,x[i],y[i],x[j],y[j],(aow_color_t){184,153,95,255});
+        }
+        p.ui->renderer->sw_dirty = true;
+    }
+    const aow_campaign_node_t *current = aow_campaign_find_node(cam, cam->current_node_id);
+    size_t selected_idx = count;
+    for (size_t i = 0; i < count; ++i) {
+        bool visited = false, reachable = cam->nodes[i].node_id == cam->starting_node_id;
+        for (size_t j = 0; j < cam->visited_count; ++j) if (cam->visited_node_ids[j] == cam->nodes[i].node_id) visited = true;
+        if (current) {
+            if (current->next_on_victory == cam->nodes[i].node_id) reachable = true;
+            for (size_t j = 0; j < current->branch_count && j < AOW_CAM_MAX_BRANCHES; ++j)
+                if (current->branch_targets[j] == cam->nodes[i].node_id) reachable = true;
+        }
+        bool selected = cam->current_node_id == cam->nodes[i].node_id;
+        if (selected) { selected_idx = i; continue; }
+        aow_color_t color = visited ? (aow_color_t){230,185,55,255} :
+            reachable ? (aow_color_t){105,200,100,255} : (aow_color_t){75,70,65,255};
+        aow_rect_t marker = {x[i]-5,y[i]-5,11,11};
+        aow_ui_draw_panel(p.ui,marker,color);
+    }
+    if (selected_idx < count) {
+        aow_rect_t marker = {x[selected_idx]-5,y[selected_idx]-5,11,11};
+        aow_ui_draw_panel(p.ui,marker,(aow_color_t){255,245,(uint8_t)(150 + (aow_time_ms()/400 % 2)*80),255});
+    }
+    if (p.ui->interactive && !p.ui->modal_open && p.ui->clicked) {
+        size_t hits[AOW_CAM_MAX_NODES], hit_count = 0, pick = 0;
+        for (size_t i = 0; i < count; ++i) {
+            aow_rect_t marker = {x[i]-5,y[i]-5,11,11};
+            if (p.ui->click_x >= marker.x && p.ui->click_x < marker.x+marker.w &&
+                p.ui->click_y >= marker.y && p.ui->click_y < marker.y+marker.h)
+                hits[hit_count++] = i;
+        }
+        if (hit_count) {
+            for (size_t h = 0; h < hit_count; ++h) {
+                if (cam->nodes[hits[h]].node_id == cam->current_node_id) {
+                    pick = (h + 1) % hit_count;
+                    break;
+                }
+            }
+            cam->current_node_id = cam->nodes[hits[pick]].node_id;
+            p.ui->clicked = false;
+        }
+    }
+}
+
 static void do_campaign(Session *s, bool draw)
 {
     aow_ui_campaign_state_t *c = &s->campaign_ui;
@@ -321,22 +397,37 @@ static void do_campaign(Session *s, bool draw)
     aow_ui_campaign_entry_t *e = &c->entries[c->selected];
     aow_campaign_t *cam = &e->data;
     if (e->loaded) {
+        campaign_map(p,map,cam);
         label(p,8,2,4,cam->title ? cam->title : e->path);
         briefing(p,cam->description,&c->briefing_scroll);
         aow_ui_list_begin(p.ui,area(p,0,2,4,8),(int)cam->node_count,&c->node_scroll);
-        const char *file = NULL;
         for (size_t i = 0; i < cam->node_count; ++i) {
             aow_campaign_node_t *node = &cam->nodes[i];
             const char *name = node->title ? node->title : node->scenario_filename;
             if (aow_ui_list_item(p.ui,(int)i,name ? name : "Ending",cam->current_node_id == node->node_id))
                 cam->current_node_id = node->node_id;
-            if (cam->current_node_id == node->node_id) file = node->scenario_filename;
         }
+        const aow_campaign_node_t *selected_node = aow_campaign_find_node(cam,cam->current_node_id);
+        const char *file = selected_node ? selected_node->scenario_filename : NULL;
         if (button(p,0,10,6,"Launch Scenario")) {
             bool ok = false;
-            if (cam->current_node_id == cam->starting_node_id)
+            if (cam->current_node_id == cam->starting_node_id) {
                 ok = aow_ui_session_start_campaign(s,e->path);
-            else if (file) {
+                if (ok) {
+                    char *name = aow_strdup(e->path);
+                    if (name) {
+                        aow_free(s->campaign.filename);
+                        s->campaign.filename = name;
+                    }
+                    if (s->has_sim && s->sim.campaign.active) {
+                        char *sim_name = aow_strdup(e->path);
+                        if (sim_name) {
+                            aow_free(s->sim.campaign.filename);
+                            s->sim.campaign.filename = sim_name;
+                        }
+                    }
+                }
+            } else if (file) {
                 const char *dirs[] = {"","Scenario/Campaign/","Campaign/","Scenario/"};
                 for (int i = 0; i < 4 && !ok; ++i) {
                     char path[1024];
@@ -346,6 +437,18 @@ static void do_campaign(Session *s, bool draw)
             }
             if (!ok) notice(s,"Scenario unavailable");
             return;
+        }
+        const aow_campaign_session_t *active = (s->has_sim && s->sim.campaign.active) ?
+            &s->sim.campaign : &s->campaign;
+        bool matches_active = active->active && active->filename && e->path &&
+            SDL_strcasecmp(active->filename, e->path) == 0;
+        if (matches_active && (active->transfer_points > 0 ||
+            active->selected_hero_count || active->selected_item_count)) {
+            char summary[128];
+            snprintf(summary,sizeof summary,"Carryover: %zu heroes, %zu items, %d/%d pts",
+                     active->selected_hero_count,active->selected_item_count,
+                     active->transfer_points_spent,active->transfer_points);
+            label(p,0,11,12,summary);
         }
     } else label(p,0,2,12,"Campaign unavailable");
     back(p);

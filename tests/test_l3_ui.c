@@ -298,6 +298,21 @@ static bool flow(Session *s)
     CHECK(game(s));
     for (int i = AOW_SCREEN_TITLE; i <= AOW_SCREEN_STRATEGIC; ++i)
         CHECK(screen(s, (aow_ui_screen_t)i));
+    s->strategic.tome_open = true;
+    for (int tab = 0; tab < 5; ++tab) {
+        s->strategic.tome_tab = tab;
+        aow_ui_strategic_update(s);
+        aow_ui_strategic_render(s);
+    }
+    s->ui.cancel = true;
+    aow_ui_strategic_update(s);
+    CHECK(!s->strategic.tome_open);
+    s->ui.cancel = false;
+    if (s->sim.hex_overlays && s->sim.hex_count > 0) {
+        s->sim.hex_overlays[0] = AOW_HEX_OV_ICE;
+        aow_ui_strategic_render(s);
+        s->sim.hex_overlays[0] = AOW_HEX_OV_NONE;
+    }
     CHECK(s->sim.map.viewed_layer == 0);
     for (unsigned layer = 1; layer <= 2; ++layer) {
         CHECK(action(s, AOW_INPUT_ACTION_TOGGLE_LAYER, AOW_INPUT_SOURCE_KBM));
@@ -317,6 +332,35 @@ static bool flow(Session *s)
     CHECK(screen(s, AOW_SCREEN_TACTICAL) && frame(s) && s->sim.battle.active);
     aow_tactical_battle_t *b = &s->sim.battle;
     CHECK(b->attacker.unit_count && b->defender.unit_count && b->log_count < AOW_SIM_COMBAT_LOG_MAX);
+    b->wall_max_hp_grid[0][0]=10;
+    b->wall_hp_grid[0][0]=0;
+    CHECK(aow_ui_session_render(s));
+    aow_sim_pos_t origin=b->active_side?b->defender.positions[b->active_unit_index]:b->attacker.positions[b->active_unit_index];
+    aow_hex_t neighbor=aow_hex_neighbor((aow_hex_t){origin.x,origin.y},0);
+    double hx,hy;
+    aow_camera_hex_to_screen(&s->renderer.camera,neighbor.x,neighbor.y,&hx,&hy);
+    s->ui.mouse_valid=true; s->ui.mouse_x=(int32_t)hx; s->ui.mouse_y=(int32_t)hy;
+    aow_ui_tactical_update(s);
+    if (neighbor.x>=0 && neighbor.x<AOW_SIM_TACTICAL_WIDTH && neighbor.y>=0 && neighbor.y<AOW_SIM_TACTICAL_HEIGHT && hy>=66 && hy<(double)s->renderer.framebuffer.height-116) {
+        aow_sim_path_t p={0};
+        if (aow_sim_combat_find_path(&s->sim,s->tactical.unit_id,(aow_sim_pos_t){neighbor.x,neighbor.y,0},&p) && p.count)
+            CHECK(s->tactical.hover_path_valid);
+        aow_free(p.steps);
+    }
+    s->ui.clicked=true; s->ui.click_x=(int32_t)s->renderer.framebuffer.width/3+5;
+    s->ui.click_y=(int32_t)s->renderer.framebuffer.height-20;
+    aow_ui_tactical_update(s);
+    CHECK(s->tactical.spell_picker_open);
+    s->ui.clicked=false; s->ui.cancel=true; aow_ui_tactical_update(s);
+    CHECK(!s->tactical.spell_picker_open);
+    s->ui.cancel=false;
+    aow_camera_hex_to_screen(&s->renderer.camera,origin.x,origin.y,&hx,&hy);
+    if (hy>=66 && hy<(double)s->renderer.framebuffer.height-116) {
+        s->ui.right_clicked=true; s->ui.right_x=(int32_t)hx; s->ui.right_y=(int32_t)hy;
+        aow_ui_tactical_update(s); CHECK(s->tactical.inspect_open);
+        s->ui.right_clicked=false; s->ui.cancel=true; aow_ui_tactical_update(s);
+        CHECK(!s->tactical.inspect_open); s->ui.cancel=false;
+    }
     b->log[b->log_count++] = (aow_combat_log_entry_t){.round=b->round,
         .actor_id=b->attacker.unit_ids[0], .target_id=b->defender.unit_ids[0],
         .value=5, .event=AOW_CMD_TACTICAL_ATTACK};

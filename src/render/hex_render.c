@@ -97,6 +97,22 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
     hex->has_flags = load_library(vfs, "Images/Flags.ilb", &hex->flags);
     hex->has_font = load_library(vfs, "Int/Fonts/Age10tb.ILB", &hex->font);
     if (hex->has_font) (void)aow_ilb_font_prepare(&hex->font);
+    {
+        static const char *const paths_overlay[7] = {
+            NULL, "Images/IceHex.ILB", "Images/EARTHHEX.ILB", NULL,
+            "Images/GND_HOLY.ILB", "Images/GNDUHOLY.ILB", "Images/GND_POIS.ILB"
+        };
+        const char *key;
+        for (i = 1; i < 7; ++i) if (paths_overlay[i]) {
+            key = aow_hex_renderer_ensure_sprite(hex, paths_overlay[i], UINT32_MAX);
+            if (key) (void)snprintf(hex->terraform_keys[i], sizeof hex->terraform_keys[i], "%s", key);
+        }
+        for (i = 0; i < 8; ++i) {
+            key = aow_hex_renderer_ensure_sprite(hex, "Images/Effects/Enchant.ILB", (uint32_t)i);
+            if (!key) key = aow_hex_renderer_ensure_sprite(hex, "Images/Effects/Enchant.ILB", UINT32_MAX);
+            if (key) (void)snprintf(hex->enchant_keys[i], sizeof hex->enchant_keys[i], "%s", key);
+        }
+    }
     return true;
 }
 
@@ -330,7 +346,7 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
         !c->road_arm_keys[0] && !c->road_arm_keys[1] && !c->road_arm_keys[2] &&
         !c->road_arm_keys[3] && !c->road_arm_keys[4] && !c->road_arm_keys[5]) return;
     if (pass == DRAW_OBJECTS && !c->overlay_sprite_key && !c->structure_sprite_key &&
-        c->feature == AOW_FEATURE_NONE &&
+        c->feature == AOW_FEATURE_NONE && !c->enchanted &&
         !(c->flags & (AOW_CELL_FLAG_GATEWAY_UP | AOW_CELL_FLAG_GATEWAY_DOWN))) return;
     double x, y, w = proj->w, h = proj->h;
     double terrain_bleed = cam->zoom != 1.0 ? 3.0 : 0.0;
@@ -407,7 +423,7 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
             tint.a = 64;
             if (sp) sprite_center(r, sp, x, y, w, h * 34.0 / 32.0, tint);
         }
-        return;
+        goto terrain_overlay;
     }
     sp = c->terrain_sprite_key ? aow_sprite_cache_get(&r->cache, c->terrain_sprite_key) : NULL;
     if (!sp && (unsigned)c->terrain <= AOW_TERRAIN_LAVA && hex->has_terrain[c->terrain] &&
@@ -422,6 +438,19 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
         sprite_center(r, sp, x, y, w + terrain_bleed, h + terrain_bleed, tint);
     } else {
         aow_soft_draw_hex(s, x, y, w, h, shade(base, 0.8), base);
+    }
+terrain_overlay:
+    if (c->terraform_overlay > 0 && c->terraform_overlay <= 6) {
+        static const aow_color_t colors[7] = {
+            {0, 0, 0, 0}, {155, 220, 255, 80}, {190, 150, 90, 70},
+            {80, 195, 95, 55}, {245, 230, 130, 75}, {110, 45, 130, 80},
+            {95, 190, 55, 75}
+        };
+        const char *key = hex->terraform_keys[c->terraform_overlay];
+        sp = *key ? aow_sprite_cache_get(&r->cache, key) : NULL;
+        if (sp) sprite_center(r, sp, x, y, w, h, shade(white, dim ? 0.55 : 1.0));
+        else aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){0, 0, 0, 0},
+                               shade(colors[c->terraform_overlay], dim ? 0.55 : 1.0));
     }
     return;
 draw_roads:
@@ -517,6 +546,24 @@ feature_done:;
         line(s, x, y - d * h * 0.08, x, y + d * h * 0.13, marker);
         line(s, x, y + d * h * 0.13, x - w * 0.08, y + d * h * 0.05, marker);
         line(s, x, y + d * h * 0.13, x + w * 0.08, y + d * h * 0.05, marker);
+    }
+    if (c->enchanted) {
+        uint32_t frame = (map->water_anim_frame + (uint32_t)col * 3u + (uint32_t)row * 7u) % 8u;
+        const char *key = hex->enchant_keys[frame];
+        sp = *key ? aow_sprite_cache_get(&r->cache, key) : NULL;
+        if (sp) {
+            sprite_center(r, sp, x, y, sp->surface.width * cam->zoom,
+                          sp->surface.height * cam->zoom, tint);
+        } else {
+            static const double dx[4] = {-0.20, 0.16, -0.08, 0.23};
+            static const double dy[4] = {-0.16, -0.10, 0.14, 0.12};
+            for (unsigned i = 0; i < 4; ++i) {
+                aow_color_t glint = {255, 220, 105, (uint8_t)(100u + ((frame + i * 2u) % 8u) * 20u)};
+                glint = shade(glint, dim ? 0.55 : 1.0);
+                aow_soft_fill_rect(s, (aow_rect_t){clamp_i32(x + w * dx[i]),
+                    clamp_i32(y + h * dy[i]), 2, 2}, glint);
+            }
+        }
     }
 }
 
