@@ -649,8 +649,7 @@ bool aow_ui_modal(aow_ui_ctx_t *c, const char *message)
 
 void aow_ui_tooltip(aow_ui_ctx_t *c, aow_rect_t r, const char *text)
 {
-    if (!c->modal_open && text && (hover(c, r) ||
-        (!c->mouse_valid && c->item_count > 0 && c->focus == c->item_count - 1))) {
+    if (!c->modal_open && text && c->mouse_valid && hover(c, r)) {
         c->tooltip[0] = 0;
         append_text(c->tooltip, sizeof c->tooltip, text);
     }
