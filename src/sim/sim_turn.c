@@ -212,8 +212,18 @@ static aow_sim_pos_t pos(const aow_sim_stack_t *st)
 { return (aow_sim_pos_t){st->x,st->y,st->level}; }
 static int32_t mp(const aow_sim_t *s,const aow_sim_stack_t *st)
 { int32_t m=INT32_MAX; for(size_t i=0;i<st->unit_count;i++) { uint32_t n=st->unit_indices[i]; if(n<s->unit_count && s->units[n].hp>0 && s->units[n].mp<m) m=s->units[n].mp; } return m==INT32_MAX?0:m; }
+static int32_t hex_dir_between(int32_t fx, int32_t fy, int32_t tx, int32_t ty)
+{
+    for (int d = 0; d < 6; ++d) {
+        aow_hex_t nb = aow_hex_neighbor((aow_hex_t){fx, fy}, (aow_hex_direction_t)d);
+        if (nb.x == tx && nb.y == ty) return d;
+    }
+    if (tx < fx) return ty < fy ? AOW_HEX_NW : AOW_HEX_SW;
+    if (tx > fx) return ty < fy ? AOW_HEX_NE : AOW_HEX_SE;
+    return ty < fy ? AOW_HEX_N : AOW_HEX_S;
+}
 static void move_stack(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_pos_t p,int32_t cost)
-{ st->x=p.x; st->y=p.y; st->level=p.level; for(size_t i=0;i<st->unit_count;i++) { uint32_t n=st->unit_indices[i]; if(n<s->unit_count) { aow_sim_unit_t *u=&s->units[n]; u->x=p.x; u->y=p.y; u->level=p.level; if(u->hp>0) u->mp-=cost; u->moved=true; } } }
+{ int32_t dir=-1; if(p.x!=st->x || p.y!=st->y) dir=hex_dir_between(st->x,st->y,p.x,p.y); st->x=p.x; st->y=p.y; st->level=p.level; for(size_t i=0;i<st->unit_count;i++) { uint32_t n=st->unit_indices[i]; if(n<s->unit_count) { aow_sim_unit_t *u=&s->units[n]; u->x=p.x; u->y=p.y; u->level=p.level; if(dir>=0) u->facing=dir; if(u->hp>0) u->mp-=cost; u->moved=true; } } }
 static void owner(aow_sim_t *s,aow_sim_city_t *c,int32_t id)
 { c->owner=id; if(c->structure_index<s->map.structure_count) s->map.structures[c->structure_index].owner_player=(uint8_t)id; }
 static uint8_t city_relation_tier(const aow_sim_t *s, const aow_sim_city_t *c)

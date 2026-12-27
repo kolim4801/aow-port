@@ -691,7 +691,8 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             .hp_pips=(uint8_t)(hp>8?8:hp),.hp_max=8,.mp_pips=(uint8_t)(mp>8?8:mp),.mp_max=8,
             .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key_anim(s, lead, anim, (uint32_t)s->frame_count),
             .race_id=(uint8_t)(race < 0 ? 0 : race > UINT8_MAX ? UINT8_MAX : race),
-            .is_leader=lead && lead->is_leader};
+            .is_leader=lead && lead->is_leader,
+            .flip_x=lead && (lead->facing == AOW_HEX_SW || lead->facing == AOW_HEX_NW)};
         if (ui->move_anim_active && st->id == ui->move_anim_stack_id) {
             float u = 1.0f - ui->move_anim_t;
             double inv = (double)(u * u * u);

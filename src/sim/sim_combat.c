@@ -228,6 +228,16 @@ static int tile_index(aow_sim_pos_t p)
     return p.y * AOW_SIM_TACTICAL_WIDTH + p.x;
 }
 
+static int32_t hex_dir_between(int32_t fx, int32_t fy, int32_t tx, int32_t ty)
+{
+    for (int d = 0; d < 6; ++d) {
+        aow_hex_t nb = aow_hex_neighbor((aow_hex_t){fx, fy}, (aow_hex_direction_t)d);
+        if (nb.x == tx && nb.y == ty) return d;
+    }
+    if (tx < fx) return ty < fy ? AOW_HEX_NW : AOW_HEX_SW;
+    if (tx > fx) return ty < fy ? AOW_HEX_NE : AOW_HEX_SE;
+    return ty < fy ? AOW_HEX_N : AOW_HEX_S;
+}
 static aow_sim_pos_t tile_pos(int index)
 {
     return (aow_sim_pos_t){index % AOW_SIM_TACTICAL_WIDTH, index / AOW_SIM_TACTICAL_WIDTH, 0};
@@ -1108,6 +1118,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 int hit = damage(s, &ec, a, 0); if (hit > 0) award(s, e, a->hp <= 0 ? 20 : 5);
             }
             if(a->hp<=0) break;
+            if(next.x!=cur.x || next.y!=cur.y) a->facing=hex_dir_between(cur.x,cur.y,next.x,next.y);
             a->mp -= step_mp_cost(tile_cost(b,next,land,water,walls), a->tactical_status);
             cur=next; a->moved=true; ++value;
         }
@@ -1132,6 +1143,8 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         if(attack_wall) {
             uint64_t wdist = aow_hex_distance((aow_hex_t){ap->x, ap->y}, (aow_hex_t){wall.x, wall.y});
             if (wdist > 1 && s->rules && !ranged_ability(s, a, wdist) && !is_ranged_siege(s, a)) return false;
+            if (wall.x != ap->x || wall.y != ap->y)
+                a->facing = hex_dir_between(ap->x, ap->y, wall.x, wall.y);
             bool siege = is_siege_attacker(s, a);
             int32_t wdmg = siege ? clamp_int32((int64_t)a->stats.damage + 4) :
                 (a->stats.damage > 1 ? a->stats.damage / 2 : 1);
@@ -1147,6 +1160,8 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         else {
             if(!d || d->hp<=0 || as==ds) return false;
             uint64_t dist=aow_hex_distance((aow_hex_t){ap->x,ap->y},(aow_hex_t){dp->x,dp->y}); if(!dist) return false;
+            if (dp->x != ap->x || dp->y != ap->y)
+                a->facing = hex_dir_between(ap->x, ap->y, dp->x, dp->y);
             aow_combatant_t ac=build_combatant(s,a,a->guarding,a->moved), dc=build_combatant(s,d,d->guarding,d->moved);
             if(dist==1 && cmd->argument!=2) {
                 aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1]; size_t n=team(b,as,list); bool flank=false;

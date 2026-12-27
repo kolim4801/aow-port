@@ -148,7 +148,7 @@ typedef struct {
     aow_hex_layer_t layer;
     uint32_t owner, flags;
     const char *sprite_key;
-    bool selected, is_leader;
+    bool selected, is_leader, flip_x;
     uint8_t race_id;
     uint8_t hp_pips, hp_max, mp_pips, mp_max, stack_count; /* Pips 0..8, stack 1..8. */
 } aow_hex_render_unit_t;

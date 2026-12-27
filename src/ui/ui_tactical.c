@@ -213,6 +213,7 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
             .col=f->pos.x,.row=f->pos.y,.owner=(uint32_t)u->owner,.selected=f==a,
             .race_id=(uint8_t)(race<0?0:race>UINT8_MAX?UINT8_MAX:race),
             .is_leader=u->is_leader || u->hero_index>=0,
+            .flip_x=u->facing==AOW_HEX_SW || u->facing==AOW_HEX_NW,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
             .hp_max=8,.mp_max=8,.stack_count=1,
             .sprite_key=resolve_unit_sprite_key_anim(s, u, anim, (uint32_t)s->frame_count)};

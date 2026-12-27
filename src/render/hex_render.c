@@ -378,6 +378,54 @@ static void sprite_center(aow_renderer_t *r, aow_sprite_t *sprite, double x, dou
     aow_renderer_draw_sprite(r, sprite, dst, tint);
 }
 
+static void sprite_center_flip(aow_renderer_t *r, aow_sprite_t *sprite, double x, double y,
+                               double w, double h, aow_color_t tint)
+{
+    if (!r || !sprite || !sprite->surface.rgba || !sprite->surface.width || !sprite->surface.height ||
+        !r->framebuffer.rgba) return;
+    aow_rect_t dst = {clamp_i32(floor(x - w / 2) + r->viewport.x), clamp_i32(floor(y - h / 2) + r->viewport.y),
+                      clamp_i32(fmax(1.0, ceil(w))), clamp_i32(fmax(1.0, ceil(h)))};
+    int32_t vx0 = r->viewport.x, vy0 = r->viewport.y;
+    int32_t vx1 = vx0 + r->viewport.w, vy1 = vy0 + r->viewport.h;
+    if (vx0 < 0) vx0 = 0;
+    if (vy0 < 0) vy0 = 0;
+    if (vx1 > (int32_t)r->framebuffer.width) vx1 = (int32_t)r->framebuffer.width;
+    if (vy1 > (int32_t)r->framebuffer.height) vy1 = (int32_t)r->framebuffer.height;
+    int32_t x0 = dst.x < vx0 ? vx0 : dst.x;
+    int32_t y0 = dst.y < vy0 ? vy0 : dst.y;
+    int32_t x1 = dst.x + dst.w > vx1 ? vx1 : dst.x + dst.w;
+    int32_t y1 = dst.y + dst.h > vy1 ? vy1 : dst.y + dst.h;
+    if (x0 >= x1 || y0 >= y1 || dst.w <= 0 || dst.h <= 0) return;
+    const aow_surface_t *src = &sprite->surface;
+    for (int32_t dy = y0; dy < y1; ++dy) {
+        uint32_t sy = (uint32_t)(((int64_t)(dy - dst.y) * src->height) / dst.h);
+        if (sy >= src->height) sy = src->height - 1u;
+        const uint8_t *srow = src->rgba + (size_t)sy * src->stride;
+        uint8_t *drow = r->framebuffer.rgba + (size_t)dy * r->framebuffer.stride;
+        for (int32_t dx = x0; dx < x1; ++dx) {
+            uint32_t sx = (uint32_t)(((int64_t)(dst.w - 1 - (dx - dst.x)) * src->width) / dst.w);
+            if (sx >= src->width) sx = src->width - 1u;
+            const uint8_t *sp = srow + (size_t)sx * 4u;
+            uint32_t sa = ((uint32_t)sp[3] * tint.a + 127u) / 255u;
+            if (!sa) continue;
+            uint8_t *dp = drow + (size_t)dx * 4u;
+            uint32_t sr = ((uint32_t)sp[0] * tint.r + 127u) / 255u;
+            uint32_t sg = ((uint32_t)sp[1] * tint.g + 127u) / 255u;
+            uint32_t sb = ((uint32_t)sp[2] * tint.b + 127u) / 255u;
+            if (sa == 255u) {
+                dp[0] = (uint8_t)sr; dp[1] = (uint8_t)sg; dp[2] = (uint8_t)sb; dp[3] = 255u;
+            } else {
+                uint32_t ia = 255u - sa;
+                dp[0] = (uint8_t)((sr * sa + dp[0] * ia + 127u) / 255u);
+                dp[1] = (uint8_t)((sg * sa + dp[1] * ia + 127u) / 255u);
+                dp[2] = (uint8_t)((sb * sa + dp[2] * ia + 127u) / 255u);
+                dp[3] = (uint8_t)(sa + (dp[3] * ia + 127u) / 255u);
+            }
+        }
+    }
+    r->sw_dirty = true;
+}
+
 typedef struct {
     double w, h, col_step, row_step, half_row, origin_x, origin_y;
 } hex_proj_t;
@@ -771,7 +819,10 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         }
         sp = u->sprite_key ? aow_sprite_cache_get(&hex->renderer->cache, u->sprite_key) : NULL;
         if (sp) {
-            sprite_center(hex->renderer, sp, x, y - h * 0.52, w * 1.35, h * 2.0, (aow_color_t){255, 255, 255, 255});
+            if (u->flip_x)
+                sprite_center_flip(hex->renderer, sp, x, y - h * 0.52, w * 1.35, h * 2.0, (aow_color_t){255, 255, 255, 255});
+            else
+                sprite_center(hex->renderer, sp, x, y - h * 0.52, w * 1.35, h * 2.0, (aow_color_t){255, 255, 255, 255});
         }
         else {
             aow_soft_draw_hex(s, x, y - h * 0.1, w * 0.48, h * 0.58, (aow_color_t){220, 220, 210, 255}, banner);
