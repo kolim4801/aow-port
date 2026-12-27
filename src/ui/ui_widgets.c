@@ -520,6 +520,7 @@ void aow_ui_list_begin(aow_ui_ctx_t *c, aow_rect_t r, int count, int *scroll)
 {
     count = bound(count, 0, INT32_MAX - c->item_count);
     c->list_rect = r;
+    c->list_count = count;
     c->list_rows = bound(r.h / aow_ui_scaled(c, 24), 0, count);
     c->list_base = reserve_items(c, c->list_rows ? count : 0);
     int limit = count - c->list_rows;
@@ -538,6 +539,20 @@ void aow_ui_list_begin(aow_ui_ctx_t *c, aow_rect_t r, int count, int *scroll)
     }
     c->list_first = first;
     aow_ui_draw_panel(c, r, dark);
+    if (paint(c) && count > c->list_rows && c->list_rows > 0 && r.w > 12 && r.h > 4) {
+        const int sb_w = 6;
+        aow_rect_t track = {r.x + r.w - sb_w - 1, r.y + 1, sb_w, r.h - 2};
+        int thumb_h = bound((int64_t)track.h * c->list_rows / count,
+                            track.h < 12 ? track.h : 12, track.h);
+        int max_travel = track.h - thumb_h;
+        int thumb_y = bound((int64_t)track.y + (limit > 0 ?
+                            (int64_t)max_travel * first / limit : 0),
+                            track.y, track.y + max_travel);
+        aow_rect_t thumb = {track.x, thumb_y, track.w, thumb_h};
+        aow_renderer_fill_rect(c->renderer, track, (aow_color_t){18, 16, 12, 220});
+        aow_renderer_fill_rect(c->renderer, thumb, (aow_color_t){184, 152, 84, 240});
+        aow_soft_stroke_rect(&c->renderer->framebuffer, thumb, (aow_color_t){210, 185, 125, 255});
+    }
 }
 
 bool aow_ui_list_item(aow_ui_ctx_t *c, int index, const char *label, bool selected)
@@ -546,9 +561,16 @@ bool aow_ui_list_item(aow_ui_ctx_t *c, int index, const char *label, bool select
     aow_rect_t r = c->list_rect;
     r.h = aow_ui_scaled(c, 24);
     r.y += (index - c->list_first) * r.h;
+    if (c->list_count > c->list_rows && c->list_rows > 0 && r.w > 12) r.w -= 8;
     int id = c->list_base + index;
     bool hit = activate(c, id, r);
-    face(c, id, r, label, selected);
+    if (paint(c)) {
+        bool hot = !c->modal_open && (c->focus == id || hover(c, r));
+        aow_ui_draw_panel(c, r, hot || selected ? active : dark);
+        if (!c->modal_open && !selected && hover(c, r))
+            aow_renderer_fill_rect(c->renderer, r, (aow_color_t){255, 235, 170, 24});
+        aow_ui_draw_label(c, r, label, hot ? gold : ink);
+    }
     return hit;
 }
 

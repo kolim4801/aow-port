@@ -89,7 +89,7 @@ typedef struct {
     char text_input[AOW_INPUT_TEXT_CAPACITY];
     char tooltip[192];
     aow_rect_t list_rect;
-    int list_first, list_rows, list_base;
+    int list_first, list_rows, list_base, list_count;
 } aow_ui_ctx_t;
 
 /* Feed resolved actions before begin. When forwarding SDL events, use
