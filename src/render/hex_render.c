@@ -13,6 +13,17 @@ static const aow_color_t owners[] = {
     {90, 195, 195, 255}, {210, 210, 210, 255}
 };
 
+void aow_render_hex_neighbor(int32_t col, int32_t row, unsigned dir, int32_t *out_col, int32_t *out_row)
+{
+    static const int dx[6] = {0, 1, 1, 0, -1, -1};
+    static const int dy[2][6] = {{-1, -1, 0, 1, 0, -1}, {-1, 0, 1, 1, 1, 0}};
+    if (dir >= 6) { *out_col = col; *out_row = row; return; }
+    int64_t next_col = (int64_t)col + dx[dir];
+    int64_t next_row = (int64_t)row + dy[col & 1][dir];
+    *out_col = (int32_t)(next_col < INT32_MIN ? INT32_MIN : next_col > INT32_MAX ? INT32_MAX : next_col);
+    *out_row = (int32_t)(next_row < INT32_MIN ? INT32_MIN : next_row > INT32_MAX ? INT32_MAX : next_row);
+}
+
 static aow_color_t shade(aow_color_t c, double f)
 {
     c.r = (uint8_t)fmin(255.0, c.r * f);
@@ -70,6 +81,7 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
         hex->has_terrain[i] = load_library(vfs, terrain_paths[i], &hex->terrain[i]);
     hex->has_earth = load_library(vfs, "Images/EARTHHEX.ILB", &hex->earth);
     hex->has_water = load_library(vfs, "Images/Waterhex.ILB", &hex->water);
+    hex->has_hextrans = load_library(vfs, "Images/HEXTRANS.ILB", &hex->hextrans);
     for (i = 0; i < sizeof feature_paths / sizeof feature_paths[0]; ++i)
         if (feature_paths[i]) hex->has_features[i] = load_library(vfs, feature_paths[i], &hex->features[i]);
     for (i = 0; i < 4; ++i) hex->has_cities[i] = load_library(vfs, paths[i], &hex->cities[i]);
@@ -86,6 +98,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
     size_t i;
     if (!hex) return;
     aow_ilb_free(&hex->earth); aow_ilb_free(&hex->water);
+    aow_ilb_free(&hex->hextrans);
     for (i = 0; i <= AOW_TERRAIN_LAVA; ++i) aow_ilb_free(&hex->terrain[i]);
     for (i = 0; i < 7; ++i) aow_ilb_free(&hex->features[i]);
     aow_ilb_free(&hex->shields); aow_ilb_free(&hex->flags); aow_ilb_free(&hex->font);
@@ -266,7 +279,7 @@ static void sprite_center(aow_renderer_t *r, aow_sprite_t *sprite, double x, dou
     aow_renderer_draw_sprite(r, sprite, dst, tint);
 }
 
-typedef enum { DRAW_TERRAIN, DRAW_ROADS, DRAW_OBJECTS } draw_cell_pass_t;
+typedef enum { DRAW_TERRAIN, DRAW_TRANSITIONS, DRAW_ROADS, DRAW_OBJECTS } draw_cell_pass_t;
 
 static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                       const aow_camera_t *cam, int32_t col, int32_t row, draw_cell_pass_t pass)
@@ -293,6 +306,32 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     if (map->active_layer == AOW_LAYER_DEEP_CAVES) { tint.r = (uint8_t)(tint.r * 0.75); tint.g = (uint8_t)(tint.g * 0.77); tint.b = (uint8_t)(tint.b * 0.88); }
     if (pass == DRAW_OBJECTS) goto draw_objects;
     if (pass == DRAW_ROADS) goto draw_roads;
+    if (pass == DRAW_TRANSITIONS) {
+        if (hex->has_hextrans && (c->terrain == AOW_TERRAIN_WATER || c->terrain == AOW_TERRAIN_LAVA)) {
+            for (unsigned d = 0; d < 6; ++d) {
+                int32_t nx, ny;
+                uint32_t base_index = 0;
+                aow_render_hex_neighbor(col, row, d, &nx, &ny);
+                const aow_hex_render_cell_t *n = cell_at(map, nx, ny);
+                if (!n || shrouded(map, n) || n->terrain == AOW_TERRAIN_WATER || n->terrain == AOW_TERRAIN_LAVA) continue;
+                if (c->terrain == AOW_TERRAIN_LAVA) base_index = 144;
+                else if (map->active_layer != AOW_LAYER_SURFACE) base_index = 160;
+                else switch (n->terrain) {
+                    case AOW_TERRAIN_GRASS: base_index = 16; break;
+                    case AOW_TERRAIN_DESERT: base_index = 32; break;
+                    case AOW_TERRAIN_SNOW: base_index = 48; break;
+                    case AOW_TERRAIN_PLAINS: base_index = 64; break;
+                    case AOW_TERRAIN_WASTELAND: base_index = 80; break;
+                    default: break;
+                }
+                if (base_index + d < hex->hextrans.slot_count) {
+                    sp = slot(r, &hex->hextrans, "hex-trans", base_index + d);
+                    if (sp) sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint);
+                }
+            }
+        }
+        return;
+    }
     sp = c->terrain_sprite_key ? aow_sprite_cache_get(&r->cache, c->terrain_sprite_key) : NULL;
     if (!sp && (unsigned)c->terrain <= AOW_TERRAIN_LAVA && hex->has_terrain[c->terrain] &&
         hex->terrain[c->terrain].slot_count) {
@@ -315,10 +354,15 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     }
     return;
 draw_roads:
-    sp = c->road_sprite_key ? aow_sprite_cache_get(&r->cache, c->road_sprite_key) : NULL;
-    if (sp) sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint);
+    ; bool road_drawn = false;
+    for (unsigned d = 0; d < 6; ++d) {
+        sp = c->road_arm_keys[d] ? aow_sprite_cache_get(&r->cache, c->road_arm_keys[d]) : NULL;
+        if (sp) { sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint); road_drawn = true; }
+    }
+    sp = !road_drawn && c->road_sprite_key ? aow_sprite_cache_get(&r->cache, c->road_sprite_key) : NULL;
+    if (sp) { sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint); road_drawn = true; }
     if (c->flags & AOW_CELL_FLAG_RIVER) { aow_color_t river = shade((aow_color_t){48, 130, 195, 255}, dim ? 0.55 : 1); river.a = 180; line(s, x - w * 0.35, y - h * 0.15, x + w * 0.35, y + h * 0.15, river); }
-    if (!sp && (c->flags & AOW_CELL_FLAG_ROAD)) { aow_color_t road = shade((aow_color_t){195, 165, 115, 255}, dim ? 0.55 : 1); road.a = 180; line(s, x - w * 0.35, y + h * 0.15, x + w * 0.35, y - h * 0.15, road); }
+    if (!road_drawn && (c->flags & AOW_CELL_FLAG_ROAD)) { aow_color_t road = shade((aow_color_t){195, 165, 115, 255}, dim ? 0.55 : 1); road.a = 180; line(s, x - w * 0.35, y + h * 0.15, x + w * 0.35, y - h * 0.15, road); }
     if (c->flags & AOW_CELL_FLAG_BRIDGE) { aow_color_t bridge = shade((aow_color_t){120, 75, 43, 255}, dim ? 0.55 : 1); bridge.a = 180; line(s, x - w * 0.12, y + h * 0.09, x + w * 0.12, y - h * 0.09, bridge); }
     if (map->show_grid) aow_soft_draw_hex(s, x, y, w, h, (aow_color_t){20, 25, 20, 180}, (aow_color_t){0, 0, 0, 0});
     return;
@@ -419,6 +463,8 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
     }
     for (row = b.min_row; row <= b.max_row; ++row)
         for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_TERRAIN);
+    for (row = b.min_row; row <= b.max_row; ++row)
+        for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_TRANSITIONS);
     for (row = b.min_row; row <= b.max_row; ++row)
         for (col = b.min_col; col <= b.max_col; ++col) draw_cell(hex, map, camera, col, row, DRAW_ROADS);
     for (row = b.min_row; row <= b.max_row; ++row)

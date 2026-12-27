@@ -286,9 +286,16 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
     aow_sim_player_t *player = strategic_player(s);
     size_t layer_count = sim->map.level_count < AOW_LAYER_COUNT ? sim->map.level_count : AOW_LAYER_COUNT;
     for (size_t l = 0; l < AOW_LAYER_COUNT; ++l) {
+        uint8_t *city_grid = cells && l < layer_count ? aow_calloc(cells, 1) : NULL;
         if (cells) memset(ui->map.layers[l], 0, cells * sizeof *ui->map.layers[l]);
         if (l >= layer_count) continue;
         aow_map_level_t *level = &sim->map.levels[l];
+        for (size_t c = 0; city_grid && c < sim->city_count; ++c) {
+            const aow_sim_city_t *site = &sim->cities[c];
+            if (site->kind == AOW_STRUCTURE_CITY && !site->razed && site->level == (int32_t)l &&
+                site->x >= 0 && site->y >= 0 && (uint32_t)site->x < ui->map.width && (uint32_t)site->y < ui->map.height)
+                city_grid[(size_t)site->y * ui->map.width + (size_t)site->x] = true;
+        }
         for (uint32_t y = 0; y < level->height && y < ui->map.height; ++y) {
             for (uint32_t x = 0; x < level->width && x < ui->map.width; ++x) {
                 size_t idx = (size_t)y * ui->map.width + x;
@@ -298,19 +305,33 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 dst->terrain = strategic_terrain(src, sim->rules);
                 dst->terrain_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, terrain, "terrain", UINT32_MAX);
                 if (src->road_id > 0) {
-                    static const int dx[] = {-1, 1, 0, 0}, dy[] = {0, 0, -1, 1};
-                    uint32_t direction = UINT32_MAX;
-                    unsigned neighbors = 0;
-                    for (size_t d = 0; d < 4; ++d) {
-                        int64_t nx = (int64_t)x + dx[d], ny = (int64_t)y + dy[d];
-                        if (nx >= 0 && ny >= 0 && nx < level->width && ny < level->height &&
-                            level->hexes[(size_t)ny * level->width + (size_t)nx].road_id > 0) {
-                            direction = (uint32_t)d;
-                            ++neighbors;
+                    const aow_terrain_def_t *rdef = terrain_by_kind(sim->rules, src->road_id, AOW_MAP_ROAD, AOW_MAP_BRIDGE);
+                    unsigned mask = 0, road_mask = 0;
+                    for (unsigned d = 0; d < 6; ++d) {
+                        int32_t nx, ny;
+                        aow_render_hex_neighbor((int32_t)x, (int32_t)y, d, &nx, &ny);
+                        if (nx >= 0 && ny >= 0 && (uint32_t)nx < level->width && (uint32_t)ny < level->height &&
+                            (uint32_t)nx < ui->map.width && (uint32_t)ny < ui->map.height) {
+                            const aow_map_hex_t *n = &level->hexes[(size_t)ny * level->width + (size_t)nx];
+                            if (n->road_id > 0 || (n->road_mask & 7u)) road_mask |= 1u << d;
+                            if ((road_mask & (1u << d)) ||
+                                (city_grid && city_grid[(size_t)ny * ui->map.width + (size_t)nx])) mask |= 1u << d;
                         }
                     }
-                    dst->road_sprite_key = ensure_map_obj_sprite(&s->hex_renderer,
-                        terrain_by_kind(sim->rules, src->road_id, AOW_MAP_ROAD, AOW_MAP_BRIDGE), "road", neighbors == 1 ? direction + 1 : 1);
+                    if (rdef && rdef->kind == AOW_MAP_ROAD) {
+                        for (unsigned d = 0; d < 6; ++d)
+                            if (mask & (1u << d)) dst->road_arm_keys[d] = ensure_map_obj_sprite(&s->hex_renderer, rdef, "road", d + 1);
+                        if (!mask) dst->road_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, rdef, "road", 7);
+                    } else if (rdef && rdef->kind == AOW_MAP_BRIDGE) {
+                        unsigned d = 0;
+                        while (d < 3 && (road_mask & ((1u << d) | (1u << (d + 3)))) !=
+                                            ((1u << d) | (1u << (d + 3)))) ++d;
+                        if (d == 3) {
+                            d = 0;
+                            while (d < 6 && !(mask & (1u << d))) ++d;
+                        }
+                        dst->road_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, rdef, "road", d < 6 ? d % 3 + 1 : 1);
+                    }
                 }
                 if (src->overlay_class_id)
                     dst->overlay_sprite_key = ensure_map_obj_sprite(&s->hex_renderer,
@@ -375,6 +396,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 }
             }
         }
+        aow_free(city_grid);
     }
     if (sim->stack_count > ui->render_unit_cap) {
         aow_hex_render_unit_t *p = aow_realloc(ui->render_units, sim->stack_count * sizeof *p);

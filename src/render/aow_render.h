@@ -137,6 +137,7 @@ typedef struct {
     uint32_t variant, owner, flags;
     uint8_t elevation;
     const char *terrain_sprite_key, *road_sprite_key, *overlay_sprite_key, *structure_sprite_key;
+    const char *road_arm_keys[6];
 } aow_hex_render_cell_t;
 typedef struct {
     int32_t col, row;
@@ -204,12 +205,13 @@ typedef struct {
     aow_renderer_t *renderer;
     aow_vfs_t *vfs;
     aow_ilb_t terrain[AOW_TERRAIN_LAVA + 1], features[7];
-    aow_ilb_t earth, water, city, flags, font, shields;
+    aow_ilb_t earth, water, city, flags, font, shields, hextrans;
     aow_ilb_t cities[4];
     struct aow_hex_extra_lib { char *path; aow_ilb_t lib; } *extra_libs;
     size_t extra_lib_count, extra_lib_cap;
     bool has_terrain[AOW_TERRAIN_LAVA + 1], has_features[7];
     bool has_earth, has_water, has_city, has_flags, has_font, has_shields, has_cities[4];
+    bool has_hextrans;
 } aow_hex_renderer_t;
 
 bool aow_crt_mode_parse(const char *text, aow_crt_mode_t *out);
@@ -284,6 +286,7 @@ bool aow_renderer_screenshot(aow_renderer_t *renderer, const char *path);
 const aow_render_telemetry_t *aow_renderer_telemetry(const aow_renderer_t *renderer);
 
 bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, aow_vfs_t *vfs);
+void aow_render_hex_neighbor(int32_t col, int32_t row, unsigned dir, int32_t *out_col, int32_t *out_row);
 void aow_hex_renderer_destroy(aow_hex_renderer_t *hex);
 const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *ilb_path, uint32_t slot_index);
 const char *aow_hex_renderer_ensure_inline_sprite(aow_hex_renderer_t *hex,

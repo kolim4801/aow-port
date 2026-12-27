@@ -80,6 +80,17 @@ static bool test_camera_pan_zoom_culling(void)
     double x, y, sx, sy, x0, y0, z, ix, iy, iz;
     int32_t col2, row2;
     const double zooms[] = {0.5, 2.5, 4.0};
+    static const int offsets[2][6][2] = {
+        {{0,-1},{1,-1},{1,0},{0,1},{-1,0},{-1,-1}},
+        {{0,-1},{1,0},{1,1},{0,1},{-1,1},{-1,0}}
+    };
+    for (int32_t col = 4; col <= 5; ++col) for (unsigned d = 0; d < 6; ++d) {
+        int32_t nx, ny, back_x, back_y;
+        aow_render_hex_neighbor(col, 4, d, &nx, &ny);
+        CHECK(nx == col + offsets[col & 1][d][0] && ny == 4 + offsets[col & 1][d][1]);
+        aow_render_hex_neighbor(nx, ny, (d + 3) % 6, &back_x, &back_y);
+        CHECK(back_x == col && back_y == 4);
+    }
     aow_camera_init(&cam, 640, 480, 0.1);
     CHECK(cam.zoom == 0.5);
     aow_camera_zoom_at(&cam, 9.0, 100, 150, true); CHECK(cam.zoom == 4.0);
@@ -320,8 +331,12 @@ static bool test_owner_corpus_1080p(void)
     cfg.crt_mode = AOW_CRT_APERTURE; cfg.ui_scale_percent = 125; cfg.sprite_cache_budget_bytes = 32u * 1024u * 1024u;
     cfg.screenshot_dir = temp_dir; cfg.vsync = false;
     CHECK_CLEAN(aow_renderer_init(&r, &cfg) && aow_hex_renderer_init(&hex, &r, vfs));
-    CHECK_CLEAN(hex.earth.slot_count > 0 && hex.water.slot_count > 0 && hex.city.slot_count > 0 && hex.flags.slot_count > 0 && hex.font.slot_count > 0);
+    CHECK_CLEAN(hex.earth.slot_count > 0 && hex.water.slot_count > 0 && hex.city.slot_count > 0 && hex.flags.slot_count > 0 && hex.font.slot_count > 0 && hex.hextrans.slot_count > 0);
     make_map(&map, cells, 32, 24); aow_camera_pan_to(&r.camera, -40, -40, true);
+    cells[0][2 + 2 * 32].terrain = AOW_TERRAIN_WATER;
+    cells[0][2 + 2 * 32].fog = AOW_FOG_VISIBLE;
+    cells[0][2 + 1 * 32].terrain = AOW_TERRAIN_GRASS;
+    cells[0][2 + 1 * 32].fog = AOW_FOG_VISIBLE;
     CHECK_CLEAN(clock_gettime(CLOCK_MONOTONIC, &start) == 0 && draw_map(&r, &hex, &map) && clock_gettime(CLOCK_MONOTONIC, &end) == 0);
     ms = (end.tv_sec - start.tv_sec) * 1000.0 + (end.tv_nsec - start.tv_nsec) / 1000000.0;
     rss = aow_render_current_rss_bytes(); CHECK_CLEAN(rss > 0 && rss < 128u * 1024u * 1024u);
