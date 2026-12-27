@@ -167,8 +167,10 @@ static bool movement(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_player_t *p,aow_si
         move_stack(s,st,to,cost); visit(s,st,p);
     } aow_free(path.steps); aow_sim_update_vision(s); return true;
 }
+static const aow_item_def_t *item_def(const aow_sim_t *s,int32_t id)
+{ if(id<0 || !s->rules) return NULL; for(size_t i=0;i<s->rules->item_count;i++) if(s->rules->items[i].id==id) return &s->rules->items[i]; return NULL; }
 static aow_unit_stats_t item_bonus(const aow_sim_t *s,int32_t id)
-{ if(id<0) return (aow_unit_stats_t){0}; if(s->rules) for(size_t i=0;i<s->rules->item_count;i++) if(s->rules->items[i].id==id) return s->rules->items[i].bonuses; return (aow_unit_stats_t){.attack=1,.defense=1}; }
+{ const aow_item_def_t *d=item_def(s,id); return d ? d->bonuses : (aow_unit_stats_t){0}; }
 static void apply_bonus(aow_sim_unit_t *u,aow_unit_stats_t b,int sign)
 { u->stats.attack+=sign*b.attack; u->stats.defense+=sign*b.defense; u->stats.damage+=sign*b.damage; u->stats.resistance+=sign*b.resistance; u->stats.hp+=sign*b.hp; u->stats.mp+=sign*b.mp; u->max_hp+=sign*b.hp; u->max_mp+=sign*b.mp; if(u->hp>u->max_hp) u->hp=u->max_hp; if(u->mp>u->max_mp) u->mp=u->max_mp; }
 static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
@@ -235,6 +237,11 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
     case AOW_CMD_HERO_UPGRADE_STAT: { if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count) return false; aow_sim_hero_t *h=&s->heroes[u->hero_index]; aow_unit_stats_t costs=aow_hero_stat_upgrade_costs(); int32_t *v=NULL,cost=0,limit=10; switch(cmd->value) { case 0:v=&u->stats.attack;cost=costs.attack;break; case 1:v=&u->stats.defense;cost=costs.defense;break; case 2:v=&u->stats.damage;cost=costs.damage;break; case 3:v=&u->stats.resistance;cost=costs.resistance;break; case 4:v=&u->stats.hp;cost=costs.hp;limit=30;break; case 5:v=&u->stats.mp;cost=costs.mp;limit=50;break; default:return false; } if(*v>=limit || h->skill_points<cost) return false; if(*v<0) *v=0; ++*v; h->skill_points-=cost; if(cmd->value==4) { u->max_hp++; u->hp++; } if(cmd->value==5) { u->max_mp++; u->mp++; } return true; }
     case AOW_CMD_HERO_EQUIP_ITEM: {
         if(!u || u->owner!=p->id || u->hero_index<0 || (size_t)u->hero_index>=s->hero_count || cmd->argument<0 || cmd->argument>=AOW_SIM_EQUIPMENT_SLOTS) return false;
+        if(cmd->value>=0) {
+            static const aow_item_slot_t equip_slots[AOW_SIM_EQUIPMENT_SLOTS]={AOW_ITEM_HEAD,AOW_ITEM_BODY,AOW_ITEM_WEAPON,AOW_ITEM_SHIELD,AOW_ITEM_RING,AOW_ITEM_RING};
+            const aow_item_def_t *d=item_def(s,cmd->value);
+            if(d && d->slot!=(int32_t)equip_slots[cmd->argument]) return false;
+        }
         aow_sim_hero_t *h=&s->heroes[u->hero_index];
         int32_t prev=h->equipment[cmd->argument];
         if(prev==cmd->value) return true;

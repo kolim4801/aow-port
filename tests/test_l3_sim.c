@@ -191,6 +191,7 @@ static void test_strategic_turn_economy_magic_diplomacy_heroes(void)
     cmd.kind = AOW_CMD_HERO_EQUIP_ITEM;
     aow_sim_hero_t *hero = &sim.heroes[sim.units[0].hero_index];
     rules.items[0].bonuses.attack = 3;
+    rules.items[0].slot = AOW_ITEM_HEAD;
     aow_unit_stats_t base = sim.units[0].stats;
     cmd.value = 3;
     cmd.argument = 0;
@@ -198,9 +199,16 @@ static void test_strategic_turn_economy_magic_diplomacy_heroes(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(hero->equipment[0] == 3);
     aow_unit_stats_t with_a = sim.units[0].stats;
-    CHECK(with_a.attack == base.attack + 1);
+    CHECK(with_a.attack == base.attack && with_a.defense == base.defense);
     hero->backpack[1] = 0;
     cmd.value = 0;
+    cmd.argument = 2;
+    aow_sim_hero_t before_mismatch = *hero;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(memcmp(hero->equipment, before_mismatch.equipment, sizeof hero->equipment) == 0);
+    CHECK(memcmp(hero->backpack, before_mismatch.backpack, sizeof hero->backpack) == 0);
+    CHECK(memcmp(&sim.units[0].stats, &with_a, sizeof with_a) == 0);
+    cmd.argument = 0;
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(hero->equipment[0] == 0 && hero->backpack[1] == 3);
     aow_unit_stats_t with_b = sim.units[0].stats;
