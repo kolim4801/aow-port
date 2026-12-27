@@ -4,6 +4,7 @@
 #include "platform/aow_platform.h"
 #include "vfs/aow_vfs.h"
 #include <inttypes.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -615,6 +616,14 @@ static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint
     }
 }
 
+static void pan_center_hex(aow_camera_t *cam, int32_t col, int32_t row, bool instant)
+{
+    double wx, wy, z = instant ? cam->zoom : cam->target_zoom;
+    aow_camera_hex_to_world(cam, col, row, &wx, &wy);
+    aow_camera_pan_to(cam, wx - cam->viewport_w / (2.0 * z),
+                      wy - cam->viewport_h / (2.0 * z), instant);
+}
+
 static void do_strategic(aow_ui_session_t *s, bool draw)
 {
     if (!s || !s->has_sim) return;
@@ -691,6 +700,17 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             (uint32_t)pos.y>=s->sim.map.levels[pos.level].height) st->inspect_open=false;
     }
     bool block_background=was_paused || st->pause_menu_open || was_inspecting || st->inspect_open;
+    if (!draw && !block_background) {
+        if (u->wheel && u->mouse_valid && u->mouse_x>=map_inner.x && u->mouse_y>=map_inner.y &&
+            u->mouse_x<map_inner.x+map_inner.w && u->mouse_y<map_inner.y+map_inner.h) {
+            aow_camera_t *cam=&s->renderer.camera;
+            double next_zoom=cam->target_zoom * pow(1.15, u->wheel);
+            aow_camera_zoom_at(cam, next_zoom, (double)u->mouse_x, (double)u->mouse_y, false);
+        }
+        if (u->direction_x || u->direction_y)
+            aow_camera_pan(&s->renderer.camera, (double)u->direction_x * 96.0 / s->renderer.camera.zoom,
+                           (double)u->direction_y * 96.0 / s->renderer.camera.zoom, false);
+    }
     bool saved_modal=u->modal_open;
     if (block_background) u->modal_open=true;
     st->minimap_rect=(aow_rect_t){wm_rect.x+22,wm_rect.y+38,side_w-44,wm_h-84};
@@ -799,12 +819,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             if (aow_ui_button(u,r,"")) {
                 if (ev->kind==AOW_SIM_EV_RESEARCH_DONE) aow_ui_session_set_screen(s,AOW_SCREEN_SPELLBOOK);
                 if (ev->x>=0 && ev->y>=0 && ev->level>=0 && ev->level<s->sim.map.level_count && ev->level<AOW_MAP_MAX_LEVELS) {
-                    double x,y;
                     s->sim.map.viewed_layer=(uint8_t)ev->level;
                     aow_ui_session_sync_music_cue(s);
                     st->selection=(aow_sim_pos_t){ev->x,ev->y,ev->level};
-                    aow_camera_hex_to_world(&s->renderer.camera,ev->x,ev->y,&x,&y);
-                    aow_camera_pan_to(&s->renderer.camera,x,y,true);
+                    pan_center_hex(&s->renderer.camera,ev->x,ev->y,false);
                 }
             }
             if (draw) {
@@ -895,7 +913,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         for (size_t i=0;i<s->sim.stack_count;i++) if (s->sim.stacks[i].id==st->stack_id) { start=i+1; break; }
         for (size_t i=0;i<s->sim.stack_count;i++) {
             aow_sim_stack_t *next=&s->sim.stacks[(start+i)%s->sim.stack_count];
-            if (next->owner==s->sim.active_player) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; break; }
+            if (next->owner==s->sim.active_player) { st->stack_id=next->id; st->selection=(aow_sim_pos_t){next->x,next->y,next->level}; if (next->level>=0 && next->level<s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)next->level; aow_ui_session_sync_music_cue(s); pan_center_hex(&s->renderer.camera,next->x,next->y,false); break; }
         }
     }
     if (draw && tb->loaded && !aow_ui_draw_asset_slot(u,tb,u->down?4:3,next_rect))
@@ -958,9 +976,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if ((uint32_t)col>=s->sim.map.map_width) col=(int32_t)s->sim.map.map_width-1;
         if (row<0) row=0;
         if ((uint32_t)row>=s->sim.map.map_height) row=(int32_t)s->sim.map.map_height-1;
-        double x,y;
-        aow_camera_hex_to_world(&s->renderer.camera,col,row,&x,&y);
-        aow_camera_pan_to(&s->renderer.camera,x,y,true);
+        pan_center_hex(&s->renderer.camera,col,row,true);
     } else if (!draw && !block_background && u->clicked && u->click_x>=map_inner.x && u->click_x<map_inner.x+map_inner.w &&
                u->click_y>=map_inner.y && u->click_y<map_inner.y+map_inner.h) {
         int32_t col,row;

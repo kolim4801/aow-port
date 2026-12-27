@@ -3,6 +3,7 @@
 #include "ui/aow_ui.h"
 #include "platform/aow_platform.h"
 #include <SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -71,6 +72,31 @@ static bool layer_switcher(Session *s)
         CHECK(s->sim.map.viewed_layer < layers);
     }
     s->sim.map.level_count = 3;
+    return true;
+}
+
+static bool wheel_zoom(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    aow_ui_ctx_end(&s->ui);
+    aow_camera_t *cam = &s->renderer.camera;
+    cam->zoom = cam->target_zoom = 1.0;
+    s->ui.mouse_valid = true;
+    s->ui.mouse_x = cam->viewport_x + cam->viewport_w / 2;
+    s->ui.mouse_y = cam->viewport_y + cam->viewport_h / 2;
+    s->ui.wheel = 2;
+    aow_ui_strategic_update(s);
+    CHECK(fabs(cam->target_zoom - 1.15 * 1.15) < 1e-9 && cam->zoom == 1.0);
+    s->ui.wheel = 100;
+    aow_ui_strategic_update(s);
+    CHECK(cam->target_zoom == 4.0 && cam->zoom == 1.0);
+    s->ui.wheel = -100;
+    aow_ui_strategic_update(s);
+    CHECK(cam->target_zoom == 0.5 && cam->zoom == 1.0);
+    s->ui.mouse_x = 0;
+    s->ui.wheel = 1;
+    aow_ui_strategic_update(s);
+    CHECK(cam->target_zoom == 0.5);
     return true;
 }
 
@@ -403,13 +429,15 @@ static bool corpus(Session *s)
     aow_camera_t expected = s->renderer.camera;
     double wx, wy;
     aow_camera_hex_to_world(&expected, (int32_t)s->sim.map.map_width - 1, (int32_t)s->sim.map.map_height - 1, &wx, &wy);
-    aow_camera_pan_to(&expected, wx, wy, true);
+    aow_camera_pan_to(&expected, wx - expected.viewport_w / (2.0 * expected.zoom),
+                      wy - expected.viewport_h / (2.0 * expected.zoom), true);
     aow_ui_strategic_update(s);
     CHECK(s->renderer.camera.target_x == expected.target_x && s->renderer.camera.target_y == expected.target_y);
     s->ui.mouse_x = s->strategic.minimap_rect.x;
     s->ui.mouse_y = s->strategic.minimap_rect.y;
     aow_camera_hex_to_world(&expected, 0, 0, &wx, &wy);
-    aow_camera_pan_to(&expected, wx, wy, true);
+    aow_camera_pan_to(&expected, wx - expected.viewport_w / (2.0 * expected.zoom),
+                      wy - expected.viewport_h / (2.0 * expected.zoom), true);
     aow_ui_strategic_update(s);
     CHECK(s->renderer.camera.target_x == expected.target_x && s->renderer.camera.target_y == expected.target_y);
     s->ui.down = false;
@@ -507,6 +535,7 @@ static bool suite(const char *root, const char *capture)
     cfg.ai_hook = (aow_ui_ai_hook_t){count_turn, count_turn, &calls};
     CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, layer_switcher, NULL));
+    CHECK(run(&cfg, wheel_zoom, NULL));
     CHECK(run(&cfg, move_glide, NULL));
     CHECK(run(&cfg, flow, NULL));
     CHECK(remove(capture) == 0);
