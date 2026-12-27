@@ -63,6 +63,8 @@ static bool render(const aow_ilb_t *lib, const image_t *im, const canvas_t *dst)
     bool rle = im->class_id == AOW_ILB_CLASS_RLE8 || im->class_id == AOW_ILB_CLASS_RLE16 ||
                im->class_id == AOW_ILB_CLASS_TRANSPARENT_RLE16;
     bool indexed = im->pixel_format == AOW_ILB_PIXEL_INDEX8;
+    bool six = im->pixel_format == AOW_ILB_PIXEL_RGB565;
+    bool sprite16 = im->class_id == AOW_ILB_CLASS_SPRITE16;
     unsigned step = indexed ? 1 : 2;
     unsigned key = im->color_key & (indexed ? 255u : 65535u);
     unsigned alpha = im->class_id == AOW_ILB_CLASS_TRANSPARENT_RLE16 ||
@@ -80,6 +82,9 @@ static bool render(const aow_ilb_t *lib, const image_t *im, const canvas_t *dst)
     int64_t ox = (int64_t)im->shift_x + im->crop_x;
     int64_t oy = (int64_t)im->shift_y + im->crop_y;
     for (size_t y = 0; y < h; ++y) {
+        int64_t dy = oy + (int64_t)y + (dst ? dst->y : 0);
+        uint8_t *dst_row = (dst && dy >= 0 && dy < dst->height) ?
+                           dst->data + (size_t)dy * dst->stride : NULL;
         size_t end = size;
         if (rle) {
             if (size - pos < 4) return false;
@@ -91,10 +96,16 @@ static bool render(const aow_ilb_t *lib, const image_t *im, const canvas_t *dst)
         for (size_t x = 0; x < w;) {
             if (mask) {
                 uint32_t word = le32(data + y * row + x / 32 * 4);
-                if (word & (UINT32_C(0x80000000) >> (x % 32))) {
+                if (dst_row && (word & (UINT32_C(0x80000000) >> (x % 32)))) {
                     bool shadow = im->class_id == AOW_ILB_CLASS_SHADOW;
                     unsigned c = shadow ? 0 : 255;
-                    blend(dst, ox + (int64_t)x, oy + (int64_t)y, c, c, c, shadow ? 128 : 255);
+                    int64_t dx = ox + (int64_t)x + dst->x;
+                    if (shadow) {
+                        blend(dst, ox + (int64_t)x, oy + (int64_t)y, c, c, c, 128);
+                    } else if (dx >= 0 && dx < dst->width) {
+                        uint8_t *p = dst_row + (size_t)dx * 4;
+                        p[0] = p[1] = p[2] = p[3] = 255;
+                    }
                 }
                 ++x;
                 continue;
@@ -110,17 +121,26 @@ static bool render(const aow_ilb_t *lib, const image_t *im, const canvas_t *dst)
                 x += run / step;
                 continue;
             }
-            if (dst && !(im->class_id == AOW_ILB_CLASS_SPRITE16 && value == key)) {
-                int64_t dx = ox + (int64_t)x, dy = oy + (int64_t)y;
+            if (dst_row && !(sprite16 && value == key)) {
+                int64_t dx = ox + (int64_t)x + dst->x;
+                unsigned r, g, b;
                 if (indexed) {
                     const uint8_t *rgb = palette->entries[value];
-                    blend(dst, dx, dy, rgb[0], rgb[1], rgb[2], 255);
+                    r = rgb[0]; g = rgb[1]; b = rgb[2];
                 } else {
-                    bool six = im->pixel_format == AOW_ILB_PIXEL_RGB565;
-                    unsigned g = (value >> 5) & (six ? 63u : 31u);
-                    unsigned r = (value >> (six ? 11 : 10)) & 31u;
-                    blend(dst, dx, dy, expand5(r), six ? (g << 2) | (g >> 4) : expand5(g),
-                          expand5(value & 31u), alpha);
+                    g = (value >> 5) & (six ? 63u : 31u);
+                    r = expand5((value >> (six ? 11 : 10)) & 31u);
+                    g = six ? (g << 2) | (g >> 4) : expand5(g);
+                    b = expand5(value & 31u);
+                }
+                if (indexed || alpha == 255) {
+                    if (dx >= 0 && dx < dst->width) {
+                        uint8_t *p = dst_row + (size_t)dx * 4;
+                        p[0] = (uint8_t)r; p[1] = (uint8_t)g;
+                        p[2] = (uint8_t)b; p[3] = 255;
+                    }
+                } else {
+                    blend(dst, ox + (int64_t)x, oy + (int64_t)y, r, g, b, alpha);
                 }
             }
             ++x;
