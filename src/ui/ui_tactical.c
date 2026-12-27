@@ -647,7 +647,13 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
                 if (length>0) { s->tactical.lunge_unit_id=actor->id; s->tactical.lunge_dx=(float)((tx-x)/length*0.35*s->renderer.camera.hex_w); s->tactical.lunge_dy=(float)((ty-y)/length*0.35*s->renderer.camera.hex_w); s->tactical.lunge_frames=8; }
                 break;
             }
-            aow_ui_session_play_ui_sfx(s,argument ? "Sfx/Attack/Arrow01.WAV" : "Sfx/Attack/A_Sword1.WAV");
+            const char *sfx=argument ? "Sfx/Attack/Arrow01.WAV" : "Sfx/Attack/A_Sword1.WAV";
+            if (argument==1 || argument==3) {
+                if (s->vfs && aow_vfs_exists(s->vfs,"Sfx/Attack/Catapult.WAV")) sfx="Sfx/Attack/Catapult.WAV";
+                else if (s->vfs && aow_vfs_exists(s->vfs,"Sfx/Attack/Cannon.WAV")) sfx="Sfx/Attack/Cannon.WAV";
+                else sfx="Sfx/Attack/A_Sword1.WAV";
+            }
+            aow_ui_session_play_ui_sfx(s,sfx);
         } else if (kind==AOW_CMD_TACTICAL_CAST) {
             s->tactical.pending_cast_valid=true;
             s->tactical.pending_cast_actor_id=cmd.actor_id;
@@ -655,7 +661,23 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
             s->tactical.pending_cast_spell_id=cmd.value;
             s->tactical.pending_cast_pos=cmd.destination;
             s->tactical.selected_spell_id=0;
-            aow_ui_session_play_ui_sfx(s,"Sfx/Attack/Magic01.WAV");
+            const char *sfx="Sfx/Attack/Magic01.WAV";
+            const aow_spell_def_t *cast_sp=NULL;
+            if (sim->rules) for (size_t i=0;i<sim->rules->spell_count;i++)
+                if (sim->rules->spells[i].id==cmd.value) { cast_sp=&sim->rules->spells[i]; break; }
+            const char *sn=cast_sp && cast_sp->description?cast_sp->description:"";
+            if (text_contains_ci(sn,"fire") || text_contains_ci(sn,"hellfire")) sfx="Sfx/Attack/Firebs.WAV";
+            else if (text_contains_ci(sn,"ice") || text_contains_ci(sn,"freeze") || text_contains_ci(sn,"hail")) sfx="Sfx/Attack/Ice.WAV";
+            else if (text_contains_ci(sn,"lightning") || text_contains_ci(sn,"storm")) sfx="Sfx/Attack/Lightng.WAV";
+            else if (text_contains_ci(sn,"earthquake") || text_contains_ci(sn,"stone")) sfx="Sfx/Attack/Earth.WAV";
+            else if (text_contains_ci(sn,"charm")) sfx="Sfx/Attack/Charm.WAV";
+            else if (text_contains_ci(sn,"dominate") || text_contains_ci(sn,"possess")) sfx="Sfx/Attack/Dominate.WAV";
+            else if (text_contains_ci(sn,"seduce")) sfx="Sfx/Attack/Seduce.WAV";
+            else if (text_contains_ci(sn,"dispel")) sfx="Sfx/Attack/SpellWard.wav";
+            else if (text_contains_ci(sn,"resurrect") || text_contains_ci(sn,"animate dead")) sfx="Sfx/Attack/Ressur.WAV";
+            else if (text_contains_ci(sn,"heal") || text_contains_ci(sn,"cure") || text_contains_ci(sn,"bless") || text_contains_ci(sn,"haste")) sfx="Sfx/Attack/EnchP01.WAV";
+            if (!s->vfs || !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Attack/Magic01.WAV";
+            aow_ui_session_play_ui_sfx(s,sfx);
         }
     }
 }

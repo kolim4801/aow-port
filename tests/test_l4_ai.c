@@ -457,9 +457,68 @@ static bool test_diplomacy_offers(void)
     return true;
 }
 
+static bool test_smart_tactical_dispel_mindctrl_earthquake(void)
+{
+    aow_map_t map;
+    aow_sim_t sim = {0};
+    aow_spell_def_t spells[] = {
+        {.id = 10, .category = AOW_SPELL_COMBAT, .sphere = 0, .cast_cost = 4, .power = 99, .description = "Dispel"},
+        {.id = 11, .category = AOW_SPELL_COMBAT, .sphere = 0, .cast_cost = 5, .power = 99, .description = "Charm"},
+        {.id = 12, .category = AOW_SPELL_COMBAT, .sphere = 3, .cast_cost = 6, .power = 99, .damage = 8, .description = "Earthquake"}
+    };
+    aow_ruleset_t rules = {.spells = spells, .spell_count = 3};
+    aow_map_init(&map);
+    map.map_width = 8; map.map_height = 8; map.level_count = 1;
+    map.levels[0].width = 8; map.levels[0].height = 8;
+    map.levels[0].hexes = aow_calloc(64, sizeof(*map.levels[0].hexes));
+    CHECK(map.levels[0].hexes);
+    for (size_t i = 0; i < 64; ++i) {
+        map.levels[0].hexes[i].terrain_id = 1;
+        map.levels[0].hexes[i].overlay_id = -1;
+        map.levels[0].hexes[i].road_id = -1;
+        map.levels[0].hexes[i].structure_index = -1;
+        map.levels[0].hexes[i].owner_id = -1;
+    }
+    map.player_count = 2;
+    map.players = aow_calloc(2, sizeof(*map.players));
+    map.unit_count = 4;
+    map.units = aow_calloc(4, sizeof(*map.units));
+    CHECK(map.players && map.units);
+    for (size_t i = 0; i < 2; ++i) {
+        map.players[i].player_id = (uint8_t)i;
+        map.players[i].gold = 500; map.players[i].mana = 100; map.players[i].casting_limit = 100;
+        map.players[i].researching_spell_id = -1;
+    }
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 2, .y = 2, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 2, .y = 2, .hp = 20, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 4, .y = 4, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[3] = (aow_map_unit_t){.owner_player = 1, .x = 4, .y = 4, .hp = 20, .mp = 20};
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 7, false));
+    sim.players[0].unlocked_spells.bits[0] = 0x07;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.active_side = 0; sim.battle.active_unit_index = 0;
+    sim.units[1].tactical_status = AOW_TC_ST_PARALYZED;
+    sim.units[3].stats.resistance = 0;
+    aow_sim_cmd_t cmd = aow_ai_tactics(&sim, true);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_CAST && cmd.value == 10 && cmd.target_id == sim.units[1].id);
+    sim.units[1].tactical_status = 0;
+    sim.battle.wall_hp = 10;
+    sim.players[0].unlocked_spells.bits[0] = 0x04; /* Earthquake only */
+    cmd = aow_ai_tactics(&sim, true);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_CAST && cmd.value == 12);
+    sim.battle.wall_hp = 0;
+    sim.players[0].unlocked_spells.bits[0] = 0x02; /* Charm only */
+    cmd = aow_ai_tactics(&sim, true);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_CAST && cmd.value == 11 && cmd.target_id == sim.units[3].id);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+    return true;
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_smart_tactical_dispel_mindctrl_earthquake() && ok;
     ok = test_diplomacy_offers() && ok;
     ok = test_classic_determinism_and_tactics() && ok;
     ok = test_blocked_gate_stress() && ok;

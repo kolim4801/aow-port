@@ -765,9 +765,9 @@ static void do_settings(Session *s, bool draw)
     for(int k=0;k<3;k++) if(button(p,0,rows[k],6,labels[k])) { int i=0; while(i<counts[k] && strcmp(values[k],choices[k][i])) i++; snprintf(values[k],AOW_OPTIONS_MODE_SIZE,"%s",choices[k][(i+1)%counts[k]]); }
     int v=(int)o->display.ui_scale; slide(p,0,3,"UI Scale",&v,100,150); o->display.ui_scale=(unsigned)v;
     v=(int)(o->display.zoom*100.0); slide(p,0,4,"Zoom",&v,50,400); o->display.zoom=v/100.0;
-    v=(int)o->audio.master_volume; slide(p,0,5,"Master",&v,0,100); o->audio.master_volume=(unsigned)v;
-    v=(int)o->audio.music_volume; slide(p,0,6,"Music",&v,0,100); o->audio.music_volume=(unsigned)v;
-    v=(int)o->audio.sfx_volume; slide(p,0,7,"SFX",&v,0,100); o->audio.sfx_volume=(unsigned)v;
+    v=(int)o->audio.master_volume; if (slide(p,0,5,"Master",&v,0,100)) { o->audio.master_volume=(unsigned)v; if (!draw) aow_audio_apply_options(s->audio,o); }
+    v=(int)o->audio.music_volume; if (slide(p,0,6,"Music",&v,0,100)) { o->audio.music_volume=(unsigned)v; if (!draw) aow_audio_apply_options(s->audio,o); }
+    v=(int)o->audio.sfx_volume; if (slide(p,0,7,"SFX",&v,0,100)) { o->audio.sfx_volume=(unsigned)v; if (!draw) aow_audio_apply_options(s->audio,o); }
     if (s->assets[AOW_UI_ASSET_AUDIOIMG].loaded) {
         aow_rect_t r=area(p,6,5,6,3);
         int height=r.h < 76 ? r.h : 76, width=height*51/76;

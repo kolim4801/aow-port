@@ -1281,7 +1281,90 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
         if (contains_name(spell->description, "summon") ||
             contains_name(spell->description, "resurrect") ||
             contains_name(spell->description, "animate dead") ||
-            contains_name(spell->description, "dispel")) continue;
+            contains_name(spell->description, "teleport") ||
+            contains_name(spell->description, "phase") ||
+            contains_name(spell->description, "switch places") ||
+            contains_name(spell->description, "swap")) continue;
+        bool is_dispel = contains_name(spell->description, "dispel");
+        bool is_earthquake = contains_name(spell->description, "earthquake");
+        bool is_mind_ctrl = contains_name(spell->description, "charm") ||
+                            contains_name(spell->description, "dominate") ||
+                            contains_name(spell->description, "possess") ||
+                            contains_name(spell->description, "seduce") ||
+                            contains_name(spell->description, "control undead");
+        if (is_dispel) {
+            const uint32_t ally_debuffs = AOW_TC_ST_POISONED | AOW_TC_ST_FROZEN |
+                AOW_TC_ST_PARALYZED | AOW_TC_ST_PETRIFIED | AOW_TC_ST_WEBBED |
+                AOW_TC_ST_PANICKED | AOW_TC_ST_CURSED | AOW_TC_ST_SLOWED;
+            const uint32_t enemy_buffs = AOW_TC_ST_BLESSED | AOW_TC_ST_HASTED |
+                AOW_TC_ST_STONE_SKIN | AOW_TC_ST_FIRE_HALO;
+            for (int side_i = 0; side_i < 2; ++side_i) {
+                const tactical_team_t *grp = side_i == 0 ? allies : enemies;
+                uint32_t mask = side_i == 0 ? ally_debuffs : enemy_buffs;
+                for (size_t j = 0; j < grp->count; ++j) {
+                    const tactical_unit_t *entry = &grp->units[j];
+                    if (!tactical_alive(entry) || !(entry->unit->tactical_status & mask)) continue;
+                    int score = (side_i == 0 ? 55 : 40) + (smart ? 25 : 0) +
+                                (entry->unit->is_leader ? 20 : 0) - cost / 2;
+                    if (score <= *best) continue;
+                    *best = score;
+                    cmd->kind = AOW_CMD_TACTICAL_CAST;
+                    cmd->target_id = entry->unit->id;
+                    cmd->value = spell->id;
+                    cmd->argument = 0;
+                    cmd->destination = (aow_sim_pos_t){0};
+                }
+            }
+            continue;
+        }
+        if (is_mind_ctrl) {
+            if (!smart) continue;
+            bool undead_only = contains_name(spell->description, "control undead");
+            for (size_t j = 0; j < enemies->count; ++j) {
+                const tactical_unit_t *entry = &enemies->units[j];
+                if (!tactical_alive(entry)) continue;
+                const aow_sim_unit_t *target = entry->unit;
+                if (target->is_leader ||
+                    aow_ai_ability(sim, target, "mind immunity") ||
+                    aow_ai_ability(sim, target, "magic immunity") ||
+                    (undead_only && !aow_ai_ability(sim, target, "undead"))) continue;
+                int chance = (int)aow_combat_hit_chance(spell->power, target->stats.resistance);
+                int score = (unit_value(target) * chance) / 50 - cost / 2;
+                if (score <= *best) continue;
+                *best = score;
+                cmd->kind = AOW_CMD_TACTICAL_CAST;
+                cmd->target_id = target->id;
+                cmd->value = spell->id;
+                cmd->argument = 0;
+                cmd->destination = (aow_sim_pos_t){0};
+            }
+            continue;
+        }
+        if (is_earthquake) {
+            size_t grounded = 0;
+            uint32_t first_target = AOW_SIM_NO_ID;
+            for (size_t j = 0; j < enemies->count; ++j) {
+                const tactical_unit_t *entry = &enemies->units[j];
+                if (!tactical_alive(entry)) continue;
+                if (!(entry->unit->movement & AOW_MOVE_FLY) && !aow_ai_ability(sim, entry->unit, "flying")) {
+                    if (first_target == AOW_SIM_NO_ID) first_target = entry->unit->id;
+                    ++grounded;
+                }
+            }
+            bool wall_atk = sim->battle.wall_hp > 0 && sim->battle.active_side == 0;
+            if (wall_atk || grounded >= 2) {
+                int score = (wall_atk ? 55 : 0) + (int)grounded * 28 - cost / 2;
+                if (score > *best) {
+                    *best = score;
+                    cmd->kind = AOW_CMD_TACTICAL_CAST;
+                    cmd->target_id = first_target;
+                    cmd->value = spell->id;
+                    cmd->argument = 0;
+                    cmd->destination = (aow_sim_pos_t){0};
+                }
+            }
+            continue;
+        }
         uint32_t buff_bit = 0;
         if (contains_name(spell->description, "bless")) buff_bit |= AOW_TC_ST_BLESSED;
         if (contains_name(spell->description, "haste")) buff_bit |= AOW_TC_ST_HASTED;
@@ -1381,7 +1464,12 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
     cmd.player = unit->owner;
     if (unit->tactical_status & (AOW_TC_ST_FROZEN | AOW_TC_ST_PARALYZED | AOW_TC_ST_PETRIFIED | AOW_TC_ST_WEBBED | AOW_TC_ST_PANICKED)) { cmd.kind = AOW_CMD_TACTICAL_DEFEND; return cmd; }
     bool breath = aow_ai_ability(sim, unit, "breath");
-    bool ranged = breath || aow_ai_ability(sim, unit, "ranged") ||
+    bool ranged_siege = aow_ai_ability(sim, unit, "catapult") || aow_ai_ability(sim, unit, "cannon") ||
+                        aow_ai_ability(sim, unit, "ballista") || aow_ai_ability(sim, unit, "hurl boulder");
+    bool wall_siege = ranged_siege || aow_ai_ability(sim, unit, "wall crushing") ||
+                      aow_ai_ability(sim, unit, "wall-crushing") || aow_ai_ability(sim, unit, "demolish") ||
+                      aow_ai_ability(sim, unit, "battering ram") || aow_ai_ability(sim, unit, "siege");
+    bool ranged = breath || ranged_siege || aow_ai_ability(sim, unit, "ranged") ||
                   aow_ai_ability(sim, unit, "archery") || aow_ai_ability(sim, unit, "marksmanship") ||
                   aow_ai_ability(sim, unit, "shoot") || aow_ai_ability(sim, unit, "throw") ||
                   aow_ai_ability(sim, unit, "bolt") || aow_ai_ability(sim, unit, "hurl") ||
@@ -1466,11 +1554,14 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
                 argument = 2;
             }
         }
-        if (wall && side == 0 && (wall_dist == 1 ||
-            ((rules_missing || has_true_ranged) && (ranged_limit <= 0 || wall_dist <= ranged_limit))) && score < 34) {
-            score = 34;
-            attack = wall_dist == 1 ? TACT_WALL_TOUCH : TACT_WALL_RANGED;
-            argument = 1;
+        if (wall && side == 0 && (wall_dist == 1 || ranged_siege ||
+            ((rules_missing || has_true_ranged) && (ranged_limit <= 0 || wall_dist <= ranged_limit)))) {
+            int wall_score = wall_siege ? 60 : 34;
+            if (score < wall_score) {
+                score = wall_score;
+                attack = wall_dist == 1 ? TACT_WALL_TOUCH : TACT_WALL_RANGED;
+                argument = 1;
+            }
         }
         if (score <= best) continue;
         best = score;
