@@ -30,8 +30,23 @@ static void move_stack(aow_sim_t *s,aow_sim_stack_t *st,aow_sim_pos_t p,int32_t 
 { st->x=p.x; st->y=p.y; st->level=p.level; for(size_t i=0;i<st->unit_count;i++) { uint32_t n=st->unit_indices[i]; if(n<s->unit_count) { aow_sim_unit_t *u=&s->units[n]; u->x=p.x; u->y=p.y; u->level=p.level; if(u->hp>0) u->mp-=cost; u->moved=true; } } }
 static void owner(aow_sim_t *s,aow_sim_city_t *c,int32_t id)
 { c->owner=id; if(c->structure_index<s->map.structure_count) s->map.structures[c->structure_index].owner_player=(uint8_t)id; }
-static aow_city_rules_state_t city_state(const aow_sim_city_t *c)
-{ return (aow_city_rules_state_t){.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,.relation_tier=2,.crops=c->crops,.population=c->population,.action=c->action,.anarchy=c->anarchy,.razed=c->razed,.gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0}; }
+static uint8_t city_relation_tier(const aow_sim_t *s, const aow_sim_city_t *c)
+{
+    for (size_t i = 0; i < s->player_count; ++i) {
+        const aow_sim_player_t *p = &s->players[i];
+        if (p->id != c->owner) continue;
+        if (p->race_id == c->race_id) return 3;
+        if (s->rules) for (size_t j = 0; j < s->rules->race_count; ++j)
+            if (s->rules->races[j].resource.id == p->race_id) {
+                int32_t relation = aow_race_relation(&s->rules->races[j], c->race_id);
+                return (uint8_t)(relation < 0 ? 0 : relation > 3 ? 3 : relation);
+            }
+        break;
+    }
+    return 0;
+}
+static aow_city_rules_state_t city_state(const aow_sim_t *s, const aow_sim_city_t *c)
+{ return (aow_city_rules_state_t){.tier=(uint8_t)c->city_size,.walls=(uint8_t)c->walls,.relation_tier=city_relation_tier(s,c),.crops=c->crops,.population=c->population,.action=c->action,.anarchy=c->anarchy,.razed=c->razed,.gold_rush=(c->enchantments&AOW_CITY_GOLD_RUSH)!=0}; }
 void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
                                 int32_t *gold, int32_t *power, int32_t *mana)
 {
@@ -40,7 +55,7 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
         const aow_sim_city_t *c = &s->cities[j];
         if (c->owner != p->id || c->razed) continue;
         if (c->kind == AOW_STRUCTURE_CITY) {
-            aow_city_rules_state_t cs = city_state(c);
+            aow_city_rules_state_t cs = city_state(s,c);
             *gold += aow_city_gold_income(&cs) + c->gold_bonus;
         } else if (c->kind == AOW_STRUCTURE_PRODUCTION)
             *gold += aow_structure_gold_income(AOW_MAP_MINE, true);
@@ -56,13 +71,13 @@ void aow_sim_calc_player_income(const aow_sim_t *s, const aow_sim_player_t *p,
         int32_t spheres = 0;
         for (size_t j = 0; j < s->hero_count; ++j)
             if (s->heroes[j].unit_id == p->leader_unit_id) { spheres = s->heroes[j].sphere_count; break; }
-        *power += 5 * spheres + 5;
+        if (spheres > 0) *power += 5 * spheres + 5;
     }
     *mana = aow_spell_allocate_power(*power, p->research_percent,
                                      p->is_ai ? p->ai_difficulty : 0, false).mana;
 }
 void aow_sim_update_city_morale(aow_sim_t *s,aow_sim_city_t *c)
-{ aow_city_rules_state_t cs=city_state(c); aow_sim_player_t *p=player(s,c->owner); cs.relation_tier=0; if(p) { if(p->race_id==c->race_id) cs.relation_tier=3; else if(s->rules) for(size_t i=0;i<s->rules->race_count;i++) if(s->rules->races[i].resource.id==p->race_id) { int32_t relation=aow_race_relation(&s->rules->races[i],c->race_id); cs.relation_tier=(uint8_t)(relation<0?0:relation>3?3:relation); break; } } for(size_t i=0;i<s->unit_count;i++) { aow_sim_unit_t *u=&s->units[i]; if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++; } c->morale=aow_city_morale(&cs,(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0); c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier); }
+{ aow_city_rules_state_t cs=city_state(s,c); for(size_t i=0;i<s->unit_count;i++) { aow_sim_unit_t *u=&s->units[i]; if(u->hp>0 && u->owner==c->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) cs.garrison_weight++; } c->morale=aow_city_morale(&cs,(s->ngplus.modifiers&AOW_NGPLUS_CORRUPTED_DOMAINS)?-20:0); c->civil_status=aow_city_civil_status(c->morale,cs.relation_tier); }
 static bool spawn(aow_sim_t *s,int32_t own,int32_t id,aow_sim_pos_t p)
 {
     size_t si=s->stack_count; for(size_t i=0;i<s->stack_count;i++) if(s->stacks[i].owner==own && s->stacks[i].unit_count<AOW_SIM_STACK_MAX && at(s->stacks[i].x,s->stacks[i].y,s->stacks[i].level,p)) { si=i; break; }
@@ -257,7 +272,7 @@ bool aow_sim_end_round(aow_sim_t *s)
         aow_sim_city_t *c=&s->cities[i]; if(c->kind!=AOW_STRUCTURE_CITY || c->razed || !player(s,c->owner)) continue;
         const aow_race_def_t *race=NULL;
         if(s->rules) for(size_t j=0;j<s->rules->race_count;j++) if(s->rules->races[j].resource.id==c->race_id) { race=&s->rules->races[j]; break; }
-        aow_city_rules_state_t cs=city_state(c); c->population+=aow_city_growth(&cs,race);
+        aow_city_rules_state_t cs=city_state(s,c); c->population+=aow_city_growth(&cs,race);
         if(c->action==AOW_CITY_PRODUCE) {
             int32_t production=10+c->city_size*10; c->production_cost_remaining-=production;
             if(c->production_cost_remaining<=0) { (void)spawn(s,c->owner,c->production_unit_id,(aow_sim_pos_t){c->x,c->y,c->level}); aow_sim_push_event(s,c->owner,AOW_SIM_EV_PROD_DONE,(aow_sim_pos_t){c->x,c->y,c->level},c->production_unit_id,"Production complete"); c->action=AOW_CITY_NONE; c->production_turns=0; c->production_cost_remaining=0; }
