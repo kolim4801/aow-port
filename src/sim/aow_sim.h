@@ -139,6 +139,7 @@ typedef struct {
     aow_city_wall_cell_t *wall_cells;
     size_t wall_cell_count;
     size_t wall_cell_cap;
+    int32_t spy_owner; /* Owner of City Spy enchantment (-1 if none). */
 } aow_sim_city_t;
 
 typedef struct {
@@ -306,7 +307,7 @@ typedef enum {
     AOW_CMD_EMBARK, AOW_CMD_DISEMBARK,
     AOW_CMD_CITY_SET_ACTION, AOW_CMD_PARLEY_CITY, AOW_CMD_SITE_ACTION,
     AOW_CMD_HERO_BUY_ABILITY, AOW_CMD_RESPOND_HERO_OFFER,
-    AOW_CMD_TACTICAL_ABILITY
+    AOW_CMD_TACTICAL_ABILITY, AOW_CMD_HERO_USE_ITEM
 } aow_sim_cmd_kind_t;
 
 typedef struct {

@@ -2057,7 +2057,18 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                     } else snprintf(line,sizeof line,"%s",c->name?c->name:"Structure");
                     aow_ui_draw_label(u,(aow_rect_t){x+12,y+76,pw-24,20},line,ink);
                     if (live) {
-                        snprintf(line,sizeof line,"Kind %d  Size %d",(int)c->kind,c->city_size);
+                        uint32_t ench=c->named_enchantments | (uint32_t)c->enchantments;
+                        char ebuf[128]="";
+                        if (ench & AOW_CITY_WALL_OF_FIRE) strncat(ebuf,"FireWall ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_WALL_OF_THORNS) strncat(ebuf,"Thorns ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_ANTI_MAGIC_SHELL) strncat(ebuf,"AntiMagic ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_WARMONGER) strncat(ebuf,"Warmonger ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_GOLD_RUSH) strncat(ebuf,"GoldRush ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_FOUNTAIN_OF_LIFE) strncat(ebuf,"Fountain ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_CITY_SPY) strncat(ebuf,"Spy ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ench & AOW_CITY_ENCHANTED_ROADS) strncat(ebuf,"Roads ",sizeof ebuf-strlen(ebuf)-1);
+                        if (ebuf[0]) snprintf(line,sizeof line,"Size %d  [%s]",c->city_size,ebuf);
+                        else snprintf(line,sizeof line,"Kind %d  Size %d",(int)c->kind,c->city_size);
                         aow_ui_draw_label(u,(aow_rect_t){x+12,y+96,pw-24,20},line,ink);
                     }
                     break;
@@ -2087,6 +2098,22 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                     snprintf(line,sizeof line,"Lead HP %d/%d MP %d/%d",first->hp,first->max_hp,first->mp,first->max_mp);
                     aow_ui_draw_label(u,(aow_rect_t){x+12,y+138,pw-24,20},line,ink);
                 }
+                char slist[192]="";
+                size_t shown=0;
+                for (size_t j=0;j<v->unit_count && j<AOW_SIM_STACK_MAX && shown<4;j++) {
+                    uint32_t n=v->unit_indices[j];
+                    if (n>=s->sim.unit_count || s->sim.units[n].hp<=0) continue;
+                    const aow_sim_unit_t *su=&s->sim.units[n];
+                    const char *unm="Unit";
+                    if (su->def_index>=0 && (size_t)su->def_index<s->rules.unit_count && s->rules.units[su->def_index].name)
+                        unm=s->rules.units[su->def_index].name;
+                    char part[40];
+                    snprintf(part,sizeof part,"%s%.8s(%d) ",shown?", ":"",unm,su->hp);
+                    strncat(slist,part,sizeof slist-strlen(slist)-1);
+                    shown++;
+                }
+                if (slist[0])
+                    aow_ui_draw_label(u,(aow_rect_t){x+12,y+158,pw-24,18},slist,(aow_color_t){215,212,188,255});
                 for (size_t j=0;j<v->unit_count && j<AOW_SIM_STACK_MAX;j++) {
                     uint32_t n=v->unit_indices[j];
                     if (n<s->sim.unit_count && s->sim.units[n].owner==s->sim.active_player &&
@@ -3175,10 +3202,12 @@ static void do_hero(aow_ui_session_t *s, bool draw)
             aow_ui_tooltip(u,cell,tip);
         }
     }
-    if (detail_button(page,10,0,2,"Equip") && hero->backpack[bag]>=0)
+    if (detail_button(page,10,0,3,"Equip") && hero->backpack[bag]>=0)
         detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,hero->backpack[bag],slot);
-    if (detail_button(page,10,1,2,"Unequip") && hero->equipment[slot]>=0)
+    if (detail_button(page,10,1,3,"Unequip") && hero->equipment[slot]>=0)
         detail_command(s,AOW_CMD_HERO_EQUIP_ITEM,hero->unit_id,0,-1,slot);
+    if (detail_button(page,10,2,3,"Use") && hero->backpack[bag]>=0)
+        detail_command(s,AOW_CMD_HERO_USE_ITEM,hero->unit_id,0,hero->backpack[bag],bag);
     }
     detail_back(s,page);
 }

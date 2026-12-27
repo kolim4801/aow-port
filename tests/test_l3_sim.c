@@ -961,7 +961,7 @@ static void test_phase3_world_spells(void)
     CHECK(aow_sim_exec_cmd(&sim, &cmd));
     CHECK(sim.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
     CHECK(aow_sim_snapshot_export(&sim, &bytes, &size));
-    CHECK(size >= 12 && bytes[8] == 5);
+    CHECK(size >= 12 && bytes[8] == 6);
     CHECK(aow_sim_snapshot_import(&restored, bytes, size, &rules));
     CHECK(restored.hex_overlays[cell] == AOW_HEX_OV_ICE);
     CHECK(restored.cities[0].named_enchantments & AOW_CITY_WALL_OF_FIRE);
@@ -2095,10 +2095,92 @@ static void test_tactical_retreat_and_reinforcement_edges(void)
     aow_map_free(&map);
 }
 
+static void test_city_enchants_usables_and_resurrect(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.structure_count = 2;
+    map.structures = aow_calloc(2, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0].kind = AOW_STRUCTURE_CITY; map.structures[0].name = aow_strdup("Home");
+    map.structures[0].x = 0; map.structures[0].y = 0; map.structures[0].owner_player = 0;
+    map.structures[1].kind = AOW_STRUCTURE_CITY; map.structures[1].name = aow_strdup("Foe");
+    map.structures[1].x = 9; map.structures[1].y = 9; map.structures[1].owner_player = 1;
+    map.unit_count = 3;
+    aow_free(map.units);
+    map.units = aow_calloc(3, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 15, .mp = 20, .is_leader = true, .is_hero = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 15, .mp = 20, .is_hero = true};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 9, .y = 9, .hp = 15, .mp = 20, .is_leader = true};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    aow_spell_def_t *orig_spells = rules.spells;
+    size_t orig_spell_count = rules.spell_count;
+    aow_spell_def_t custom_sp[5] = {0};
+    custom_sp[0] = (aow_spell_def_t){.id = 100, .category = AOW_SPELL_CITY, .cast_cost = 1, .description = "City Spy"};
+    custom_sp[1] = (aow_spell_def_t){.id = 101, .category = AOW_SPELL_CITY, .cast_cost = 1, .description = "Anti-Magic Shell"};
+    custom_sp[2] = (aow_spell_def_t){.id = 102, .category = AOW_SPELL_CITY, .cast_cost = 1, .description = "Warmonger"};
+    custom_sp[3] = (aow_spell_def_t){.id = 103, .category = AOW_SPELL_CITY, .cast_cost = 1, .description = "Enchanted Roads"};
+    custom_sp[4] = (aow_spell_def_t){.id = 104, .category = AOW_SPELL_UNIT, .cast_cost = 1, .description = "Resurrect Hero"};
+    rules.spells = custom_sp;
+    rules.spell_count = 5;
+    aow_item_def_t *orig_items = rules.items;
+    size_t orig_item_count = rules.item_count;
+    aow_item_def_t custom_it[2] = {0};
+    custom_it[0] = (aow_item_def_t){.id = 200, .slot = AOW_ITEM_USABLE, .name = "Healing Elixir", .bonuses = {.hp = 4}};
+    custom_it[1] = (aow_item_def_t){.id = 201, .slot = AOW_ITEM_SCROLL, .name = "Arcane Scroll"};
+    rules.items = custom_it;
+    rules.item_count = 2;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 83, false));
+    sim.players[0].mana = 200; sim.players[0].casting_points = sim.players[0].casting_limit = 200;
+    sim.players[1].mana = 200; sim.players[1].casting_points = sim.players[1].casting_limit = 200;
+    sim.players[0].unlocked_spells.bits[0] = 0x1fu;
+    sim.players[1].unlocked_spells.bits[0] = 0x1fu;
+    /* City Spy reveals enemy city at (9,9) */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL, .player = 0, .target_id = 1, .value = 100}));
+    CHECK(sim.players[0].fog[9 * 10 + 9] > 0);
+    /* Warmonger + Enchanted Roads on city 0 */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL, .player = 0, .target_id = 0, .value = 102}));
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL, .player = 0, .target_id = 0, .value = 103}));
+    CHECK(sim.stacks[0].movement_modifiers.enchanted_roads);
+    /* Anti-Magic Shell blocks enemy City Spy on city 0 */
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL, .player = 0, .target_id = 0, .value = 101}));
+    sim.active_player = 1;
+    CHECK(!aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL, .player = 1, .target_id = 0, .value = 100}));
+    /* Warmonger spawns Silver-rank unit with +50% production */
+    sim.active_player = 0;
+    sim.cities[0].action = AOW_CITY_PRODUCE;
+    sim.cities[0].production_unit_id = 0;
+    sim.cities[0].production_cost_remaining = 15;
+    size_t u_before = sim.unit_count;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.unit_count == u_before + 1 && sim.units[u_before].rank == AOW_RANK_SILVER);
+    /* Usable Healing Elixir heals + grants XP; Scroll studies */
+    sim.units[0].hp = 4; sim.units[0].max_hp = 20;
+    sim.heroes[0].backpack[0] = 200; sim.heroes[0].backpack[1] = 201;
+    int32_t xp0 = sim.heroes[0].xp;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_HERO_USE_ITEM, .player = 0, .actor_id = sim.units[0].id, .argument = 0}));
+    CHECK(sim.units[0].hp == 12 && sim.heroes[0].xp == xp0 + 25 && sim.heroes[0].backpack[0] == -1);
+    int32_t rp0 = sim.players[0].research_pool;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_HERO_USE_ITEM, .player = 0, .actor_id = sim.units[0].id, .argument = 1}));
+    CHECK(sim.players[0].research_pool == rp0 + 40 && sim.heroes[0].backpack[1] == -1);
+    /* Resurrect Hero revives slain non-leader hero at city 0 */
+    sim.units[1].hp = 0;
+    sim.stacks[0].unit_count = 1;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_CAST_STRATEGIC_SPELL, .player = 0, .value = 104}));
+    CHECK(sim.units[1].hp > 0);
+    rules.spells = orig_spells; rules.spell_count = orig_spell_count;
+    rules.items = orig_items; rules.item_count = orig_item_count;
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+}
+
 int main(void)
 
 {
     test_simultaneous_turn_intercept();
+    test_city_enchants_usables_and_resurrect();
     test_tactical_retreat_and_reinforcement_edges();
     test_tactical_active_and_passive_abilities();
     test_deeper_diplomacy_and_allies();

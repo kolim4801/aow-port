@@ -326,6 +326,7 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
         c->crops = m->city_size ? (int32_t)m->city_size * 2 : 2;
         c->production_unit_id = m->production_item_id;
         c->has_link = m->has_link; c->dst_x = m->dst_x; c->dst_y = m->dst_y; c->dst_level = m->dst_level;
+        c->spy_owner = -1;
     }
     t.units = aow_calloc(map->unit_count, sizeof(*t.units));
     t.stacks = aow_calloc(map->unit_count, sizeof(*t.stacks));
@@ -490,9 +491,11 @@ void aow_sim_update_vision(aow_sim_t *s)
     }
     for (i = 0; i < s->city_count; ++i) {
         const aow_sim_city_t *c = &s->cities[i];
-        if (c->kind == AOW_STRUCTURE_CITY && !c->razed)
+        if (c->kind == AOW_STRUCTURE_CITY && !c->razed) {
             reveal_allied(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness), owner_idx, ally_mask);
-        else if (!c->razed && c->kind == AOW_STRUCTURE_OTHER && c->name && strstr(c->name, "Watchtower"))
+            if (((c->named_enchantments | (uint32_t)c->enchantments) & AOW_CITY_CITY_SPY) && c->spy_owner >= 0)
+                reveal_allied(s, c->spy_owner, c->x, c->y, c->level, 3, owner_idx, ally_mask);
+        } else if (!c->razed && c->kind == AOW_STRUCTURE_OTHER && c->name && strstr(c->name, "Watchtower"))
             reveal_allied(s, c->owner, c->x, c->y, c->level, 5, owner_idx, ally_mask);
     }
 }
@@ -611,7 +614,7 @@ static void feed_sim(sim_feeder_t *f, const aow_sim_t *s)
         for (size_t j = 0; j < c->production_queue_count; ++j) I32(c->production_queue[j]);
         I32(c->migration_target_race); I32(c->migration_turns); I32(c->civil_status); I32(c->morale);
         U8(c->anarchy); U8(c->razed); U8(c->explored); U64(c->enchantments); U32(c->named_enchantments); BITS(c->active_spells); U8(c->has_link);
-        I32(c->dst_x); I32(c->dst_y); I32(c->dst_level);
+        I32(c->dst_x); I32(c->dst_y); I32(c->dst_level); I32(c->spy_owner);
         U64(c->wall_cell_count);
         for (size_t j = 0; j < c->wall_cell_count; ++j) {
             const aow_city_wall_cell_t *cell = &c->wall_cells[j];
@@ -999,6 +1002,8 @@ static bool snapshot_world(snapshot_io_t *io, aow_sim_t *s)
         if (io->version >= 4) { U32(c->named_enchantments); REQUIRE(snapshot_bits(io, &c->active_spells)); }
         else if (io->r) REQUIRE(bit_init(&c->active_spells, 64));
         BOOL(c->has_link); I32(c->dst_x); I32(c->dst_y); I32(c->dst_level);
+        if (io->version >= 6) I32(c->spy_owner);
+        else if (io->r) c->spy_owner = -1;
         if (io->version >= 4) {
         uint8_t seen[AOW_SIM_TACTICAL_WIDTH * AOW_SIM_TACTICAL_HEIGHT] = {0};
         REQUIRE(c->wall_cell_count <= AOW_SIM_TACTICAL_WIDTH * AOW_SIM_TACTICAL_HEIGHT * 2);
@@ -1261,7 +1266,7 @@ static bool snapshot_state(snapshot_io_t *io, aow_sim_t *s)
 #undef FIELD
 #undef REQUIRE
 
-/* Internal wire snapshots export AOWSIM01 v5 and import v1, v4, or v5 for PBEM/network sync
+/* Internal wire snapshots export AOWSIM01 v6 and import v1, v4, v5, or v6 for PBEM/network sync
  * and determinism tests (persistent disk saves use aow_sim_export_save/import_save). */
 bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
 {
@@ -1269,8 +1274,8 @@ bool aow_sim_snapshot_export(const aow_sim_t *sim, uint8_t **out, size_t *size)
     if (!sim || !out || !size) return false;
     aow_sim_t view = *sim;
     aow_writer_init(&w);
-    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 5) ||
-        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 5}, &view) || aow_writer_error(&w)) {
+    if (!aow_writer_write_bytes(&w, "AOWSIM01", 8) || !aow_writer_write_u32(&w, 6) ||
+        !snapshot_state(&(snapshot_io_t){.w = &w, .version = 6}, &view) || aow_writer_error(&w)) {
         aow_writer_destroy(&w);
         return false;
     }
@@ -1288,7 +1293,7 @@ bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
     if (!sim || !data) return false;
     aow_reader_init(&r, data, size);
     if (!aow_reader_read_bytes(&r, magic, sizeof magic) || memcmp(magic, "AOWSIM01", 8) ||
-        !aow_reader_read_u32(&r, &version) || (version != 1 && version != 4 && version != 5) ||
+        !aow_reader_read_u32(&r, &version) || (version != 1 && version != 4 && version != 5 && version != 6) ||
         !snapshot_state(&(snapshot_io_t){.r = &r, .version = version}, &t) ||
         aow_reader_error(&r) || aow_reader_remaining(&r) != 0) {
         aow_sim_free(&t);

@@ -442,11 +442,25 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         if (!inside(x,y)) continue;
         int k=y*FIELD_W+x;
         bool wall=b->wall_max_hp_grid[y][x]>0;
+        uint8_t obs=b->obstacle[y][x];
         bool valid=(s->tactical.highlights.bits[k/8]>>(k%8))&1;
-        if (!valid && !wall) continue;
+        bool has_feat=!wall && (obs & (AOW_TC_OBS_WATER | AOW_TC_OBS_IMPASSABLE | (1u<<4)));
+        if (!valid && !wall && !has_feat) continue;
         double sx,sy;
         aow_camera_hex_to_screen(cam,x,y,&sx,&sy);
         int px=(int)sx, py=(int)sy;
+        if (has_feat) {
+            if (obs & AOW_TC_OBS_WATER) {
+                aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
+                                  (aow_color_t){40,95,155,190},(aow_color_t){30,80,140,120});
+            } else if (obs & AOW_TC_OBS_IMPASSABLE) {
+                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){95,92,88,235});
+                aow_soft_stroke_rect(&s->renderer.framebuffer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){52,48,44,255});
+            } else if (obs & (1u<<4)) {
+                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-5,py-3,4,4},(aow_color_t){64,122,52,200});
+                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px+1,py-5,5,5},(aow_color_t){78,138,58,200});
+            }
+        }
         if (wall) {
             static const char *const paths[2][3]={
                 {"Images/TCombat/City/c_Wwall1.ILB","Images/TCombat/City/c_Wwall2.ILB","Images/TCombat/City/c_Wwall3.ILB"},
@@ -828,12 +842,37 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
             aow_ui_draw_text(u,r.x+8,r.y+8,line,text_color);
             snprintf(line,sizeof line,"HP %d/%d  MP %d/%d",unit->hp,unit->max_hp,unit->mp,unit->max_mp);
             aow_ui_draw_text(u,r.x+8,r.y+30,line,text_color);
-            snprintf(line,sizeof line,"AT %d  DF %d  DM %d  RS %d",unit->stats.attack,unit->stats.defense,unit->stats.damage,unit->stats.resistance);
+            snprintf(line,sizeof line,"AT %d  DF %d  DM %d  RS %d  Morale %d",unit->stats.attack,unit->stats.defense,unit->stats.damage,unit->stats.resistance,unit->morale);
             aow_ui_draw_text(u,r.x+8,r.y+50,line,text_color);
-            snprintf(line,sizeof line,"Protection %x  Immunity %x",unit->protections,unit->immunities);
+            static const char *const dmg_names[]={"Phys","Fire","Cold","Light","Death","Magic"};
+            char pbuf[96]="Prot: ", ibuf[96]="Imm: ";
+            bool any_p=false, any_i=false;
+            for (unsigned b=0;b<6;b++) {
+                if (unit->protections & (1u<<b)) { strncat(pbuf,dmg_names[b],sizeof pbuf-strlen(pbuf)-1); strncat(pbuf," ",sizeof pbuf-strlen(pbuf)-1); any_p=true; }
+                if (unit->immunities & (1u<<b)) { strncat(ibuf,dmg_names[b],sizeof ibuf-strlen(ibuf)-1); strncat(ibuf," ",sizeof ibuf-strlen(ibuf)-1); any_i=true; }
+            }
+            snprintf(line,sizeof line,"%s%s | %s%s",pbuf,any_p?"":"none",ibuf,any_i?"":"none");
             aow_ui_draw_text(u,r.x+8,r.y+70,line,text_color);
-            snprintf(line,sizeof line,"Weakness %x  Status %x  Morale %d",unit->weaknesses,unit->tactical_status,unit->morale);
-            aow_ui_draw_text(u,r.x+8,r.y+90,line,text_color);
+            static const char *const st_names[12]={"Poison","Frozen","Paralyzed","Petrified","Webbed","Panicked","Blessed","Cursed","Hasted","Slowed","StoneSkin","FireHalo"};
+            char sbuf[140]="Status: "; bool any_s=false;
+            for (unsigned b=0;b<12;b++) if (unit->tactical_status & (1u<<b)) {
+                strncat(sbuf,st_names[b],sizeof sbuf-strlen(sbuf)-1);
+                strncat(sbuf," ",sizeof sbuf-strlen(sbuf)-1); any_s=true;
+            }
+            if (!any_s) strncat(sbuf,"Normal",sizeof sbuf-strlen(sbuf)-1);
+            aow_ui_draw_text(u,r.x+8,r.y+90,sbuf,text_color);
+            char abuf[140]="Abilities: "; int acnt=0;
+            if (s->sim.rules && s->sim.rules->abilities && unit->abilities.bits)
+                for (size_t ai=0;ai<s->sim.rules->ability_count && acnt<4;ai++) {
+                    const aow_ability_def_t *ab=&s->sim.rules->abilities[ai];
+                    if (ab->id>=0 && ab->description && (size_t)ab->id<unit->abilities.bit_count &&
+                        (unit->abilities.bits[(size_t)ab->id/8u]&(1u<<((size_t)ab->id%8u)))) {
+                        if (acnt++) strncat(abuf,", ",sizeof abuf-strlen(abuf)-1);
+                        strncat(abuf,ab->description,sizeof abuf-strlen(abuf)-1);
+                    }
+                }
+            if (!acnt) strncat(abuf,"None",sizeof abuf-strlen(abuf)-1);
+            aow_ui_draw_text(u,r.x+8,r.y+112,abuf,(aow_color_t){215,212,188,255});
         }
     }
     if (t->spell_picker_open) {

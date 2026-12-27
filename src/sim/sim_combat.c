@@ -1292,6 +1292,18 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             int hp=b->wall_hp_grid[wall.y][wall.x]-value; b->wall_hp_grid[wall.y][wall.x]=(int16_t)(hp>0?hp:0);
             if(hp<=0) breach_wall(b, wall.x, wall.y);
             sync_wall_summary(b);
+            aow_sim_city_t *bc=city_at(s,stack(s,b->defender.stack_id));
+            if(bc && as==0 && a->hp>0) {
+                uint32_t ench=bc->named_enchantments | (uint32_t)bc->enchantments;
+                if(ench & AOW_CITY_WALL_OF_FIRE) {
+                    int fhit=aow_combat_roll_damage(&s->rng,2,5,a->stats.defense,AOW_DAMAGE_FIRE,a->immunities,a->protections,a->weaknesses);
+                    if(fhit>0) (void)aow_combat_apply_damage(&a->hp,fhit);
+                }
+                if((ench & AOW_CITY_WALL_OF_THORNS) && a->hp>0) {
+                    int thit=aow_combat_roll_damage(&s->rng,2,5,a->stats.defense,AOW_DAMAGE_PHYSICAL,a->immunities,a->protections,a->weaknesses);
+                    if(thit>0) (void)aow_combat_apply_damage(&a->hp,thit);
+                }
+            }
         }
         else {
             if(!d || d->hp<=0 || as==ds) return false;
@@ -1379,6 +1391,11 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
              contains_name(name, "possess") || contains_name(name, "seduce") ||
              contains_name(name, "control undead"));
         bool dispel=contains_name(name,"dispel"), chain=contains_name(name,"chain lightning");
+        if(as==0 && !dispel) {
+            aow_sim_city_t *bc=city_at(s,stack(s,b->defender.stack_id));
+            if(bc && ((bc->named_enchantments | (uint32_t)bc->enchantments) & AOW_CITY_ANTI_MAGIC_SHELL))
+                return false;
+        }
         bool area=contains_name(name,"fireball") || contains_name(name,"hailstorm") || contains_name(name,"pestilence") || contains_name(name,"holy word") || contains_name(name,"hellfire");
         uint32_t status=0;
         if(!mind_ctrl && !teleport_spell && !switch_spell && !earthquake) {
