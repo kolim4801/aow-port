@@ -149,6 +149,7 @@ typedef struct {
     uint8_t hp_pips, hp_max, mp_pips, mp_max, stack_count; /* Pips 0..8, stack 1..8. */
 } aow_hex_render_unit_t;
 typedef struct { int32_t col, row; aow_hex_layer_t layer; uint8_t turn_index; bool is_attack; } aow_hex_path_step_t;
+enum { AOW_MINIMAP_HIDE_CITIES = 1u, AOW_MINIMAP_HIDE_UNITS = 2u, AOW_MINIMAP_HIDE_TERRAIN = 4u };
 typedef struct {
     uint32_t width, height;
     aow_hex_layer_t active_layer;
@@ -160,6 +161,7 @@ typedef struct {
     int32_t selected_col, selected_row;
     int32_t hover_col, hover_row; bool has_hover;
     uint32_t water_anim_frame, flags;
+    uint8_t minimap_filters;
     bool has_selection, show_grid, show_fog, parchment_shroud;
 } aow_hex_render_map_t;
 
@@ -209,6 +211,7 @@ typedef struct {
     aow_ilb_t earth, water, city, flags, font, shields, hextrans;
     aow_ilb_t water_anim, unit_shadow;
     aow_ilb_t targhex, icon_move;
+    aow_ilb_t scan_obj;
     aow_ilb_t cities[4];
     struct aow_hex_extra_lib { char *path; aow_ilb_t lib; } *extra_libs;
     size_t extra_lib_count, extra_lib_cap;
@@ -217,6 +220,7 @@ typedef struct {
     bool has_hextrans;
     bool has_water_anim, has_unit_shadow;
     bool has_targhex, has_icon_move;
+    bool has_scan_obj;
 } aow_hex_renderer_t;
 
 bool aow_crt_mode_parse(const char *text, aow_crt_mode_t *out);

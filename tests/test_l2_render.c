@@ -306,6 +306,11 @@ static bool test_hex_multilayer_overlays_png(void)
     map.units = units; map.unit_count = COUNT(units); map.path = path; map.path_count = COUNT(path);
     CHECK_CLEAN(init_renderer(&r, 800, 600, AOW_CRT_NONE)); CHECK_CLEAN(aow_hex_renderer_init(&hex, &r, NULL));
     aow_camera_pan_to(&r.camera, -40, -40, true);
+    CHECK_CLEAN(draw_map(&r, &hex, &map));
+    uint64_t minimap_baseline = aow_renderer_framebuffer_hash(&r);
+    map.minimap_filters = AOW_MINIMAP_HIDE_TERRAIN;
+    CHECK_CLEAN(draw_map(&r, &hex, &map) && aow_renderer_framebuffer_hash(&r) != minimap_baseline);
+    map.minimap_filters = 0;
     {
         const aow_hex_path_step_t preview[] = {
             {.col = 3, .row = 3, .layer = AOW_LAYER_SURFACE},
@@ -352,6 +357,7 @@ static bool test_owner_corpus_1080p(void)
     CHECK_CLEAN(hex.earth.slot_count > 0 && hex.water.slot_count > 0 && hex.city.slot_count > 0 && hex.flags.slot_count > 0 && hex.font.slot_count > 0 && hex.hextrans.slot_count > 0);
     CHECK_CLEAN(hex.water_anim.slot_count > 0 && hex.unit_shadow.slot_count > 0);
     CHECK_CLEAN(hex.targhex.slot_count > 0 && hex.icon_move.slot_count > 0);
+    CHECK_CLEAN(hex.scan_obj.slot_count > 0);
     make_map(&map, cells, 32, 24); aow_camera_pan_to(&r.camera, -40, -40, true);
     cells[0][2 + 2 * 32].terrain = AOW_TERRAIN_WATER;
     cells[0][2 + 2 * 32].fog = AOW_FOG_VISIBLE;

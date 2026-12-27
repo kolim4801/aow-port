@@ -566,8 +566,6 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         (void)aow_ui_draw_asset_slot(u,scan,5,(aow_rect_t){x,y+ph-t,t,t});
         (void)aow_ui_draw_asset_slot(u,scan,6,(aow_rect_t){x+t,y+ph-t,pw-2*t,t});
         (void)aow_ui_draw_asset_slot(u,scan,7,(aow_rect_t){x+pw-t,y+ph-t,t,t});
-        for (int i=0;i<3;i++)
-            (void)aow_ui_draw_asset_slot(u,scan,(uint32_t)(8+i*2),(aow_rect_t){wm_rect.x+side_w-22,wm_rect.y+42+i*20,15,15});
         aow_ui_draw_panel(u,ev_rect,(aow_color_t){30,42,28,255});
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],ev_rect,false);
         aow_ui_draw_panel(u,(aow_rect_t){ev_rect.x+6,ev_rect.y+5,side_w-12,22},(aow_color_t){164,133,66,255});
@@ -611,6 +609,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
         snprintf(info,sizeof info,"%d +%d",p?p->mana:0,p?p->mana_income:0);
         strategic_font_label(s,AOW_UI_ASSET_FONT_BOLD,(aow_rect_t){mana_x+28,map_pane_h+12,res_w-30,26},info,(aow_color_t){246,235,201,255});
+    }
+    for (int i=0;i<3;i++) {
+        aow_rect_t button={wm_rect.x+side_w-22,wm_rect.y+42+i*20,15,15};
+        uint8_t bit=(uint8_t)(1u << i);
+        if (aow_ui_button(u,button,"")) st->map.minimap_filters ^= bit;
+        (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SCANWIN],(uint32_t)(8+i*2+((st->map.minimap_filters & bit)!=0)),button);
     }
     if (aow_ui_button(u,(aow_rect_t){wm_rect.x+12,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Surface")) s->sim.map.viewed_layer=0;
     if (aow_ui_button(u,(aow_rect_t){wm_rect.x+16+(side_w-28)/2,wm_rect.y+wm_h-32,(side_w-28)/2,22},"Caverns") && s->sim.map.level_count) s->sim.map.viewed_layer=(uint8_t)(1%s->sim.map.level_count);
@@ -692,11 +696,19 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             aow_ui_session_set_screen(s,AOW_SCREEN_HOTSEAT_HANDOVER);
         }
     }
-    if (!draw && st->show_minimap && u->clicked && u->click_x>=st->minimap_rect.x && u->click_y>=st->minimap_rect.y &&
-        u->click_x<st->minimap_rect.x+st->minimap_rect.w && u->click_y<st->minimap_rect.y+st->minimap_rect.h) {
-        double x=(double)(u->click_x-st->minimap_rect.x)/st->minimap_rect.w*s->sim.map.map_width;
-        double y=(double)(u->click_y-st->minimap_rect.y)/st->minimap_rect.h*s->sim.map.map_height;
-        aow_camera_hex_to_world(&s->renderer.camera,(int32_t)x,(int32_t)y,&x,&y);
+    int mx=u->clicked?u->click_x:u->mouse_x, my=u->clicked?u->click_y:u->mouse_y;
+    if (!draw && st->show_minimap && (u->clicked || (u->down && u->mouse_valid &&
+        u->click_x>=st->minimap_rect.x && u->click_y>=st->minimap_rect.y &&
+        u->click_x<st->minimap_rect.x+st->minimap_rect.w && u->click_y<st->minimap_rect.y+st->minimap_rect.h)) && s->sim.map.map_width && s->sim.map.map_height &&
+        mx>=st->minimap_rect.x && my>=st->minimap_rect.y && mx<st->minimap_rect.x+st->minimap_rect.w && my<st->minimap_rect.y+st->minimap_rect.h) {
+        int32_t col=(int32_t)((double)(mx-st->minimap_rect.x)/st->minimap_rect.w*s->sim.map.map_width);
+        int32_t row=(int32_t)((double)(my-st->minimap_rect.y)/st->minimap_rect.h*s->sim.map.map_height);
+        if (col<0) col=0;
+        if ((uint32_t)col>=s->sim.map.map_width) col=(int32_t)s->sim.map.map_width-1;
+        if (row<0) row=0;
+        if ((uint32_t)row>=s->sim.map.map_height) row=(int32_t)s->sim.map.map_height-1;
+        double x,y;
+        aow_camera_hex_to_world(&s->renderer.camera,col,row,&x,&y);
         aow_camera_pan_to(&s->renderer.camera,x,y,true);
     } else if (!draw && u->clicked && u->click_x>=map_inner.x && u->click_x<map_inner.x+map_inner.w &&
                u->click_y>=map_inner.y && u->click_y<map_inner.y+map_inner.h) {
@@ -1040,7 +1052,8 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
     if (!s || !s->has_sim) return;
     detail_page_t page=detail_begin(s,draw,AOW_UI_ASSET_RELFR);
     const aow_sim_player_t *p=strategic_player(s);
-    detail_label(page,0,"Diplomacy");
+    aow_ui_draw_stone_frame(page.ui,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,0,page.w,page.h},false);
+    detail_label(page,0,"Relations");
     if (!p) { detail_back(s,page); return; }
     static const char *const alignment[]={"Pure good","Good","Pure neutral","Neutral","Evil","Pure evil","None"};
     size_t count=s->sim.player_count<12?s->sim.player_count:12;
@@ -1049,7 +1062,9 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         selected=0;
         while (selected<count && s->sim.players[selected].id==p->id) selected++;
     }
-    aow_ui_list_begin(page.ui,detail_area(page,1,9,0,1),(int)count,&s->diplomacy.scroll);
+    aow_rect_t list=detail_area(page,1,9,0,1);
+    list.w=list.w*2/3;
+    aow_ui_list_begin(page.ui,list,(int)count,&s->diplomacy.scroll);
     for (size_t i=0;i<count;i++) {
         const aow_sim_player_t *other=&s->sim.players[i];
         const char *state="Unknown";
@@ -1065,6 +1080,25 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
     }
     if (!draw) s->diplomacy.index=selected;
     if (selected<count) {
+        const aow_sim_player_t *rival=&s->sim.players[selected];
+        int race=rival->race_id>=0?rival->race_id:0;
+        aow_rect_t card={list.x+list.w+8,list.y,page.w-list.x-list.w-28,list.h};
+        aow_ui_draw_panel(page.ui,card,(aow_color_t){65,69,55,255});
+        aow_ui_draw_stone_frame(page.ui,&s->assets[AOW_UI_ASSET_GENERICF],card,false);
+        aow_rect_t portrait={card.x+12,card.y+12,102,118};
+        if (draw) {
+            const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)(race%12));
+            aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+            if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,portrait,(aow_color_t){255,255,255,255});
+        }
+        (void)aow_ui_draw_asset_slot(page.ui,&s->assets[AOW_UI_ASSET_RELFR],0,portrait);
+        (void)aow_ui_draw_asset_slot(page.ui,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+race%13),(aow_rect_t){card.x+120,card.y+12,48,48});
+        aow_diplomacy_t relation=(unsigned)rival->id<AOW_MAP_DIPLOMACY_SLOTS?p->diplomacy[rival->id]:AOW_DIPLOMACY_PEACE;
+        const char *state=relation==AOW_DIPLOMACY_WAR?"War":relation==AOW_DIPLOMACY_ALLIANCE?"Alliance":"Peace";
+        aow_color_t badge=relation==AOW_DIPLOMACY_WAR?(aow_color_t){150,45,38,255}:relation==AOW_DIPLOMACY_ALLIANCE?(aow_color_t){55,130,65,255}:(aow_color_t){175,135,45,255};
+        aow_rect_t badge_rect={card.x+12,card.y+145,card.w-24,28};
+        aow_ui_draw_panel(page.ui,badge_rect,badge);
+        aow_ui_draw_label(page.ui,badge_rect,state,(aow_color_t){255,245,220,255});
         static const char *const labels[]={"Peace","Alliance","War"};
         static const aow_diplomacy_t states[]={AOW_DIPLOMACY_PEACE,AOW_DIPLOMACY_ALLIANCE,AOW_DIPLOMACY_WAR};
         for (int i=0;i<3;i++)

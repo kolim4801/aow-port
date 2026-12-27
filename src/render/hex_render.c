@@ -85,6 +85,7 @@ bool aow_hex_renderer_init(aow_hex_renderer_t *hex, aow_renderer_t *renderer, ao
     hex->has_unit_shadow = load_library(vfs, "Images/UShadow.ILB", &hex->unit_shadow);
     hex->has_targhex = load_library(vfs, "Images/Targhex.ILB", &hex->targhex);
     hex->has_icon_move = load_library(vfs, "Int/IconMove.ILB", &hex->icon_move);
+    hex->has_scan_obj = load_library(vfs, "Int/ScanObj.ilb", &hex->scan_obj);
     hex->has_hextrans = load_library(vfs, "Images/HEXTRANS.ILB", &hex->hextrans);
     for (i = 0; i < sizeof feature_paths / sizeof feature_paths[0]; ++i)
         if (feature_paths[i]) hex->has_features[i] = load_library(vfs, feature_paths[i], &hex->features[i]);
@@ -105,6 +106,7 @@ void aow_hex_renderer_destroy(aow_hex_renderer_t *hex)
     aow_ilb_free(&hex->water_anim); aow_ilb_free(&hex->unit_shadow);
     aow_ilb_free(&hex->hextrans);
     aow_ilb_free(&hex->targhex); aow_ilb_free(&hex->icon_move);
+    aow_ilb_free(&hex->scan_obj);
     for (i = 0; i <= AOW_TERRAIN_LAVA; ++i) aow_ilb_free(&hex->terrain[i]);
     for (i = 0; i < 7; ++i) aow_ilb_free(&hex->features[i]);
     aow_ilb_free(&hex->shields); aow_ilb_free(&hex->flags); aow_ilb_free(&hex->font);
@@ -339,9 +341,10 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                     case AOW_TERRAIN_WASTELAND: base_index = 80; break;
                     default: break;
                 }
-                if (base_index + d < hex->hextrans.slot_count) {
-                    sp = slot(r, &hex->hextrans, "hex-trans", base_index + d);
-                    if (sp) sprite_center(r, sp, x, y, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint);
+                uint32_t index = base_index + ((d + 1u) % 6u);
+                if (index < hex->hextrans.slot_count) {
+                    sp = slot(r, &hex->hextrans, "hex-trans", index);
+                    if (sp) sprite_center(r, sp, x + 3.0 * cam->zoom, y + 4.0 * cam->zoom, sp->surface.width * cam->zoom, sp->surface.height * cam->zoom, tint);
                 }
             }
         }
@@ -643,16 +646,43 @@ bool aow_hex_renderer_draw_minimap(const aow_hex_renderer_t *hex, const aow_hex_
     sx = (double)inner.w / map->width; sy = (double)inner.h / map->height;
     for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
         const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
-        aow_color_t color = shrouded(map, c) ? bg : terrain_color(c->terrain, map->active_layer, c->elevation, map->show_fog && c->fog == AOW_FOG_EXPLORED);
+        bool explored = map->show_fog && c->fog == AOW_FOG_EXPLORED;
+        aow_color_t color = shrouded(map, c) ? bg : terrain_color(c->terrain, map->active_layer, c->elevation, explored);
+        if (!shrouded(map, c) && (map->minimap_filters & AOW_MINIMAP_HIDE_TERRAIN) && c->terrain != AOW_TERRAIN_WATER && c->terrain != AOW_TERRAIN_LAVA)
+            color = shade((aow_color_t){122, 104, 78, 255}, explored ? 0.55 : 1.0);
         aow_rect_t pixel = {inner.x + clamp_i32(x * sx), inner.y + clamp_i32(y * sy), (int32_t)fmax(1, ceil((x + 1) * sx) - floor(x * sx)), (int32_t)fmax(1, ceil((y + 1) * sy) - floor(y * sy))};
         aow_soft_fill_rect(s, pixel, color);
-        if (!shrouded(map, c) && c->feature == AOW_FEATURE_CITY) aow_soft_fill_rect(s, pixel, shade(c->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[c->owner % 8], map->show_fog && c->fog == AOW_FOG_EXPLORED ? 0.55 : 1));
     }
-    if (map->units) for (i = 0; i < map->unit_count; ++i) {
+    if (!(map->minimap_filters & AOW_MINIMAP_HIDE_CITIES)) for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
+        const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
+        if (!shrouded(map, c) && c->feature == AOW_FEATURE_CITY) {
+            bool explored = map->show_fog && c->fog == AOW_FOG_EXPLORED;
+            aow_color_t city_color = c->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[c->owner % 8];
+            aow_rect_t marker = {inner.x + clamp_i32(x * sx), inner.y + clamp_i32(y * sy), 3, 3};
+            marker.w = inner.w < marker.w ? inner.w : marker.w;
+            marker.h = inner.h < marker.h ? inner.h : marker.h;
+            if (marker.x > inner.x + inner.w - marker.w) marker.x = inner.x + inner.w - marker.w;
+            if (marker.y > inner.y + inner.h - marker.h) marker.y = inner.y + inner.h - marker.h;
+            aow_soft_fill_rect(s, marker, (aow_color_t){35, 30, 25, 255});
+            aow_soft_fill_rect(s, (aow_rect_t){marker.x + (marker.w > 1), marker.y + (marker.h > 1), 1, 1}, shade(city_color, explored ? 0.55 : 1.0));
+        }
+    }
+    if (!(map->minimap_filters & AOW_MINIMAP_HIDE_UNITS) && map->units) for (i = 0; i < map->unit_count; ++i) {
         const aow_hex_render_unit_t *u = &map->units[i];
         const aow_hex_render_cell_t *c = cell_at(map, u->col, u->row);
-        if (u->layer == map->active_layer && c && !shrouded(map, c))
-            aow_soft_fill_rect(s, (aow_rect_t){inner.x + clamp_i32(u->col * sx), inner.y + clamp_i32(u->row * sy), 2, 2}, u->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[u->owner % 8]);
+        if (u->layer == map->active_layer && c && !shrouded(map, c)) {
+            int32_t mx = inner.x + clamp_i32(u->col * sx), my = inner.y + clamp_i32(u->row * sy);
+            aow_color_t owner = u->owner == UINT32_MAX ? (aow_color_t){165, 160, 145, 255} : owners[u->owner % 8];
+            aow_rect_t marker = {mx, my, u->is_leader ? 3 : 2, u->is_leader ? 3 : 2};
+            marker.w = inner.w < marker.w ? inner.w : marker.w;
+            marker.h = inner.h < marker.h ? inner.h : marker.h;
+            if (marker.x > inner.x + inner.w - marker.w) marker.x = inner.x + inner.w - marker.w;
+            if (marker.y > inner.y + inner.h - marker.h) marker.y = inner.y + inner.h - marker.h;
+            if (u->is_leader) {
+                aow_soft_fill_rect(s, marker, (aow_color_t){255, 255, 255, 255});
+                aow_soft_fill_rect(s, (aow_rect_t){marker.x + (marker.w > 1), marker.y + (marker.h > 1), 1, 1}, owner);
+            } else aow_soft_fill_rect(s, marker, owner);
+        }
     }
     aow_camera_screen_to_world(camera, camera->viewport_x, camera->viewport_y, &wx1, &wy1);
     aow_camera_screen_to_world(camera, camera->viewport_x + camera->viewport_w, camera->viewport_y + camera->viewport_h, &wx2, &wy2);
