@@ -66,6 +66,49 @@ static void strategic_income(aow_ui_session_t *s, aow_rect_t r, int amount, int 
     u->font=saved;
 }
 
+static void strategic_turn_indicators(aow_ui_session_t *s, int gold_x, int bar_y)
+{
+    static const aow_color_t colors[8]={
+        {210,58,48,255}, {65,110,220,255}, {65,175,85,255},
+        {225,195,55,255}, {165,90,190,255}, {225,135,45,255},
+        {90,195,195,255}, {210,210,210,255}
+    };
+    const aow_color_t dark={58,52,32,255}, light={210,194,132,255};
+    const aow_color_t brass={168,142,76,255}, sand={226,191,108,255};
+    aow_ui_ctx_t *u=&s->ui;
+    int clock_x=gold_x-54, hg_x=clock_x-16, n=0;
+    for (size_t i=0;i<s->sim.player_count && n<8;i++)
+        if (s->sim.players[i].alive && !s->sim.players[i].is_independent) n++;
+    int pips_x=hg_x-(n*8+6);
+    strategic_recess(u,(aow_rect_t){pips_x,bar_y+14,n*8+6,22},
+                     (aow_color_t){35,34,25,255},dark,light);
+    int pip=0;
+    for (size_t i=0;i<s->sim.player_count && pip<n;i++) {
+        const aow_sim_player_t *p=&s->sim.players[i];
+        if (!p->alive || p->is_independent) continue;
+        unsigned index=p->id>=0 ? (unsigned)p->id%8u : (unsigned)pip;
+        aow_color_t color=colors[index];
+        if (p->turn_ended) { color.r/=2; color.g/=2; color.b/=2; }
+        int x=pips_x+3+pip*8;
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){x+1,bar_y+19,4,12},color);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){x,bar_y+21,6,8},color);
+        pip++;
+    }
+    int y=bar_y+17;
+    aow_renderer_fill_rect(u->renderer,(aow_rect_t){hg_x,y,10,2},brass);
+    aow_renderer_fill_rect(u->renderer,(aow_rect_t){hg_x,y+14,10,2},brass);
+    for (int row=0;row<6;row++) {
+        int inset=row<3 ? row : 5-row;
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){hg_x+1+inset,y+2+row,8-2*inset,1},sand);
+        aow_renderer_fill_rect(u->renderer,(aow_rect_t){hg_x+1+inset,y+13-row,8-2*inset,1},sand);
+    }
+    aow_rect_t clock={clock_x,bar_y+14,48,22};
+    strategic_recess(u,clock,(aow_color_t){168,158,126,255},dark,light);
+    char label[32];
+    snprintf(label,sizeof label,"Day %" PRIu32,s->sim.turn);
+    strategic_centered(s,clock,label,(aow_color_t){32,26,16,255});
+}
+
 static bool strategic_tab_colored(aow_ui_ctx_t *u, aow_rect_t r, const char *label,
                                  aow_color_t color, aow_color_t hot_color)
 {
@@ -1001,6 +1044,8 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             }
             (void)aow_ui_draw_asset_slot(u,tb,2,(aow_rect_t){(int)w-155,map_pane_h,155,48});
         }
+        if (gold_x-(52+5*tab_w)>=144)
+            strategic_turn_indicators(s,gold_x,map_pane_h);
         (void)aow_ui_draw_asset_slot(u,tb,51,(aow_rect_t){gold_x,map_pane_h+12,res_w,26});
         (void)aow_ui_draw_asset_slot(u,tb,52,(aow_rect_t){mana_x,map_pane_h+12,res_w,26});
         strategic_income(s,(aow_rect_t){gold_x+28,map_pane_h+12,res_w-30,26},p?p->gold:0,p?p->gold_income:0);
