@@ -143,7 +143,8 @@ bool aow_ui_session_init(aow_ui_session_t *s, const aow_ui_config_t *config)
     aow_render_config_defaults(&rc);
     rc.width = s->options.display.width;
     rc.height = s->options.display.height;
-    rc.backend = config->headless ? AOW_RENDER_BACKEND_SOFTWARE : AOW_RENDER_BACKEND_AUTO;
+    /* UI mixes direct software draws with renderer sprite calls. */
+    rc.backend = AOW_RENDER_BACKEND_SOFTWARE;
     rc.headless = config->headless;
     rc.vsync = s->options.display.vsync;
     rc.ui_scale_percent = (int)s->options.display.ui_scale;
