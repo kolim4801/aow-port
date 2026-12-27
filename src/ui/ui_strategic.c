@@ -167,7 +167,6 @@ static const aow_image_sequence_t *first_mountain_sequence(const aow_terrain_def
         const char *name = seq->library;
         for (const char *p = name; *p; ++p) if (*p == '/' || *p == '\\') name = p + 1;
         if (strcasecmp(name, "MOUNTAIN.ILB") == 0 || strcasecmp(name, "MOUNTAIN") == 0) return seq;
-        return NULL;
     }
     return NULL;
 }
@@ -497,6 +496,15 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                         }
                     }
                     const aow_image_sequence_t *mountain_seq = first_mountain_sequence(overlay);
+                    if (overlay && dst->feature == AOW_FEATURE_NONE) {
+                        const char *label = overlay->label;
+                        if (overlay->category == 3 || (label &&
+                            (strstr(label, "mount") || strstr(label, "Mount"))))
+                            dst->feature = AOW_FEATURE_MOUNTAIN;
+                        else if (overlay->category == 2 || (label &&
+                                 (strstr(label, "hill") || strstr(label, "Hill"))) || mountain_seq)
+                            dst->feature = AOW_FEATURE_HILLS;
+                    }
                     if (mountain_seq && (dst->feature == AOW_FEATURE_HILLS || dst->feature == AOW_FEATURE_MOUNTAIN)) {
                         uint32_t slot = aow_mountain_slot(dst->terrain, dst->feature, x, y);
                         if (slot < 30u)
