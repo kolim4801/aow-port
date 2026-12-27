@@ -269,27 +269,49 @@ fail:
     aow_sim_free(&t); return false;
 }
 
-static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level, int32_t radius)
+static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level, int32_t radius,
+                   const int32_t *owner_idx)
 {
-    size_t p, i, offset = 0, n; const aow_map_level_t *l;
-    if (level < 0 || level >= s->map.level_count || radius < 0) return;
-    for (p = 0; p < s->player_count; ++p) if (s->players[p].id == owner) break;
+    size_t p, i, offset = 0; const aow_map_level_t *l;
+    if (radius < 0 || level < 0 || (uint32_t)level >= s->map.level_count ||
+        (uint32_t)level >= AOW_MAP_MAX_LEVELS) return;
+    if (owner_idx && owner >= 0 && owner < AOW_MAP_DIPLOMACY_SLOTS && owner_idx[owner] >= 0)
+        p = (size_t)owner_idx[owner];
+    else for (p = 0; p < s->player_count; ++p) if (s->players[p].id == owner) break;
     if (p == s->player_count || !s->players[p].fog) return;
     for (i = 0; i < (size_t)level; ++i) offset += (size_t)s->map.levels[i].width * s->map.levels[i].height;
-    l = &s->map.levels[level]; n = (size_t)l->width * l->height;
-    for (i = 0; i < n; ++i) {
-        aow_hex_t a = {x, y}, b = {(int32_t)(i % l->width), (int32_t)(i / l->width)};
-        if (aow_hex_distance(a, b) <= (uint64_t)radius) {
-            ++s->players[p].fog[offset + i];
-            s->players[p].shroud.bits[(offset + i) / 8u] &= (uint8_t)~(1u << ((offset + i) % 8u));
+    l = &s->map.levels[level];
+    int64_t x0 = (int64_t)x - radius, x1 = (int64_t)x + radius;
+    int64_t y0 = (int64_t)y - radius, y1 = (int64_t)y + radius;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= l->width) x1 = (int64_t)l->width - 1;
+    if (y0 < 0) y0 = 0;
+    if (y1 >= l->height) y1 = (int64_t)l->height - 1;
+    if (x0 > x1 || y0 > y1) return;
+    aow_hex_t a = {x, y}; uint64_t r64 = (uint64_t)radius;
+    uint32_t *fog = s->players[p].fog; uint8_t *shroud = s->players[p].shroud.bits;
+    for (int32_t ry = (int32_t)y0; ry <= (int32_t)y1; ++ry) {
+        size_t row_off = offset + (size_t)(uint32_t)ry * l->width;
+        for (int32_t rx = (int32_t)x0; rx <= (int32_t)x1; ++rx) {
+            if (aow_hex_distance(a, (aow_hex_t){rx, ry}) <= r64) {
+                size_t cell = row_off + (size_t)(uint32_t)rx;
+                ++fog[cell];
+                shroud[cell >> 3] &= (uint8_t)~(1u << (cell & 7u));
+            }
         }
     }
 }
 
 void aow_sim_update_vision(aow_sim_t *s)
 {
-    size_t i; bool darkness;
+    size_t i; bool darkness; int32_t owner_idx[AOW_MAP_DIPLOMACY_SLOTS];
     if (!s) return;
+    for (i = 0; i < AOW_MAP_DIPLOMACY_SLOTS; ++i) owner_idx[i] = -1;
+    for (i = 0; i < s->player_count; ++i) {
+        int32_t id = s->players[i].id;
+        if (id >= 0 && id < AOW_MAP_DIPLOMACY_SLOTS && owner_idx[id] < 0 && i <= INT32_MAX)
+            owner_idx[id] = (int32_t)i;
+    }
     darkness = (s->ngplus.modifiers & AOW_NGPLUS_ETERNAL_NIGHT) != 0;
     for (i = 0; i < s->player_count; ++i) if (s->players[i].fog)
         memset(s->players[i].fog, 0, s->hex_count * sizeof(*s->players[i].fog));
@@ -298,13 +320,13 @@ void aow_sim_update_vision(aow_sim_t *s)
         if (u->hp > 0) {
             int32_t v_lvl = u->vision > 4 ? (u->vision - 4) / 2 : 0;
             aow_vision_radius_t v = aow_unit_vision(v_lvl, u->level != 0, u->dark_vision, darkness, u->true_sight);
-            reveal(s, u->owner, u->x, u->y, u->level, v.main);
+            reveal(s, u->owner, u->x, u->y, u->level, v.main, owner_idx);
         }
     }
     for (i = 0; i < s->city_count; ++i) {
         const aow_sim_city_t *c = &s->cities[i];
         if (c->kind == AOW_STRUCTURE_CITY && !c->razed)
-            reveal(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness));
+            reveal(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness), owner_idx);
     }
 }
 
