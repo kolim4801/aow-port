@@ -603,8 +603,11 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         double x, y, w = proj.w, h = proj.h;
         unsigned int j;
         char count[4];
-        if (u->layer != map->active_layer || u->row != row || !c || shrouded(map, c) || u->col < b.min_col || u->col > b.max_col) continue;
+        if (u->layer != map->active_layer || u->row != row || !c || shrouded(map, c) ||
+            ((u->offset_x == 0.0 && u->offset_y == 0.0) && (u->col < b.min_col || u->col > b.max_col))) continue;
         proj_hex(&proj, u->col, u->row, &x, &y);
+        x += u->offset_x * camera->zoom;
+        y += u->offset_y * camera->zoom;
         if (u->selected) aow_soft_draw_hex(s, x, y, w * 0.8, h * 0.55, (aow_color_t){255, 230, 80, 255}, (aow_color_t){0, 0, 0, 0});
         if (hex->has_unit_shadow) {
             sp = aow_sprite_cache_get(&hex->renderer->cache, "hex-unit-shadow#0");

@@ -74,6 +74,40 @@ static bool layer_switcher(Session *s)
     return true;
 }
 
+static bool move_glide(Session *s)
+{
+    CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
+    aow_sim_stack_t *stack = NULL;
+    for (size_t i = 0; i < s->sim.stack_count; ++i)
+        if (s->sim.stacks[i].owner == s->sim.active_player &&
+            s->sim.stacks[i].level >= 0 && s->sim.stacks[i].level < AOW_LAYER_COUNT) {
+            stack = &s->sim.stacks[i];
+            break;
+        }
+    CHECK(stack);
+    aow_ui_strategic_state_t *ui = &s->strategic;
+    ui->stack_id = ui->move_anim_stack_id = stack->id;
+    ui->move_anim_from_x = 10.0; ui->move_anim_from_y = 20.0;
+    ui->move_anim_to_x = 0.0; ui->move_anim_to_y = 0.0;
+    ui->move_anim_t = 0.0f;
+    ui->move_anim_active = true;
+    double previous_x = 11.0, previous_y = 21.0;
+    for (int frame_index = 0; frame_index < 12; ++frame_index) {
+        aow_ui_strategic_update(s);
+        CHECK(aow_ui_strategic_sync_map(s));
+        const aow_hex_render_unit_t *unit = NULL;
+        for (size_t i = 0; i < ui->map.unit_count; ++i)
+            if (ui->render_units[i].selected) { unit = &ui->render_units[i]; break; }
+        CHECK(unit && unit->offset_x >= 0.0 && unit->offset_y >= 0.0);
+        if (frame_index == 0) CHECK(unit->offset_x > 0.0 && unit->offset_y > 0.0);
+        CHECK(unit->offset_x <= previous_x && unit->offset_y <= previous_y);
+        previous_x = unit->offset_x; previous_y = unit->offset_y;
+    }
+    CHECK(!ui->move_anim_active && ui->move_anim_t == 1.0f);
+    CHECK(previous_x == 0.0 && previous_y == 0.0);
+    return true;
+}
+
 static bool action(Session *s, aow_input_action_type_t type, aow_input_source_t source)
 {
     aow_input_action_t a = {.type = type, .mode = s->input.mode, .source = source,
@@ -473,6 +507,7 @@ static bool suite(const char *root, const char *capture)
     cfg.ai_hook = (aow_ui_ai_hook_t){count_turn, count_turn, &calls};
     CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, layer_switcher, NULL));
+    CHECK(run(&cfg, move_glide, NULL));
     CHECK(run(&cfg, flow, NULL));
     CHECK(remove(capture) == 0);
     cfg.capture_internal_enabled = false;

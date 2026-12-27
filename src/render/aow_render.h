@@ -141,6 +141,7 @@ typedef struct {
 } aow_hex_render_cell_t;
 typedef struct {
     int32_t col, row;
+    double offset_x, offset_y;
     aow_hex_layer_t layer;
     uint32_t owner, flags;
     const char *sprite_key;

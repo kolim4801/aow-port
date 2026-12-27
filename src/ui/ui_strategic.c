@@ -245,6 +245,9 @@ void aow_ui_strategic_free(aow_ui_session_t *s)
     s->strategic.stamped_layers = NULL;
     s->strategic.stamped_count = s->strategic.stamped_cap = 0;
     s->strategic.terrain_baked = false;
+    s->strategic.move_anim_active = false;
+    s->strategic.move_anim_t = 0.0f;
+    s->strategic.move_anim_stack_id = 0;
     s->strategic.hover_path_valid = false;
     s->strategic.hover_path_stack_id = 0;
     s->strategic.hover_path_tick = 0;
@@ -518,6 +521,12 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key(s, lead),
             .race_id=(uint8_t)(race < 0 ? 0 : race > UINT8_MAX ? UINT8_MAX : race),
             .is_leader=lead && lead->is_leader};
+        if (ui->move_anim_active && st->id == ui->move_anim_stack_id) {
+            float u = 1.0f - ui->move_anim_t;
+            double inv = (double)(u * u * u);
+            ui->render_units[units - 1].offset_x = (ui->move_anim_from_x - ui->move_anim_to_x) * inv;
+            ui->render_units[units - 1].offset_y = (ui->move_anim_from_y - ui->move_anim_to_y) * inv;
+        }
     }
     ui->map.units = ui->render_units;
     ui->map.unit_count = units;
@@ -577,9 +586,29 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
 static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_t actor,
                               aow_sim_pos_t dst)
 {
+    aow_sim_stack_t *stack = kind == AOW_CMD_MOVE_STACK ? strategic_stack(s, actor) : NULL;
+    int32_t old_x = stack ? stack->x : 0, old_y = stack ? stack->y : 0;
+    int32_t old_level = stack ? stack->level : 0;
+    bool had_stack = stack != NULL;
     aow_sim_cmd_t cmd = {.kind=kind,.player=s->sim.active_player,.actor_id=actor,.destination=dst,
                          .tick=s->sim.sim_tick};
     if (aow_sim_exec_cmd(&s->sim,&cmd)) {
+        stack = had_stack ? strategic_stack(s, actor) : NULL;
+        if (stack && (stack->x != old_x || stack->y != old_y) && stack->level == old_level) {
+            aow_ui_strategic_state_t *ui = &s->strategic;
+            if (ui->move_anim_active && ui->move_anim_stack_id == stack->id) {
+                float u = 1.0f - ui->move_anim_t;
+                double inv = (double)(u * u * u);
+                ui->move_anim_from_x = ui->move_anim_to_x + (ui->move_anim_from_x - ui->move_anim_to_x) * inv;
+                ui->move_anim_from_y = ui->move_anim_to_y + (ui->move_anim_from_y - ui->move_anim_to_y) * inv;
+            } else {
+                aow_camera_hex_to_world(&s->renderer.camera, old_x, old_y, &ui->move_anim_from_x, &ui->move_anim_from_y);
+            }
+            aow_camera_hex_to_world(&s->renderer.camera, stack->x, stack->y, &ui->move_anim_to_x, &ui->move_anim_to_y);
+            ui->move_anim_stack_id = stack->id;
+            ui->move_anim_t = 0.0f;
+            ui->move_anim_active = true;
+        }
         if (kind==AOW_CMD_END_TURN) aow_ui_session_play_ui_sfx(s,"Sfx/Events/NEWTURN.WAV");
         else if (kind==AOW_CMD_MOVE_STACK || kind==AOW_CMD_ENTER_CAVE)
             aow_ui_session_play_ui_sfx(s,"Sfx/Moves/FStep1.wav");
@@ -595,6 +624,13 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if (s->sim.map.viewed_layer>=layers) s->sim.map.viewed_layer=0;
     if (draw && !aow_ui_strategic_sync_map(s)) return;
     aow_ui_strategic_state_t *st = &s->strategic;
+    if (!draw && st->move_anim_active) {
+        st->move_anim_t += 0.10f;
+        if (st->move_anim_t >= 1.0f) {
+            st->move_anim_active = false;
+            st->move_anim_t = 1.0f;
+        }
+    }
     aow_ui_ctx_t *u = &s->ui;
     uint32_t w=s->renderer.framebuffer.width, h=s->renderer.framebuffer.height;
     if (!w) w=s->config.width ? s->config.width : 800;
