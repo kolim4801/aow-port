@@ -36,17 +36,23 @@ static bool contains_name(const char *text, const char *name)
     }
     return false;
 }
-static bool ability(const aow_sim_t *s, const aow_sim_unit_t *u, const char *name)
+static bool ability_matching(const aow_sim_t *s, const aow_sim_unit_t *u, const char *name,
+                             const char *excluded)
 {
     if (!s->rules) return false;
     for (size_t i = 0; i < s->rules->ability_count; ++i) {
         const aow_ability_def_t *a = &s->rules->abilities[i];
-        if (a->id < 0 || !contains_name(a->description, name)) continue;
+        if (a->id < 0 || !contains_name(a->description, name) ||
+            (excluded && contains_name(a->description, excluded))) continue;
         size_t id = (size_t)a->id;
         if ((u->abilities.bits && id < u->abilities.bit_count && (u->abilities.bits[id / 8] & (1u << (id % 8)))) ||
             (id < 64 && (u->enchantments & (UINT64_C(1) << id)))) return true;
     }
     return false;
+}
+static bool ability(const aow_sim_t *s, const aow_sim_unit_t *u, const char *name)
+{
+    return ability_matching(s, u, name, NULL);
 }
 static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t *u, bool defending, bool has_charge)
 {
@@ -63,6 +69,18 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
     c.extra_strike = ability(s,u,"extra strike"); c.first_strike = ability(s,u,"first strike");
     c.charge = has_charge && ability(s,u,"charge"); c.parry = ability(s,u,"parry");
     c.polearm = ability(s,u,"polearm"); c.backstab = ability(s,u,"backstab");
+    c.max_hp = u->max_hp;
+    c.dragon_slaying = ability(s,u,"dragon slaying");
+    c.holy_champion = ability_matching(s,u,"holy champion","unholy champion");
+    c.unholy_champion = ability(s,u,"unholy champion");
+    c.life_steal = ability(s,u,"life steal");
+    c.is_dragon = ability_matching(s,u,"dragon","slaying");
+    c.is_machine = ability(s,u,"machine");
+    if (u->def_index >= 0 && s->rules && (size_t)u->def_index < s->rules->unit_count) {
+        int32_t align = s->rules->units[u->def_index].alignment;
+        c.is_good = align == AOW_ALIGN_PURE_GOOD || align == AOW_ALIGN_GOOD;
+        c.is_evil = align == AOW_ALIGN_EVIL || align == AOW_ALIGN_PURE_EVIL;
+    }
     return c;
 }
 static size_t team(aow_tactical_battle_t *b, unsigned side, aow_tactical_stack_t **out)
@@ -158,7 +176,17 @@ static void advance(aow_sim_t *s)
 static int damage(aow_sim_t *s, const aow_combatant_t *a, aow_sim_unit_t *target, int penalty)
 {
     aow_combatant_t d=build_combatant(s,target,target->guarding,false);
-    int amount=aow_combat_roll_damage(&s->rng,a->stats.damage,a->stats.attack-penalty,d.stats.defense,a->damage_types,d.immunities,d.protections,d.weaknesses);
+    int64_t bonus=(a->dragon_slaying && d.is_dragon ? 3 : 0) +
+              (a->holy_champion && d.is_evil ? 2 : 0) +
+              (a->unholy_champion && d.is_good ? 2 : 0);
+    int64_t atk=(int64_t)a->stats.attack-penalty;
+    int64_t dmg=a->stats.damage;
+    atk+=bonus; dmg+=bonus;
+    if(atk<INT32_MIN) atk=INT32_MIN;
+    if(atk>INT32_MAX) atk=INT32_MAX;
+    if(dmg<INT32_MIN) dmg=INT32_MIN;
+    if(dmg>INT32_MAX) dmg=INT32_MAX;
+    int amount=aow_combat_roll_damage(&s->rng,(int32_t)dmg,(int32_t)atk,d.stats.defense,a->damage_types,d.immunities,d.protections,d.weaknesses);
     return aow_combat_apply_damage(&target->hp,amount);
 }
 bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
@@ -186,14 +214,13 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         else {
             uint64_t dist=aow_hex_distance((aow_hex_t){ap->x,ap->y},(aow_hex_t){dp->x,dp->y}); if(!dist) return false;
             aow_combatant_t ac=build_combatant(s,a,a->guarding,a->moved), dc=build_combatant(s,d,d->guarding,d->moved);
-            if(ability(s,a,"dragon slaying") && ability(s,d,"dragon")) { ac.stats.attack+=3; ac.stats.damage+=3; }
-            if(dist==1) { aow_melee_result_t r=aow_combat_melee(&s->rng,&ac,&dc); a->hp=ac.stats.hp; d->hp=dc.stats.hp; value=r.damage_to_defender; if(value>0 && ability(s,a,"life stealing") && a->hp>0 && a->hp<a->max_hp) ++a->hp; if(r.damage_to_attacker>0 && ability(s,d,"life stealing") && d->hp>0 && d->hp<d->max_hp) ++d->hp; if(r.damage_to_attacker>0) award(s,d,a->hp<=0?20:5); }
+            if(dist==1) { aow_melee_result_t r=aow_combat_melee(&s->rng,&ac,&dc); a->hp=ac.stats.hp; d->hp=dc.stats.hp; value=r.damage_to_defender; if(r.damage_to_attacker>0) award(s,d,a->hp<=0?20:5); }
             else if(cmd->argument==2) {
                 aow_hex_t tiles[32]; aow_hex_direction_t dir=AOW_HEX_N; uint64_t best=UINT64_MAX;
                 for(int k=0;k<6;++k) { aow_hex_t probe[32]; size_t n=aow_combat_breath_mask((aow_hex_t){ap->x,ap->y},(aow_hex_direction_t)k,probe,32); for(size_t i=0;i<n && i<32;++i) { uint64_t x=aow_hex_distance(probe[i],(aow_hex_t){dp->x,dp->y}); if(x<best) { best=x; dir=(aow_hex_direction_t)k; } } }
                 size_t n=aow_combat_breath_mask((aow_hex_t){ap->x,ap->y},dir,tiles,32); aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1]; size_t count=team(b,ds,list);
                 for(size_t j=0;j<count;++j) for(unsigned i=0;i<list[j]->unit_count;++i) { aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]); aow_sim_pos_t p=list[j]->positions[i]; if(!v || v->hp<=0) continue; for(size_t k=0;k<n && k<32;++k) if(tiles[k].x==p.x && tiles[k].y==p.y) { int hit=damage(s,&ac,v,(int)(dist/4)+(b->wall_hp>0 && !b->wall_breached?2:0)); value+=hit; if(hit) award(s,a,v->hp<=0?20:5); break; } }
-            } else value=damage(s,&ac,d,(int)(dist/4)+(b->wall_hp>0 && !b->wall_breached?2:0));
+            } else { value=damage(s,&ac,d,(int)(dist/4)+(b->wall_hp>0 && !b->wall_breached?2:0)); }
             if(value>0 && cmd->argument!=2) award(s,a,d->hp<=0?20:5);
         }
         a->acted=true; break;

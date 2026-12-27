@@ -125,10 +125,18 @@ static uint8_t strike_quota(const aow_combatant_t *unit, bool initiator)
     return initiator && unit->extra_strike ? 3 : 2;
 }
 
+static int32_t strike_bonus_damage(const aow_combatant_t *source,
+                                   const aow_combatant_t *target)
+{
+    return (source->dragon_slaying && target->is_dragon ? 3 : 0) +
+           (source->holy_champion && target->is_evil ? 2 : 0) +
+           (source->unholy_champion && target->is_good ? 2 : 0);
+}
+
 static int32_t strike_damage_parameter(const aow_combatant_t *source,
                                         const aow_combatant_t *target, bool opening)
 {
-    int64_t damage = source->stats.damage;
+    int64_t damage = (int64_t)source->stats.damage + strike_bonus_damage(source, target);
     if (opening && source->charge && !target->polearm)
         damage += 2;
     if (opening && source->backstab && !target->can_retaliate)
@@ -155,7 +163,7 @@ aow_melee_result_t aow_combat_melee(aow_rng_t *rng, aow_combatant_t *attacker,
         aow_combatant_t *source = retaliating ? defender : attacker;
         aow_combatant_t *target = retaliating ? attacker : defender;
         bool opening = !retaliating && result.attacker_strikes == 0;
-        int64_t attack = source->stats.attack;
+        int64_t attack = (int64_t)source->stats.attack + strike_bonus_damage(source, target);
         if (opening && target->parry)
             attack -= 2;
 
@@ -163,6 +171,10 @@ aow_melee_result_t aow_combat_melee(aow_rng_t *rng, aow_combatant_t *attacker,
             clamp_stat(attack), clamp_stat(target->stats.defense), source->damage_types,
             target->immunities, target->protections, target->weaknesses);
         int32_t applied = aow_combat_apply_damage(&target->stats.hp, damage);
+        if (applied > 0 && source->life_steal && !target->is_machine &&
+            source->stats.hp > 0 && source->stats.hp < source->max_hp &&
+            source->stats.hp < INT32_MAX)
+            ++source->stats.hp;
         if (retaliating) {
             ++result.defender_strikes;
             result.damage_to_attacker += applied;

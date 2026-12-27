@@ -193,6 +193,46 @@ static void melee(void)
             CHECK(!a.stats.hp && !m.attacker_strikes && m.defender_strikes == 1);
         }
     }
+    for (unsigned i = 0; i < 64; ++i) {
+        aow_rng_t start = seeded(i + 1), ref = start;
+        unsigned roll = aow_rng_next_range_u32(&ref, 0, 20);
+        for (unsigned mode = 0; mode < 6; ++mode) {
+            a = b = unit;
+            a.strike_mp = 1; b.can_retaliate = false;
+            a.dragon_slaying = mode < 2;
+            a.holy_champion = mode == 2 || mode == 3;
+            a.unholy_champion = mode >= 4;
+            b.is_dragon = mode == 0; b.is_evil = mode == 2; b.is_good = mode == 4;
+            int bonus = mode == 0 ? 3 : (mode == 2 || mode == 4 ? 2 : 0);
+            rng = start;
+            m = aow_combat_melee(&rng, &a, &b);
+            CHECK(m.damage_to_defender == aow_combat_damage_for_roll(8 + bonus, 5 + bonus, 5, roll));
+            a = b = unit;
+            a.strike_mp = b.strike_mp = 1; b.first_strike = true;
+            b.dragon_slaying = mode < 2;
+            b.holy_champion = mode == 2 || mode == 3;
+            b.unholy_champion = mode >= 4;
+            a.is_dragon = mode == 0; a.is_evil = mode == 2; a.is_good = mode == 4;
+            rng = start;
+            m = aow_combat_melee(&rng, &a, &b);
+            CHECK(m.damage_to_attacker == aow_combat_damage_for_roll(8 + bonus, 5 + bonus, 5, roll));
+        }
+        a = b = unit;
+        a.stats.hp = 10; a.max_hp = 11; a.life_steal = true;
+        a.strike_mp = 1; b.can_retaliate = false;
+        rng = start; m = aow_combat_melee(&rng, &a, &b);
+        CHECK(a.stats.hp == 10 + (m.damage_to_defender > 0));
+        a.stats.hp = 11; b.stats.hp = 50; rng = start;
+        (void)aow_combat_melee(&rng, &a, &b);
+        CHECK(a.stats.hp == 11);
+        a.stats.hp = 10; a.max_hp = 0; b.stats.hp = 50; rng = start;
+        (void)aow_combat_melee(&rng, &a, &b);
+        CHECK(a.stats.hp == 10);
+        a.max_hp = 11;
+        a.stats.hp = 10; b.stats.hp = 50; b.is_machine = true; rng = start;
+        (void)aow_combat_melee(&rng, &a, &b);
+        CHECK(a.stats.hp == 10);
+    }
     aow_combatant_t x[] = {unit,unit}, y[] = {unit,unit}, u[] = {unit,unit}, v[] = {unit,unit};
     CHECK(aow_combat_fast_score(x,2,0,0) == 2300);
     CHECK(aow_combat_fast_score(x,2,0,2) == 2100);

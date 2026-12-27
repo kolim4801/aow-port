@@ -296,6 +296,9 @@ typedef struct {
     uint32_t damage_types, protections, immunities, weaknesses;
     int32_t strike_mp;
     bool can_retaliate, extra_strike, first_strike, charge, parry, polearm, backstab;
+    int32_t max_hp;
+    bool dragon_slaying, holy_champion, unholy_champion, life_steal;
+    bool is_dragon, is_machine, is_good, is_evil;
 } aow_combatant_t;
 
 typedef struct {
