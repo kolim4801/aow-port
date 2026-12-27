@@ -638,7 +638,10 @@ void aow_ui_assets_load(aow_ui_session_t *s)
         [AOW_UI_ASSET_PRODWIN] = "Int/ProdWin.ILB",
         [AOW_UI_ASSET_PRODICON] = "Int/ProdIcon.ILB",
         [AOW_UI_ASSET_SPELLICN] = "Images/SpellIcn.ILB",
-        [AOW_UI_ASSET_GEMPILE] = "Int/GemPile.ILB"
+        [AOW_UI_ASSET_GEMPILE] = "Int/GemPile.ILB",
+        [AOW_UI_ASSET_UNITWIN] = "Int/UnitWin.ILB",
+        [AOW_UI_ASSET_UNITBGS] = "Int/UnitBgs.ILB",
+        [AOW_UI_ASSET_ICONS] = "Int/Icons.ILB"
     };
     if (!s || !s->vfs) return;
     aow_ui_assets_free(s);

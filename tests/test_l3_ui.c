@@ -209,6 +209,9 @@ static bool corpus(Session *s)
     const aow_ui_asset_id_t book_assets[] = { AOW_UI_ASSET_BOOKWIN, AOW_UI_ASSET_SPELLICN, AOW_UI_ASSET_GEMPILE };
     for (size_t i = 0; i < sizeof book_assets / sizeof book_assets[0]; ++i)
         CHECK(s->assets[book_assets[i]].loaded && s->assets[book_assets[i]].library.slot_count > 0);
+    const aow_ui_asset_id_t hero_assets[] = { AOW_UI_ASSET_UNITWIN, AOW_UI_ASSET_UNITBGS, AOW_UI_ASSET_ICONS };
+    for (size_t i = 0; i < sizeof hero_assets / sizeof hero_assets[0]; ++i)
+        CHECK(s->assets[hero_assets[i]].loaded && s->assets[hero_assets[i]].library.slot_count > 0);
     for (int i = AOW_UI_ASSET_FONT_SMALL; i <= AOW_UI_ASSET_FONT_HEADER; ++i)
         CHECK(s->assets[i].loaded && s->assets[i].library.slot_count > 0);
     const aow_ilb_t *bold = &s->assets[AOW_UI_ASSET_FONT_BOLD].library;
@@ -259,6 +262,7 @@ static bool corpus(Session *s)
     CHECK(screen(s, AOW_SCREEN_STRATEGIC));
     CHECK(screen(s, AOW_SCREEN_CITY));
     CHECK(screen(s, AOW_SCREEN_SPELLBOOK));
+    CHECK(screen(s, AOW_SCREEN_HERO));
     if (battle(s)) {
         CHECK(screen(s, AOW_SCREEN_TACTICAL));
     } else {

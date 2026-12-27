@@ -1091,6 +1091,9 @@ static void do_hero(aow_ui_session_t *s, bool draw)
 {
     if (!s || !s->has_sim) return;
     detail_page_t page=detail_begin(s,draw,AOW_UI_ASSET_FACTIONS);
+    aow_ui_ctx_t *u=page.ui;
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],
+                            (aow_rect_t){0,0,page.w,page.h},false);
     size_t count=s->sim.hero_count, index=s->hero.index;
     if (index>=count || !hero_unit(s,index)) {
         index=0;
@@ -1116,22 +1119,66 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         return;
     }
     char buf[160];
-    snprintf(buf,sizeof buf,"Hero #%" PRIu32 "   Level %d   XP %d   Skill points %d",
-             hero->unit_id,hero->level,hero->xp,hero->skill_points);
-    detail_label(page,1,buf);
+    int top=12+(page.h-24)/12, bottom=12+10*(page.h-24)/12;
+    int left=page.w/4, center=page.w/4, right=page.w-left-center-36;
+    int x=12, cx=x+left+4, rx=cx+center+4;
+    aow_rect_t terrain={x+8,top+8,left-16,(bottom-top)*2/5};
+    aow_ui_draw_panel(u,terrain,(aow_color_t){40,45,38,255});
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UNITBGS],0,terrain);
+    if (draw) {
+        const char *key=resolve_unit_sprite_key(s,unit);
+        aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+        if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,terrain,(aow_color_t){255,255,255,255});
+    }
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],terrain,false);
+    int py=terrain.y+terrain.h+8, ph=(bottom-py)/2;
+    aow_rect_t portrait={x+8,py,left/2-12,ph};
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UNITWIN],46,portrait);
+    int32_t race=strategic_owner_race(&s->sim,unit->owner);
+    if (draw) {
+        const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",
+                                                        (uint32_t)(race>=0?race%12:0));
+        if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+        aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+        if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,
+            (aow_rect_t){portrait.x+4,portrait.y+4,portrait.w-8,portrait.h-8},(aow_color_t){255,255,255,255});
+    }
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],
+        (uint32_t)(26+(race>=0?race%13:0)),(aow_rect_t){x+left/2,py,left/3,ph/2});
+    snprintf(buf,sizeof buf,"Level %d",hero->level);
+    aow_ui_draw_label(u,(aow_rect_t){x+8,py+ph+4,left-16,20},buf,(aow_color_t){255,240,200,255});
+    snprintf(buf,sizeof buf,"XP %d   Skill points %d",hero->xp,hero->skill_points);
+    aow_ui_draw_label(u,(aow_rect_t){x+8,py+ph+24,left-16,20},buf,(aow_color_t){255,240,200,255});
+    int level=hero->level<1?1:hero->level>255?255:hero->level;
+    int32_t low=aow_hero_xp_for_level((uint8_t)level);
+    int32_t high=level<255?aow_hero_xp_for_level((uint8_t)(level+1)):low;
+    aow_ui_progress_bar(u,(aow_rect_t){x+8,py+ph+48,left-16,16},
+                        high>low?((double)hero->xp-low)/(high-low):1.0);
     const aow_unit_stats_t *stats=&unit->stats;
     static const char *const names[]={"Attack","Defense","Damage","Resistance","HP","MP"};
     int values[]={stats->attack,stats->defense,stats->damage,stats->resistance,stats->hp,stats->mp};
     for (int i=0;i<6;i++) {
         snprintf(buf,sizeof buf,"%s %d  +",names[i],values[i]);
-        if (detail_button(page,2+i/3,i%3,3,buf))
+        int row_h=(bottom-top)/6;
+        aow_rect_t button={cx+24,top+i*row_h,center-32,row_h-4};
+        if (aow_ui_button(u,button,buf))
             detail_command(s,AOW_CMD_HERO_UPGRADE_STAT,hero->unit_id,0,i,0);
+        aow_ui_asset_t *icons=&s->assets[AOW_UI_ASSET_ICONS];
+        if (icons->loaded && icons->library.slot_count)
+            (void)aow_ui_draw_asset_slot(u,icons,(uint32_t)i%icons->library.slot_count,
+                (aow_rect_t){cx+4,button.y+(button.h-20)/2,15,20});
     }
     static const char *const slots[]={"Head","Torso","Weapon","Shield","Left ring","Right ring"};
     int slot=(unsigned)s->hero.tab<AOW_SIM_EQUIPMENT_SLOTS?s->hero.tab:0;
     int bag=(unsigned)s->hero.scroll<AOW_SIM_BACKPACK_SLOTS?s->hero.scroll:0;
-    detail_label(page,4,"Equipment");
-    detail_label(page,7,"Backpack");
+    int section_h=(bottom-top)/2, row_h=(section_h-28)/3;
+    aow_rect_t gear_panel={rx,top,right,section_h};
+    aow_rect_t bag_panel={rx,top+section_h,right,section_h};
+    (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UNITWIN],0,gear_panel);
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],gear_panel,false);
+    aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],bag_panel,false);
+    aow_ui_draw_label(u,(aow_rect_t){rx+8,top+4,right-16,20},"Equipment",(aow_color_t){255,240,200,255});
+    aow_ui_draw_label(u,(aow_rect_t){rx+8,top+section_h+4,right-16,20},"Backpack",(aow_color_t){255,240,200,255});
     for (int i=0;i<AOW_SIM_EQUIPMENT_SLOTS+AOW_SIM_BACKPACK_SLOTS;i++) {
         bool gear=i<AOW_SIM_EQUIPMENT_SLOTS;
         int n=gear?i:i-AOW_SIM_EQUIPMENT_SLOTS;
@@ -1148,8 +1195,10 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         }
         snprintf(buf,sizeof buf,"%s%s%s%s",n==(gear?slot:bag)?"* ":"",
                  gear?slots[n]:"",gear?"  ":"",item);
-        int cols=gear?3:4;
-        if (detail_button(page,(gear?5:8)+n/cols,n%cols,cols,buf)) {
+        int cols=gear?2:4;
+        int cell_w=(right-16)/cols;
+        aow_rect_t cell={rx+8+(n%cols)*cell_w,top+(gear?0:section_h)+26+(n/cols)*row_h,cell_w-3,row_h-4};
+        if (aow_ui_button(u,cell,buf)) {
             if (gear) s->hero.tab=slot=n;
             else s->hero.scroll=bag=n;
         }
