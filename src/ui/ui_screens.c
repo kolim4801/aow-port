@@ -106,6 +106,7 @@ static bool check(Page p, int x, int y, const char *str, bool *v)
 static void back(Page p)
 {
     if (button(p,9,12,3,"Back") || (p.ui->interactive && p.ui->cancel)) {
+        if (p.ui->interactive) aow_ui_session_play_ui_sfx(p.s,"Sfx/Int/Btn2.WAV");
         p.ui->cancel = false;
         aow_ui_session_set_screen(p.s,AOW_SCREEN_TITLE);
     }
@@ -170,6 +171,7 @@ static void do_title(Session *s, bool draw)
                 }
             }
             if (hit) {
+                if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 if (i == 3) {
                     if (!aow_ui_session_quickload(s)) notice(s,"Cannot load saved game");
                 } else if (i == 4) s->quit_requested = true;
@@ -197,6 +199,8 @@ static void do_title(Session *s, bool draw)
         AOW_SCREEN_EDITOR,AOW_SCREEN_MOD_MANAGER,AOW_SCREEN_SETTINGS,AOW_SCREEN_TITLE};
     for (int i = 0; i < 10; ++i) {
         if (!button(p,2,i+1,8,names[i])) continue;
+        if (!draw && (i==0 || i==1 || i==2 || i==5 || i==9))
+            aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
         if (i == 5) {
             if (!aow_ui_session_quickload(s)) notice(s,"Cannot load saved game");
         } else if (i == 9) s->quit_requested = true;
@@ -516,6 +520,7 @@ static void do_settings(Session *s, bool draw)
         return;
     }
     if (button(p,9,12,3,"Back") || (p.ui->interactive && p.ui->cancel)) {
+        if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
         p.ui->cancel=false;
         aow_ui_screen_t target=s->settings_return_screen==AOW_SCREEN_STRATEGIC && s->has_sim ? AOW_SCREEN_STRATEGIC : AOW_SCREEN_TITLE;
         s->settings_return_screen=AOW_SCREEN_TITLE;

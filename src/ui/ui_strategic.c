@@ -677,10 +677,12 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     bool was_inspecting=st->inspect_open;
     bool consumed_cancel=false;
     if (!draw && st->inspect_open && u->cancel) {
+        aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
         st->inspect_open=false; u->cancel=false; consumed_cancel=true;
     }
     if (!draw && u->cancel) {
         st->pause_menu_open=!st->pause_menu_open;
+        aow_ui_session_play_ui_sfx(s,st->pause_menu_open ? "Sfx/Int/Btn1.WAV" : "Sfx/Int/Btn2.WAV");
         if (st->pause_menu_open) st->inspect_open=false;
         u->cancel=false;
     }
@@ -704,6 +706,9 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_camera_screen_to_hex(&s->renderer.camera,u->right_x,u->right_y,&col,&row);
         const aow_map_level_t *level=&s->sim.map.levels[s->sim.map.viewed_layer];
         if (col>=0 && row>=0 && (uint32_t)col<level->width && (uint32_t)row<level->height) {
+            if (!st->inspect_open || st->inspect_pos.x!=col || st->inspect_pos.y!=row ||
+                st->inspect_pos.level!=s->sim.map.viewed_layer)
+                aow_ui_session_play_ui_sfx(s,"Sfx/Events/Info1.WAV");
             st->inspect_open=true;
             st->inspect_pos=(aow_sim_pos_t){col,row,s->sim.map.viewed_layer};
             st->inspect_x=u->right_x; st->inspect_y=u->right_y;
@@ -954,12 +959,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         }
     }
     if (aow_ui_button(u,(aow_rect_t){4,map_pane_h+5,39,38},tb->loaded?"":"Menu")) {
+        if (!draw && !st->pause_menu_open) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
         st->pause_menu_open=true;
         st->inspect_open=false;
         block_background=true;
         u->modal_open=true;
     } else if (!draw && was_paused && st->pause_menu_open && u->clicked &&
                u->click_x>=4 && u->click_x<43 && u->click_y>=map_pane_h+5 && u->click_y<map_pane_h+43) {
+        aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
         st->pause_menu_open=false;
         u->clicked=false;
     }
@@ -1241,7 +1248,10 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         if (hero_idx>=0 && aow_ui_button(u,(aow_rect_t){x+18+button_w,y+ph-50,button_w,20},"Inspect Hero")) {
             s->hero.index=(size_t)hero_idx; st->inspect_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_HERO);
         }
-        if (aow_ui_button(u,(aow_rect_t){x+(pw-button_w)/2,y+ph-27,button_w,20},"Close")) st->inspect_open=false;
+        if (aow_ui_button(u,(aow_rect_t){x+(pw-button_w)/2,y+ph-27,button_w,20},"Close")) {
+            if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV");
+            st->inspect_open=false;
+        }
     }
     if (st->pause_menu_open) {
         int bw=220, bh=300;
@@ -1266,7 +1276,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         int step=(bh-75)/6;
         static const char *const labels[]={"Resume","Quick Save","Quick Load","Settings","Main Menu","Quit"};
         for (int i=0;i<6;i++) if (aow_ui_button(u,(aow_rect_t){box.x+25,box.y+52+i*step,bw-50,step-3},labels[i])) {
-            if (i==0) st->pause_menu_open=false;
+            if (i==0) { if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn2.WAV"); st->pause_menu_open=false; }
             else if (i==1) {
                 bool ok=aow_ui_session_quicksave(s);
                 if (ok) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
@@ -1277,9 +1287,11 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 snprintf(s->status,sizeof s->status,"Cannot load saved game");
                 s->status_until_ms=aow_time_ms()+4000;
             } else if (i==3) {
+                if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 s->settings_return_screen=AOW_SCREEN_STRATEGIC; st->pause_menu_open=false;
                 aow_ui_session_set_screen(s,AOW_SCREEN_SETTINGS); return;
             } else if (i==4) {
+                if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/Btn1.WAV");
                 st->pause_menu_open=false; aow_ui_session_set_screen(s,AOW_SCREEN_TITLE); return;
             } else { s->running=false; return; }
         }
@@ -1527,8 +1539,10 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     aow_ui_draw_backdrop(u,&s->assets[AOW_UI_ASSET_WMBACKG],full);
     aow_sim_player_t *p=strategic_player(s);
     if (!p) {
-        if (aow_ui_button(u,(aow_rect_t){10,h-40,100,30},"Back") || (u->interactive && u->cancel))
+        if (aow_ui_button(u,(aow_rect_t){10,h-40,100,30},"Back") || (u->interactive && u->cancel)) {
+            if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/BookClse.WAV");
             aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
+        }
         return;
     }
     char buf[256];
@@ -1613,8 +1627,10 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     if (aow_ui_button(u,next,">") && book->scroll<count-u->list_rows) book->scroll++;
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],1,prev);
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],4,next);
-    if (aow_ui_button(u,(aow_rect_t){br.x+bw*42/100,py,bw*16/100,ph},"Back") || (u->interactive && u->cancel))
+    if (aow_ui_button(u,(aow_rect_t){br.x+bw*42/100,py,bw*16/100,ph},"Back") || (u->interactive && u->cancel)) {
+        if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/BookClse.WAV");
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
+    }
 }
 
 void aow_ui_spellbook_update(aow_ui_session_t *s) { do_spellbook(s,false); }
