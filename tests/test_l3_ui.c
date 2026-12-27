@@ -403,10 +403,15 @@ static bool pause_menu(Session *s)
 static bool inspection(Session *s)
 {
     CHECK(game(s) && screen(s, AOW_SCREEN_STRATEGIC));
-    const unsigned widths[]={640,1280,1920}, heights[]={480,720,1080};
-    for (size_t r=0;r<3;r++) {
+    const unsigned widths[]={640,1280,1920,2560}, heights[]={480,720,1080,1440};
+    for (size_t r=0;r<sizeof widths/sizeof widths[0];r++) {
         aow_renderer_resize(&s->renderer,widths[r],heights[r]);
         aow_ui_strategic_update(s);
+        aow_rect_t mini=s->strategic.minimap_rect;
+        CHECK(mini.x>=0 && mini.y>=0 && mini.w>0 && mini.h>0);
+        CHECK(mini.x+mini.w<=(int)widths[r] && mini.y+mini.h<=(int)heights[r]);
+        CHECK(s->renderer.camera.viewport_w>0 && s->renderer.camera.viewport_h>0);
+        CHECK(s->renderer.camera.viewport_x+s->renderer.camera.viewport_w<=mini.x);
         double sx,sy;
         aow_camera_hex_to_screen(&s->renderer.camera,0,0,&sx,&sy);
         aow_camera_pan_to(&s->renderer.camera,0,0,true);
@@ -448,6 +453,24 @@ static bool inspection(Session *s)
         aow_ui_strategic_update(s);
         CHECK(!s->strategic.inspect_open && !s->strategic.pause_menu_open && !s->ui.cancel);
         aow_ui_ctx_end(&s->ui);
+    }
+    return true;
+}
+
+static bool detail_cancel(Session *s)
+{
+    static const aow_ui_screen_t screens[]={AOW_SCREEN_CITY,AOW_SCREEN_SPELLBOOK,
+        AOW_SCREEN_DIPLOMACY,AOW_SCREEN_HERO};
+    void (*const updates[])(Session *)={aow_ui_city_update,aow_ui_spellbook_update,
+        aow_ui_diplomacy_update,aow_ui_hero_update};
+    CHECK(game(s));
+    for (size_t i=0;i<sizeof screens/sizeof screens[0];i++) {
+        CHECK(screen(s,screens[i]));
+        s->ui.cancel=true;
+        updates[i](s);
+        CHECK(s->screen==AOW_SCREEN_STRATEGIC && !s->ui.cancel);
+        aow_ui_strategic_update(s);
+        CHECK(!s->strategic.pause_menu_open && !s->ui.cancel);
     }
     return true;
 }
@@ -615,6 +638,7 @@ static bool suite(const char *root, const char *capture)
     cfg.width = 640;
     cfg.height = 480;
     CHECK(run(&cfg, pause_menu, NULL));
+    CHECK(run(&cfg, detail_cancel, NULL));
     CHECK(run(&cfg, inspection, NULL));
     Hashes a = {0}, b = {0};
     CHECK(run(&cfg, NULL, &a) && run(&cfg, NULL, &b));

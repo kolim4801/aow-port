@@ -655,7 +655,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if ((int)w<700) avail_tabs_w=gold_x-52;
     int tab_w=(avail_tabs_w-6)/5;
     if (tab_w>92) tab_w=92;
-    if (tab_w<0) tab_w=0;
+    if (tab_w<1) tab_w=1;
     int map_pane_w=(int)w > side_w+64 ? (int)w-side_w : (int)w;
     int map_pane_h=(int)h > bar_h+64 ? (int)h-bar_h : (int)h;
     if (wm_h > map_pane_h-214) {
@@ -1415,8 +1415,10 @@ static bool detail_button(detail_page_t page, int row, int col, int columns, con
 
 static void detail_back(aow_ui_session_t *s, detail_page_t page)
 {
-    if (detail_button(page,11,0,1,"Back") || (page.ui->interactive && page.ui->cancel))
+    if (detail_button(page,11,0,1,"Back") || (page.ui->interactive && page.ui->cancel)) {
+        page.ui->cancel=false;
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
+    }
 }
 
 static bool detail_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_t actor,
@@ -1559,8 +1561,10 @@ static void do_city(aow_ui_session_t *s, bool draw)
     if (aow_ui_button(u,(aow_rect_t){margin+3*bw,action_y,bw-4,action_h},"Pillage")) detail_command(s,AOW_CMD_CITY_PILLAGE,actor,0,0,0);
     if (aow_ui_button(u,(aow_rect_t){margin+4*bw,action_y,bw-4,action_h},"Raze") && detail_command(s,AOW_CMD_CITY_RAZE,actor,0,0,0))
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
-    if (aow_ui_button(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel))
+    if (aow_ui_button(u,(aow_rect_t){margin+5*bw,action_y,bw-4,action_h},"Back") || (u->interactive && u->cancel)) {
+        u->cancel=false;
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
+    }
 }
 
 void aow_ui_city_update(aow_ui_session_t *s) { do_city(s,false); }
@@ -1580,6 +1584,7 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     aow_sim_player_t *p=strategic_player(s);
     if (!p) {
         if (aow_ui_button(u,(aow_rect_t){10,h-40,100,30},"Back") || (u->interactive && u->cancel)) {
+            u->cancel=false;
             if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/BookClse.WAV");
             aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
         }
@@ -1668,6 +1673,7 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],1,prev);
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_BOOKWIN],4,next);
     if (aow_ui_button(u,(aow_rect_t){br.x+bw*42/100,py,bw*16/100,ph},"Back") || (u->interactive && u->cancel)) {
+        u->cancel=false;
         if (!draw) aow_ui_session_play_ui_sfx(s,"Sfx/Int/BookClse.WAV");
         aow_ui_session_set_screen(s,AOW_SCREEN_STRATEGIC);
     }
