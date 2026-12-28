@@ -1603,6 +1603,58 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
             }
         }
     }
+    if (aow_ai_ability(sim, u, "breath")) {
+        uint32_t u_dmg = 0;
+        aow_sim_unit_effective_elemental_flags(sim, u, &u_dmg, NULL, NULL, NULL);
+        uint32_t btypes = aow_sim_breath_damage_types(sim, u, u_dmg);
+        int64_t best_score = 0;
+        const tactical_unit_t *best_target = NULL;
+        for (int dir = 0; dir < 6; ++dir) {
+            aow_hex_t tiles[32];
+            size_t n = aow_combat_breath_mask(hex(actor->pos), (aow_hex_direction_t)dir, tiles, 32);
+            size_t hits = 0;
+            int64_t cone_hp = 0;
+            const tactical_unit_t *cone_target = NULL;
+            for (size_t i = 0; i < enemies->count; ++i) {
+                const tactical_unit_t *e = &enemies->units[i];
+                if (!tactical_alive(e)) continue;
+                for (size_t k = 0; k < n && k < 32; ++k) {
+                    if (tiles[k].x != e->pos.x || tiles[k].y != e->pos.y) continue;
+                    uint32_t e_imm = 0;
+                    aow_sim_unit_effective_elemental_flags(sim, e->unit, NULL, &e_imm, NULL, NULL);
+                    if ((btypes & ~e_imm) == 0) continue;
+                    ++hits;
+                    cone_hp += e->unit->hp;
+                    bool first_dir = true;
+                    for (int d = 0; d < dir && first_dir; ++d) {
+                        aow_hex_t earlier_tiles[32];
+                        size_t earlier_n = aow_combat_breath_mask(hex(actor->pos),
+                            (aow_hex_direction_t)d, earlier_tiles, 32);
+                        for (size_t j = 0; j < earlier_n && j < 32; ++j) {
+                            if (earlier_tiles[j].x == e->pos.x && earlier_tiles[j].y == e->pos.y) {
+                                first_dir = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (first_dir && (!cone_target || e->unit->hp > cone_target->unit->hp))
+                        cone_target = e;
+                    break;
+                }
+            }
+            int64_t score = (int64_t)hits * 1000 + cone_hp;
+            if (hits > 0 && cone_target != NULL && score > best_score) {
+                best_score = score;
+                best_target = cone_target;
+            }
+        }
+        if (best_target) {
+            *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                .target_id = best_target->unit->id, .value = 8};
+            return true;
+        }
+    }
     if (aow_ai_ability(sim, u, "invoke death")) {
         const tactical_unit_t *best = NULL;
         for (size_t i = 0; i < enemies->count; ++i) {

@@ -676,3 +676,33 @@ rss_mb=86.840
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed.
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`10.74s`).
 - **ASan+UBSan:** 123/123 built with **0 warnings**, `l3_sim` (`1.91s`), `l3_ui` (`10.66s`), and `l4_ai` (`5.38s`) passed with **0 errors and 0 leaks**.
+
+## Track 14 — Elemental Breath, Ranged Damage & Tactical AI (`N01`–`N20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Elemental Breath & Ranged Damage Types (`N01`–`N06`) | Added `"ray"` to `ranged_ability()`, `breath_damage_types()` in `run_breath_cone()` (`fire`/`cold`/`frost`/`ice`/`black`/`death`/`poison`/`acid`/`lightning`/`holy`), `ranged_damage_types()` in ranged attacks, and `aow_sim_ranged_damage_types()` for ranged hover parity | Done |
+| Dragon Breath Tactical AI (`N07`–`N10`) | Evaluated all 6 `aow_combat_breath_mask()` cones in `choose_tactical_ability()`, targeting the highest-HP enemy inside the best cone (`hits * 1000 + cone_hp`, `value = 8`) (`src/ai/ai_classic.c`) | Done |
+| Inspect Popup Elemental Bit-Order Fix & `Weak:` (`N11`–`N13`) | Fixed misaligned 6-entry `dmg_names[]` to exact 8-bit `aow_rules.h` order (`Fire`, `Cold`, `Lgt`, `Mag`, `Pois`, `Dth`, `Holy`, `Phys`), queried `aow_sim_unit_effective_elemental_flags()`, added `Weak:` line, and expanded popup to `340×172` (`src/ui/ui_tactical.c`) | Done |
+| Tests & Verification (`N14`–`N20`) | Added `test_track14_elemental_breath_and_ranged()` (`tests/test_l3_sim.c`) and `test_ai_track14_dragon_breath()` (`tests/test_l4_ai.c`); verified Debug/Release and quiet `aow-bench`; ASan+UBSan pending commit verification | In progress |
+
+### Verification Matrix (`Track 14`)
+
+```text
+soft_blit_1to1_mpix_s=658.033
+soft_blit_scaled_mpix_s=235.413
+soft_blit_bilinear_mpix_s=38.850
+soft_fill_opaque_mpix_s=16487.942
+soft_fill_alpha_mpix_s=578.177
+workload=scenario
+soft_text_ilb_us=2.282
+strategic_sync_us=482.556
+strategic_frame_us=7683.265
+pathfind_us=5.828
+vision_us=69.255
+rss_mb=86.676
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`12.14s`).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`10.38s`).
+- **ASan+UBSan:** 123/123 built with **0 warnings**, `l3_sim` (`2.69s`), `l3_ui` (`10.42s`), and `l4_ai` (`2.95s`) passed with **0 errors and 0 leaks**.

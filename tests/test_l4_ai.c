@@ -679,9 +679,61 @@ static bool test_ai_track13_death_and_destruct(void)
     return true;
 }
 
+static bool test_ai_track14_dragon_breath(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 8, 8, 1, 3, 0);
+    CHECK(map.players && map.levels[0].hexes && map.units);
+    make_hostile(&map);
+    map.units[1] = map.units[2];
+    map.units[1].is_hero = false;
+    map.units[1].is_leader = false;
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+
+    void *orig_lookup = rules.lookup;
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    aow_ability_def_t fire_breath = {.id = 0, .description = "Fire Breath"};
+    rules.lookup = NULL;
+    rules.abilities = &fire_breath;
+    rules.ability_count = 1;
+    CHECK(init_sim(&sim, &map, &rules, 141));
+    aow_sim_unit_t *attacker = &sim.units[0];
+    aow_free(attacker->abilities.bits);
+    attacker->abilities.bits = aow_calloc(1, 1);
+    CHECK(attacker->abilities.bits);
+    attacker->abilities.bits[0] = 1;
+    attacker->abilities.bit_count = 8;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    CHECK(sim.battle.defender.unit_count == 2);
+
+    aow_hex_t tiles[32];
+    CHECK(aow_combat_breath_mask((aow_hex_t){10, 10}, AOW_HEX_SE, tiles, 32) >= 6);
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){tiles[4].x, tiles[4].y, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){tiles[5].x, tiles[5].y, 0};
+    sim.units[1].hp = 15;
+    sim.units[2].hp = 20;
+    aow_sim_cmd_t cmd = aow_ai_tactics(&sim, false);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_ABILITY && cmd.value == 8);
+    CHECK(cmd.target_id == sim.units[2].id);
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+
+    rules.lookup = orig_lookup;
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+    return true;
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_ai_track14_dragon_breath() && ok;
     ok = test_ai_track13_death_and_destruct() && ok;
     ok = test_ai_track9_diplo_and_global() && ok;
     ok = test_ai_track8_abilities_and_diplomacy() && ok;

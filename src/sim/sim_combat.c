@@ -85,6 +85,15 @@ static bool ability(const aow_sim_t *s, const aow_sim_unit_t *u, const char *nam
 {
     return ability_matching(s, u, name, NULL);
 }
+static bool ranged_ability_enabled(const aow_unit_def_t *def, const aow_sim_unit_t *u,
+                                   const aow_ability_def_t *ab)
+{
+    size_t id = ab->id >= 0 ? (size_t)ab->id : SIZE_MAX;
+    return (def && id < def->abilities.bit_count && def->abilities.bits &&
+            (def->abilities.bits[id / 8] & (1u << (id % 8)))) ||
+           (id < u->abilities.bit_count && u->abilities.bits &&
+            (u->abilities.bits[id / 8] & (1u << (id % 8))));
+}
 static bool ranged_ability(const aow_sim_t *s, const aow_sim_unit_t *u, uint64_t distance)
 {
     if (!s->rules) return false;
@@ -95,14 +104,15 @@ static bool ranged_ability(const aow_sim_t *s, const aow_sim_unit_t *u, uint64_t
     int32_t max_limit = 0;
     for (size_t i = 0; i < s->rules->ability_count; ++i) {
         const aow_ability_def_t *ab = &s->rules->abilities[i];
-        size_t id = ab->id >= 0 ? (size_t)ab->id : SIZE_MAX;
-        if (((def && id < def->abilities.bit_count && def->abilities.bits && (def->abilities.bits[id / 8] & (1u << (id % 8)))) ||
-             (id < u->abilities.bit_count && u->abilities.bits && (u->abilities.bits[id / 8] & (1u << (id % 8))))) &&
+        if (ranged_ability_enabled(def, u, ab) &&
             (contains_name(ab->description, "ranged") || contains_name(ab->description, "archery") ||
              contains_name(ab->description, "marksmanship") || contains_name(ab->description, "shoot") ||
              contains_name(ab->description, "throw") || contains_name(ab->description, "bolt") ||
              contains_name(ab->description, "hurl") || contains_name(ab->description, "sling") ||
-             contains_name(ab->description, "dart"))) {
+             contains_name(ab->description, "dart") || contains_name(ab->description, "ray") ||
+             contains_name(ab->description, "fireball") || contains_name(ab->description, "ice shard") ||
+             contains_name(ab->description, "thunder") || contains_name(ab->description, "poison arrow") ||
+             contains_name(ab->description, "sun beam"))) {
             has_ranged = true;
             int32_t limit = aow_combat_ranged_limit(ab->value);
             if (limit <= 0) unlimited = true;
@@ -110,6 +120,50 @@ static bool ranged_ability(const aow_sim_t *s, const aow_sim_unit_t *u, uint64_t
         }
     }
     return has_ranged && (unlimited || distance <= (uint64_t)max_limit);
+}
+static uint32_t breath_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a, uint32_t fallback)
+{
+    uint32_t types = 0;
+    if (ability(s, a, "fire breath")) types |= AOW_DAMAGE_FIRE;
+    if (ability(s, a, "cold breath") || ability(s, a, "frost breath") || ability(s, a, "ice breath"))
+        types |= AOW_DAMAGE_COLD;
+    if (ability(s, a, "black breath") || ability(s, a, "death breath")) types |= AOW_DAMAGE_DEATH;
+    if (ability(s, a, "poison breath") || ability(s, a, "acid breath")) types |= AOW_DAMAGE_POISON;
+    if (ability(s, a, "lightning breath")) types |= AOW_DAMAGE_LIGHTNING;
+    if (ability(s, a, "holy breath")) types |= AOW_DAMAGE_HOLY;
+    return types ? types : (fallback ? fallback : AOW_DAMAGE_PHYSICAL);
+}
+static uint32_t ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
+                                    uint64_t distance, uint32_t fallback)
+{
+    if (!s->rules) return fallback ? fallback : AOW_DAMAGE_PHYSICAL;
+    const aow_unit_def_t *def = a->def_index >= 0 && (size_t)a->def_index < s->rules->unit_count
+        ? &s->rules->units[a->def_index] : NULL;
+    uint32_t types = 0;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *ab = &s->rules->abilities[i];
+        if (!ranged_ability_enabled(def, a, ab)) continue;
+        int32_t limit = aow_combat_ranged_limit(ab->value);
+        if (limit > 0 && distance > (uint64_t)limit) continue;
+
+        const char *desc = ab->description;
+        if (contains_name(desc, "fire bolt") || contains_name(desc, "fireball") || contains_name(desc, "throw fire"))
+            types |= AOW_DAMAGE_FIRE;
+        if (contains_name(desc, "cold bolt") || contains_name(desc, "frost bolt") || contains_name(desc, "ice shard"))
+            types |= AOW_DAMAGE_COLD;
+        if (contains_name(desc, "lightning bolt") || contains_name(desc, "thunder"))
+            types |= AOW_DAMAGE_LIGHTNING;
+        if (contains_name(desc, "poison dart") || contains_name(desc, "poison arrow"))
+            types |= AOW_DAMAGE_POISON;
+        if (contains_name(desc, "death ray") || contains_name(desc, "death bolt"))
+            types |= AOW_DAMAGE_DEATH;
+        if (contains_name(desc, "holy bolt") || contains_name(desc, "sun bolt") ||
+            contains_name(desc, "sun beam") || contains_name(desc, "sun ray"))
+            types |= AOW_DAMAGE_HOLY;
+        if (contains_name(desc, "magic bolt") || contains_name(desc, "magic dart"))
+            types |= AOW_DAMAGE_MAGIC;
+    }
+    return types ? types : (fallback ? fallback : AOW_DAMAGE_PHYSICAL);
 }
 static int32_t marksmanship_level(const aow_sim_t *s, const aow_sim_unit_t *u)
 {
@@ -314,6 +368,19 @@ aow_combatant_t aow_sim_build_combatant(const aow_sim_t *s, const aow_sim_unit_t
 {
     if (!s || !u) return (aow_combatant_t){0};
     return build_combatant(s, u, defending, has_charge);
+}
+
+uint32_t aow_sim_breath_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a, uint32_t fallback)
+{
+    if (!s || !a) return fallback ? fallback : AOW_DAMAGE_PHYSICAL;
+    return breath_damage_types(s, a, fallback);
+}
+
+uint32_t aow_sim_ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
+                                     uint64_t distance, uint32_t fallback)
+{
+    if (!s || !a) return fallback ? fallback : AOW_DAMAGE_PHYSICAL;
+    return ranged_damage_types(s, a, distance, fallback);
 }
 
 static size_t team(aow_tactical_battle_t *b, unsigned side, aow_tactical_stack_t **out)
@@ -1296,6 +1363,8 @@ static bool run_breath_cone(aow_sim_t *s, aow_tactical_battle_t *b, aow_sim_unit
     }
     if (best != 0) return false;
     size_t n=aow_combat_breath_mask((aow_hex_t){ap.x,ap.y},dir,tiles,32);
+    aow_combatant_t breath_ac = *ac;
+    breath_ac.damage_types = breath_damage_types(s, a, ac->damage_types);
     aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1];
     size_t count=team(b,ds,list);
     int64_t total = 0;
@@ -1304,7 +1373,7 @@ static bool run_breath_cone(aow_sim_t *s, aow_tactical_battle_t *b, aow_sim_unit
         aow_sim_pos_t p=list[j]->positions[i];
         if(!v || v->hp<=0) continue;
         for(size_t k=0;k<n && k<32;++k) if(tiles[k].x==p.x && tiles[k].y==p.y) {
-            int hit=damage(s,ac,v,(int)(dist/4)+wall_cover_penalty(b,ap,p));
+            int hit=damage(s,&breath_ac,v,(int)(dist/4)+wall_cover_penalty(b,ap,p));
             total+=hit;
             if(hit) award(s,a,v->hp<=0?20:5);
             break;
@@ -1464,6 +1533,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 aow_combat_marksmanship_bonus(marksmanship_level(s, a), &m_atk, &m_dmg);
                 ac.stats.attack = clamp_int32((int64_t)ac.stats.attack + m_atk);
                 ac.stats.damage = clamp_int32((int64_t)ac.stats.damage + m_dmg);
+                ac.damage_types = ranged_damage_types(s, a, dist, ac.damage_types);
                 value=damage(s,&ac,d,(int)(dist/4)+wall_cover_penalty(b, *ap, *dp)+terrain_cover_penalty(b,*dp));
             }
             if(value>0 && cmd->argument!=2) award(s,a,d->hp<=0?20:5);

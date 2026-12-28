@@ -2594,9 +2594,91 @@ static void test_track13_elemental_ability_sync(void)
     aow_map_free(&map);
 }
 
+static void test_track14_elemental_breath_and_ranged(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+
+    void *orig_lookup = rules.lookup;
+    aow_unit_def_t *orig_units = rules.units;
+    size_t orig_unit_count = rules.unit_count;
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = "Fire Breath"},
+        {.id = 1, .description = "Death Ray"},
+        {.id = 2, .description = "Fire Immunity"},
+        {.id = 3, .description = "Death Immunity"}
+    };
+    uint8_t ability_bits[] = {0x03, 0x04, 0x08};
+    aow_unit_def_t custom_units[3] = {orig_units[0], orig_units[1], orig_units[1]};
+    for (size_t i = 0; i < 3; ++i) {
+        custom_units[i].resource.id = (int32_t)i;
+        custom_units[i].stats = (aow_unit_stats_t){.hp = 20, .mp = 20, .attack = 20, .damage = 8};
+        custom_units[i].abilities.bits = &ability_bits[i];
+        custom_units[i].abilities.bit_count = 8;
+        map.units[i] = (aow_map_unit_t){.resource_id = (int32_t)i, .owner_player = i != 0,
+            .x = i != 0, .hp = 20, .mp = 20};
+    }
+    rules.lookup = NULL;
+    rules.units = custom_units;
+    rules.unit_count = 3;
+    rules.abilities = abilities;
+    rules.ability_count = sizeof abilities / sizeof abilities[0];
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1414, false));
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    CHECK(sim.battle.defender.unit_count == 2);
+
+    aow_hex_t tiles[32];
+    CHECK(aow_combat_breath_mask((aow_hex_t){10, 10}, AOW_HEX_SE, tiles, 32) >= 6);
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){tiles[0].x, tiles[0].y, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){tiles[2].x, tiles[2].y, 0};
+    aow_sim_unit_t *attacker = &sim.units[0];
+    aow_sim_unit_t *immune = &sim.units[1];
+    aow_sim_unit_t *vulnerable = &sim.units[2];
+    aow_sim_cmd_t cmd = {.kind = AOW_CMD_TACTICAL_ABILITY, .player = attacker->owner,
+        .combat_id = sim.battle.combat_id, .actor_id = attacker->id, .target_id = vulnerable->id,
+        .value = 8};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(immune->hp == immune->max_hp);
+    CHECK(vulnerable->hp < vulnerable->max_hp);
+
+    immune->hp = immune->max_hp;
+    vulnerable->hp = vulnerable->max_hp;
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){tiles[4].x, tiles[4].y, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){tiles[5].x, tiles[5].y, 0};
+    cmd.kind = AOW_CMD_TACTICAL_ATTACK;
+    cmd.value = 0;
+    cmd.target_id = vulnerable->id;
+    sim.battle.active_side = 0;
+    attacker->acted = false;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(vulnerable->hp == vulnerable->max_hp);
+
+    cmd.target_id = immune->id;
+    sim.battle.active_side = 0;
+    attacker->acted = false;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(immune->hp < immune->max_hp);
+
+    rules.lookup = orig_lookup;
+    rules.units = orig_units;
+    rules.unit_count = orig_unit_count;
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
+    test_track14_elemental_breath_and_ranged();
     test_track13_elemental_ability_sync();
     test_track12_combat_auras_and_abilities();
     test_track9_parity_closure();

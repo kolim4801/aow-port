@@ -381,6 +381,9 @@ void aow_sim_unit_effective_elemental_flags(const aow_sim_t *s, const aow_sim_un
     uint32_t *out_protections, uint32_t *out_weaknesses);
 aow_combatant_t aow_sim_build_combatant(const aow_sim_t *s, const aow_sim_unit_t *u,
                                        bool defending, bool has_charge);
+uint32_t aow_sim_breath_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a, uint32_t fallback);
+uint32_t aow_sim_ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
+                                     uint64_t distance, uint32_t fallback);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);

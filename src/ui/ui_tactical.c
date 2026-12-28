@@ -981,7 +981,7 @@ static void battle_header(aow_ui_session_t *s, const field_t *field, int width)
 
 static aow_rect_t inspect_rect(const aow_ui_tactical_state_t *t, aow_rect_t page)
 {
-    int w=300,h=150,x=t->inspect_x,y=t->inspect_y;
+    int w=340,h=172,x=t->inspect_x,y=t->inspect_y;
     if (w>page.w) w=page.w;
     if (h>page.h) h=page.h;
     if (x>page.w-w) x=page.w-w;
@@ -1021,15 +1021,23 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
             aow_ui_draw_text(u,r.x+8,r.y+30,line,text_color);
             snprintf(line,sizeof line,"AT %d  DF %d  DM %d  RS %d  Morale %d",unit->stats.attack,unit->stats.defense,unit->stats.damage,unit->stats.resistance,unit->morale);
             aow_ui_draw_text(u,r.x+8,r.y+50,line,text_color);
-            static const char *const dmg_names[]={"Phys","Fire","Cold","Light","Death","Magic"};
-            char pbuf[96]="Prot: ", ibuf[96]="Imm: ";
-            bool any_p=false, any_i=false;
-            for (unsigned b=0;b<6;b++) {
-                if (unit->protections & (1u<<b)) { strncat(pbuf,dmg_names[b],sizeof pbuf-strlen(pbuf)-1); strncat(pbuf," ",sizeof pbuf-strlen(pbuf)-1); any_p=true; }
-                if (unit->immunities & (1u<<b)) { strncat(ibuf,dmg_names[b],sizeof ibuf-strlen(ibuf)-1); strncat(ibuf," ",sizeof ibuf-strlen(ibuf)-1); any_i=true; }
+            static const char *const dmg_names[8] = {"Fire","Cold","Lgt","Mag","Pois","Dth","Holy","Phys"};
+            static const char *const labels[] = {"Prot:", "Imm:", "Weak:"};
+            uint32_t u_imm = 0, u_prot = 0, u_weak = 0;
+            aow_sim_unit_effective_elemental_flags(&s->sim, unit, NULL, &u_imm, &u_prot, &u_weak);
+            const uint32_t flags[] = {u_prot, u_imm, u_weak};
+            for (unsigned row = 0; row < 3; ++row) {
+                snprintf(line, sizeof line, "%s", labels[row]);
+                bool any = false;
+                for (unsigned b = 0; b < 8; ++b) {
+                    if (!(flags[row] & (1u << b))) continue;
+                    size_t len = strlen(line);
+                    snprintf(line + len, sizeof line - len, " %s", dmg_names[b]);
+                    any = true;
+                }
+                if (!any) strncat(line, " none", sizeof line - strlen(line) - 1);
+                aow_ui_draw_text(u, r.x + 8, r.y + 70 + (int)row * 18, line, text_color);
             }
-            snprintf(line,sizeof line,"%s%s | %s%s",pbuf,any_p?"":"none",ibuf,any_i?"":"none");
-            aow_ui_draw_text(u,r.x+8,r.y+70,line,text_color);
             static const char *const st_names[12]={"Poison","Frozen","Paralyzed","Petrified","Webbed","Panicked","Blessed","Cursed","Hasted","Slowed","StoneSkin","FireHalo"};
             char sbuf[140]="Status: "; bool any_s=false;
             for (unsigned b=0;b<12;b++) if (unit->tactical_status & (1u<<b)) {
@@ -1037,7 +1045,7 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
                 strncat(sbuf," ",sizeof sbuf-strlen(sbuf)-1); any_s=true;
             }
             if (!any_s) strncat(sbuf,"Normal",sizeof sbuf-strlen(sbuf)-1);
-            aow_ui_draw_text(u,r.x+8,r.y+90,sbuf,text_color);
+            aow_ui_draw_text(u,r.x+8,r.y+124,sbuf,text_color);
             char abuf[140]="Abilities: "; int acnt=0;
             if (s->sim.rules && s->sim.rules->abilities && unit->abilities.bits)
                 for (size_t ai=0;ai<s->sim.rules->ability_count && acnt<4;ai++) {
@@ -1049,7 +1057,7 @@ static void tactical_popups(aow_ui_session_t *s, aow_rect_t page, const aow_sim_
                     }
                 }
             if (!acnt) strncat(abuf,"None",sizeof abuf-strlen(abuf)-1);
-            aow_ui_draw_text(u,r.x+8,r.y+112,abuf,(aow_color_t){215,212,188,255});
+            aow_ui_draw_text(u,r.x+8,r.y+146,abuf,(aow_color_t){215,212,188,255});
         }
     }
     if (t->spell_picker_open) {
@@ -1177,11 +1185,15 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
             if (enemy && enemy->unit->hp>0 && enemy->side!=field.actor->side) {
                 const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,enemy->unit):NULL;
                 const char *target_name=def && def->name?def->name:"Unit";
-                bool is_ranged=distance_to(field.actor,enemy->pos.x,enemy->pos.y)>1;
+                uint64_t hover_dist = (uint64_t)distance_to(field.actor, enemy->pos.x, enemy->pos.y);
+                bool is_ranged = hover_dist > 1;
                 aow_combatant_t ac = aow_sim_build_combatant(&s->sim, field.actor->unit,
                     field.actor->unit->guarding, field.actor->unit->moved);
                 aow_combatant_t dc = aow_sim_build_combatant(&s->sim, enemy->unit,
                     enemy->unit->guarding, enemy->unit->moved);
+                if (is_ranged)
+                    ac.damage_types = aow_sim_ranged_damage_types(&s->sim, field.actor->unit,
+                                                                 hover_dist, ac.damage_types);
                 int32_t atk = ac.stats.attack;
                 int32_t dfn = dc.stats.defense;
                 int32_t dmg = ac.stats.damage;
