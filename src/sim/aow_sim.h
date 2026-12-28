@@ -388,6 +388,25 @@ uint32_t aow_sim_breath_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a
 uint32_t aow_sim_ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
                                      uint64_t distance, uint32_t fallback);
 
+typedef struct {
+    bool valid;
+    bool can_attack;
+    bool is_ranged;
+    bool is_immune;
+    bool is_protected;
+    bool is_weak;
+    int32_t attack;
+    int32_t defense;
+    int32_t damage;
+    int32_t hit_pct;
+    int32_t min_damage;
+    int32_t max_damage;
+    uint32_t damage_types;
+} aow_sim_combat_preview_t;
+
+bool aow_sim_unit_can_ranged_attack(const aow_sim_t *s, const aow_sim_unit_t *u, uint64_t distance);
+aow_sim_combat_preview_t aow_sim_combat_preview(const aow_sim_t *s, uint32_t actor_id, uint32_t target_id);
+
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);
 bool aow_sim_city_has_spell(const aow_sim_city_t *c, const aow_spell_def_t *d, size_t spell_ix);

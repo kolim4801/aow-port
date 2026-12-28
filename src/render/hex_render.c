@@ -979,13 +979,17 @@ bool aow_hex_renderer_draw_minimap(aow_hex_renderer_t *hex, const aow_hex_render
     hash = minimap_hash_value(hash, map->minimap_filters);
     hash = minimap_hash_value(hash, (uint32_t)inner.w);
     hash = minimap_hash_value(hash, (uint32_t)inner.h);
-    for (y = 0; y < map->height; ++y) for (x = 0; x < map->width; ++x) {
-        const aow_hex_render_cell_t *c = &map->layers[map->active_layer][(size_t)y * map->width + x];
-        hash = minimap_hash_value(hash, c->terrain);
-        hash = minimap_hash_value(hash, c->fog);
-        hash = minimap_hash_value(hash, c->elevation);
-        hash = minimap_hash_value(hash, c->feature);
-        hash = minimap_hash_value(hash, c->owner);
+    const aow_hex_render_cell_t *cells = map->layers[map->active_layer];
+    size_t cell_count = (size_t)map->width * (size_t)map->height;
+    for (size_t idx = 0; idx < cell_count; ++idx) {
+        const aow_hex_render_cell_t *c = &cells[idx];
+        uint64_t packed = ((uint64_t)(uint32_t)c->owner << 32) |
+                          ((uint64_t)(uint8_t)c->feature << 24) |
+                          ((uint64_t)c->elevation << 16) |
+                          ((uint64_t)(uint8_t)c->fog << 8) |
+                          (uint64_t)(uint8_t)c->terrain;
+        hash ^= packed;
+        hash *= UINT64_C(1099511628211);
     }
     size_changed = hex->minimap_w != (uint32_t)inner.w || hex->minimap_h != (uint32_t)inner.h;
     if (size_changed || !hex->minimap_cache.rgba) {

@@ -2967,9 +2967,100 @@ static void test_track16_trait_precision_and_vision(void)
     aow_ruleset_free(&rules);
 }
 
+static void test_track17_combat_preview(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    aow_unit_def_t *orig_units = rules.units;
+    size_t orig_unit_count = rules.unit_count;
+    void *orig_lookup = rules.lookup;
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = "Archery", .value = 1},
+        {.id = 1, .description = "Marksmanship", .value = 2},
+        {.id = 2, .description = "Fire Bolt", .value = 1},
+        {.id = 3, .description = "Fire Immunity"}
+    };
+    uint8_t bits[3] = {0};
+    aow_unit_def_t custom_units[3] = {0};
+    for (size_t i = 0; i < 3; ++i) {
+        custom_units[i].resource.id = (int32_t)i;
+        custom_units[i].stats = (aow_unit_stats_t){.hp = 20, .mp = 20,
+            .attack = 4, .defense = 1, .damage = 6};
+        custom_units[i].abilities.bits = &bits[i];
+        custom_units[i].abilities.bit_count = 8;
+        map.units[i] = (aow_map_unit_t){.resource_id = (int32_t)i,
+            .owner_player = i == 2, .x = i == 2, .hp = 20, .mp = 20};
+    }
+    rules.units = custom_units;
+    rules.unit_count = 3;
+    rules.lookup = NULL;
+    rules.abilities = abilities;
+    rules.ability_count = sizeof abilities / sizeof abilities[0];
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1717, false));
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    CHECK(sim.battle.attacker.unit_count == 2 && sim.battle.defender.unit_count == 1);
+    memset(sim.battle.terrain, 0, sizeof sim.battle.terrain);
+    memset(sim.battle.obstacle, 0, sizeof sim.battle.obstacle);
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){4, 4, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){1, 1, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){7, 4, 0};
+    uint32_t u0_id = sim.units[0].id, u2_id = sim.units[2].id;
+    CHECK(!aow_sim_unit_can_ranged_attack(&sim, &sim.units[0], 3));
+    aow_sim_combat_preview_t pv = aow_sim_combat_preview(&sim, u0_id, u2_id);
+    CHECK(pv.valid && pv.is_ranged && !pv.can_attack);
+
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){5, 4, 0};
+    pv = aow_sim_combat_preview(&sim, u0_id, u2_id);
+    CHECK(pv.valid && !pv.is_ranged && pv.can_attack && pv.hit_pct > 0 &&
+          pv.max_damage >= pv.min_damage);
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){6, 4, 0};
+    aow_sim_combat_preview_t flank_pv = aow_sim_combat_preview(&sim, u0_id, u2_id);
+    CHECK(flank_pv.attack == pv.attack + 1);
+
+    bits[0] = (1u << 0) | (1u << 1);
+    sim.units[0].abilities.bits[0] = bits[0];
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){7, 4, 0};
+    CHECK(aow_sim_unit_can_ranged_attack(&sim, &sim.units[0], 3));
+    pv = aow_sim_combat_preview(&sim, u0_id, u2_id);
+    CHECK(pv.valid && pv.is_ranged && pv.can_attack &&
+          pv.damage == sim.units[0].stats.damage + 1 &&
+          pv.attack == sim.units[0].stats.attack + 1);
+    /* Marksmanship itself also grants range 8; isolate Archery's range 4. */
+    bits[0] = 1u << 0;
+    sim.units[0].abilities.bits[0] = bits[0];
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){10, 4, 0};
+    CHECK(!aow_sim_unit_can_ranged_attack(&sim, &sim.units[0], 6));
+    pv = aow_sim_combat_preview(&sim, u0_id, u2_id);
+    CHECK(pv.valid && pv.is_ranged && !pv.can_attack);
+
+    bits[0] = 1u << 2;
+    bits[2] = 1u << 3;
+    sim.units[0].abilities.bits[0] = bits[0];
+    sim.units[2].abilities.bits[0] = bits[2];
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){7, 4, 0};
+    pv = aow_sim_combat_preview(&sim, u0_id, u2_id);
+    CHECK(pv.valid && pv.is_ranged && pv.can_attack && pv.is_immune &&
+          pv.hit_pct == 0 && pv.max_damage == 0);
+
+    aow_sim_free(&sim);
+    rules.units = orig_units;
+    rules.unit_count = orig_unit_count;
+    rules.lookup = orig_lookup;
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
+    test_track17_combat_preview();
     test_track16_trait_precision_and_vision();
     test_track14_elemental_breath_and_ranged();
     test_track13_elemental_ability_sync();

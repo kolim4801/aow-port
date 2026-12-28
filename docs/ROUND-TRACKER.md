@@ -767,3 +767,36 @@ rss_mb=86.707
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.71s`). All existing framebuffer hashes identical.
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`4.52s`).
 - **ASan+UBSan (`-O1`):** `l2_render` (`0.41s`), `l3_sim` (`0.34s`), `l3_ui` (`3.91s`), and `l4_ai` (`0.84s`) passed with **0 errors and 0 leaks**.
+
+## Track 17 — Tactical Visual/UX Parity, Single-Source Combat Preview, Minimap Hash & v10 pCloud Refresh (`Q01`–`Q20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Single-Source Combat Preview (`Q01`–`Q05`) | Exported read-only `aow_sim_unit_can_ranged_attack()` and `aow_sim_combat_preview()` (`src/sim/aow_sim.h`, `src/sim/sim_combat.c`), covering ranged limits, marksmanship, distance/wall/terrain cover, elevation, flanking, charge/parry/backstab, slayer/champion bonuses, elemental immunity/protection/weakness, and exact 20-roll hit-%/damage range; made `wall_cover_penalty()` const-clean | Done |
+| Tactical Header, Terrain & Painter Z-Order (`Q06`–`Q12`) | Removed duplicate overlapping top header strip and added active unit name to `battle_header()`; fixed `TCMaps` resource-ID terrain lookup (`0x00220136` city battleground -> `H_Gr.ILB`); moved retail `c_Wwall`/`c_Swall` walls, `zgr_brk`/`zgr_ston` boulders, and `zgr_Tre`/`zgr_Pine` trees into `sync_field()` object pass so units always render cleanly ON TOP; wired `GndBlood.ILB` decals and `Arrow.ILB` directional ranged projectiles (`src/ui/ui_tactical.c`) | Done |
+| Tactical Legality, Tooltip & Pip Polish (`Q13`–`Q15`) | Restricted enemy highlights/cursors using `aow_sim_unit_can_ranged_attack()`, filtered impassable/intact-wall movement hexes for ground units, replaced retail font `|` (rendered as `}`) with `-` in hover tooltips, and softened empty reachable pips to translucent 3×3 markers (`src/ui/ui_tactical.c`) | Done |
+| Packed-Word Minimap Hash (`Q16`–`Q17`) | Replaced per-cell 5× `minimap_hash_value()` calls with a single packed-word mixer in `aow_hex_renderer_draw_minimap()` (`src/render/hex_render.c`) | Done |
+| Tests, v10 Screenshots & Verification (`Q18`–`Q20`) | Added `test_track17_combat_preview()` (`tests/test_l3_sim.c`); visually inspected fresh Release v10 captures (Title, RoC, Keepers bit-exact hashes + new real `TCMaps/CiyW1.HSM` siege battle); uploaded all 4 `*-v10-q20.png` images to `pcloud:AI Archive/aow-port-comparison/` | Done |
+
+### Verification Matrix (`Track 17`)
+
+```text
+soft_blit_1to1_mpix_s=581.967
+soft_blit_scaled_mpix_s=280.389
+soft_blit_bilinear_mpix_s=54.832
+soft_fill_opaque_mpix_s=17780.048
+soft_fill_alpha_mpix_s=526.621
+workload=scenario
+soft_text_ilb_us=3.799
+strategic_sync_us=46.183
+strategic_frame_us=6152.304
+pathfind_us=4.334
+vision_us=11.404
+rss_mb=86.633
+```
+
+- **Bit-exact Release frame hashes:** Title f5 `eff8b0e359ffc678`, RoC f10 `4165e1eed4b2e0a2`, Keepers f10 `2381741da42498cd`.
+- **pCloud v10 artifacts (`pcloud:AI Archive/aow-port-comparison/`):** `port-01-title-v10-q20.png` (577,340 B), `port-02-roc-v10-q20.png` (491,966 B), `port-03-keepers-v10-q20.png` (339,644 B), `port-04-tactical-v10-q20.png` (486,980 B).
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.49s`).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`4.39s`).
+- **ASan+UBSan (`-O1`):** `l2_render` (`0.31s`), `l3_sim` (`0.30s`), `l3_ui` (`3.58s`), and `l4_ai` (`0.86s`) passed with **0 errors and 0 leaks**.

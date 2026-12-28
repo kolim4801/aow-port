@@ -229,6 +229,13 @@ static int32_t clamp_int32(int64_t value)
     return (int32_t)value;
 }
 
+static int32_t clamp_preview_stat(int64_t v)
+{
+    if (v < 1) return 1;
+    if (v > 10) return 10;
+    return (int32_t)v;
+}
+
 static bool disabled(const aow_sim_unit_t *u)
 {
     return (u->tactical_status & DISABLED) != 0;
@@ -412,6 +419,11 @@ uint32_t aow_sim_ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a
     return ranged_damage_types(s, a, distance, fallback);
 }
 
+bool aow_sim_unit_can_ranged_attack(const aow_sim_t *s, const aow_sim_unit_t *u, uint64_t distance)
+{
+    return s && u && distance > 0 && ranged_ability(s, u, distance);
+}
+
 static size_t team(aow_tactical_battle_t *b, unsigned side, aow_tactical_stack_t **out)
 {
     size_t n = 0; out[n++] = side ? &b->defender : &b->attacker;
@@ -419,6 +431,39 @@ static size_t team(aow_tactical_battle_t *b, unsigned side, aow_tactical_stack_t
     for (unsigned i = 0; i < count && i < AOW_SIM_REINFORCEMENTS_MAX; ++i)
         out[n++] = side ? &b->defender_reinforcements[i] : &b->attacker_reinforcements[i];
     return n;
+}
+
+static size_t team_const(const aow_tactical_battle_t *b, unsigned side,
+                         const aow_tactical_stack_t **out)
+{
+    size_t n = 0;
+    out[n++] = side ? &b->defender : &b->attacker;
+    unsigned count = side ? b->defender_reinforcement_count : b->attacker_reinforcement_count;
+    const aow_tactical_stack_t *reserves = side ? b->defender_reinforcements : b->attacker_reinforcements;
+    for (unsigned i = 0; i < count && i < AOW_SIM_REINFORCEMENTS_MAX; ++i)
+        out[n++] = &reserves[i];
+    return n;
+}
+
+static const aow_sim_unit_t *find_participant_const(const aow_sim_t *s, uint32_t id,
+                                                    unsigned *side, aow_sim_pos_t *pos)
+{
+    for (unsigned team_side = 0; team_side < 2; ++team_side) {
+        const aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX + 1];
+        size_t n = team_const(&s->battle, team_side, list);
+        for (size_t j = 0; j < n; ++j) {
+            const aow_tactical_stack_t *st = list[j];
+            for (unsigned i = 0; i < st->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
+                if (st->unit_ids[i] != id) continue;
+                size_t index = unit_index(s, id);
+                if (index >= s->unit_count) return NULL;
+                *side = team_side;
+                *pos = st->positions[i];
+                return &s->units[index];
+            }
+        }
+    }
+    return NULL;
 }
 
 static bool in_bounds(aow_sim_pos_t p)
@@ -457,15 +502,20 @@ static bool intact_wall(const aow_tactical_battle_t *b, aow_sim_pos_t p)
     return in_bounds(p) && (b->obstacle[p.y][p.x] & WALL_FLAGS) && b->wall_hp_grid[p.y][p.x] > 0;
 }
 
-static bool wall_los_blocked(aow_hex_t tile, void *userdata)
+static bool wall_los_blocked(aow_hex_t tile, const aow_tactical_battle_t *b)
 {
-    const aow_tactical_battle_t *b = (const aow_tactical_battle_t *)userdata;
     return intact_wall(b, (aow_sim_pos_t){tile.x, tile.y, 0});
 }
-static int wall_cover_penalty(aow_tactical_battle_t *b, aow_sim_pos_t from, aow_sim_pos_t to)
+
+static bool wall_los_callback(aow_hex_t tile, void *userdata)
+{
+    return wall_los_blocked(tile, userdata);
+}
+
+static int wall_cover_penalty(const aow_tactical_battle_t *b, aow_sim_pos_t from, aow_sim_pos_t to)
 {
     if (b->wall_hp <= 0) return 0;
-    return aow_hex_line_of_sight(hex(from), hex(to), wall_los_blocked, b) ? 0 : 2;
+    return aow_hex_line_of_sight(hex(from), hex(to), wall_los_callback, (void *)b) ? 0 : 2;
 }
 
 static void deploy_component(const aow_tactical_battle_t *b, int mw, int mh,
@@ -632,6 +682,93 @@ static int terrain_cover_penalty(const aow_tactical_battle_t *b, aow_sim_pos_t t
         b->terrain[to.y][to.x] == 2 || b->terrain[to.y][to.x] == 3)
         return 1;
     return 0;
+}
+
+aow_sim_combat_preview_t aow_sim_combat_preview(const aow_sim_t *s, uint32_t actor_id, uint32_t target_id)
+{
+    aow_sim_combat_preview_t out = {0};
+    if (!s || !s->battle.active) return out;
+
+    unsigned as = 0, ds = 0;
+    aow_sim_pos_t ap = {0}, dp = {0};
+    const aow_sim_unit_t *a = find_participant_const(s, actor_id, &as, &ap);
+    const aow_sim_unit_t *d = find_participant_const(s, target_id, &ds, &dp);
+    if (!a || !d || a->hp <= 0 || d->hp <= 0 || as == ds) return out;
+
+    uint64_t dist = aow_hex_distance(hex(ap), hex(dp));
+    if (!dist) return out;
+
+    out.valid = true;
+    out.is_ranged = dist > 1;
+    out.can_attack = (s->battle.result == AOW_COMBAT_ONGOING) &&
+                     (as == s->battle.active_side) && !a->acted && !disabled(a) &&
+                     (!out.is_ranged || !s->rules || ranged_ability(s, a, dist));
+
+    aow_combatant_t ac = build_combatant(s, a, a->guarding, a->moved);
+    aow_combatant_t dc = build_combatant(s, d, d->guarding, d->moved);
+    ac.stats.attack = clamp_int32((int64_t)ac.stats.attack + hex_elevation_bonus(&s->battle, ap, dp));
+    int64_t bonus = (ac.dragon_slaying && dc.is_dragon ? 3 : 0) +
+                    (ac.holy_champion && dc.is_evil ? 2 : 0) +
+                    (ac.unholy_champion && dc.is_good ? 2 : 0);
+
+    if (!out.is_ranged) {
+        const aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX + 1];
+        size_t n = team_const(&s->battle, as, list);
+        bool flank = false;
+        for (size_t j = 0; j < n && !flank; ++j) {
+            const aow_tactical_stack_t *st = list[j];
+            for (unsigned i = 0; i < st->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
+                size_t index = unit_index(s, st->unit_ids[i]);
+                if (index >= s->unit_count) continue;
+                const aow_sim_unit_t *v = &s->units[index];
+                if (v != a && v->hp > 0 && aow_hex_distance(hex(st->positions[i]), hex(dp)) == 1) {
+                    flank = true;
+                    break;
+                }
+            }
+        }
+        if (flank) ac.stats.attack = clamp_int32((int64_t)ac.stats.attack + 1);
+
+        int64_t atk = (int64_t)ac.stats.attack + bonus - (dc.parry ? 2 : 0);
+        int64_t dmg = (int64_t)ac.stats.damage + bonus + (ac.charge && !dc.polearm ? 2 : 0) +
+                      (ac.backstab && !dc.can_retaliate ? 2 : 0);
+        out.attack = clamp_preview_stat(atk);
+        out.defense = clamp_preview_stat(dc.stats.defense);
+        out.damage = clamp_int32(dmg);
+        out.damage_types = ac.damage_types;
+    } else {
+        int32_t m_atk = 0, m_dmg = 0;
+        aow_combat_marksmanship_bonus(marksmanship_level(s, a), &m_atk, &m_dmg);
+        int32_t penalty = (int32_t)(dist / 4) + wall_cover_penalty(&s->battle, ap, dp) +
+                          terrain_cover_penalty(&s->battle, dp);
+        out.attack = clamp_int32((int64_t)ac.stats.attack + m_atk + bonus - penalty);
+        out.defense = dc.stats.defense;
+        out.damage = clamp_int32((int64_t)ac.stats.damage + m_dmg + bonus);
+        out.damage_types = ranged_damage_types(s, a, dist, ac.damage_types);
+    }
+
+    uint32_t surviving = out.damage_types & ~dc.immunities;
+    out.is_immune = surviving == 0;
+    out.is_protected = !out.is_immune && (surviving & ~dc.protections) == 0;
+    out.is_weak = !out.is_immune && (surviving & dc.weaknesses) != 0;
+    if (!out.is_immune && out.damage > 0) {
+        int32_t hits = 0, min_d = INT32_MAX, max_d = 0;
+        for (uint32_t r = 0; r < 20; ++r) {
+            int32_t rolled = aow_combat_damage_for_roll(out.damage, out.attack, out.defense, r);
+            if (rolled <= 0) continue;
+            int32_t half = rolled / 2 + rolled % 2;
+            if (out.is_protected && !out.is_weak) rolled = half;
+            else if (out.is_weak && !out.is_protected) rolled = clamp_int32((int64_t)rolled + half);
+            ++hits;
+            if (rolled < min_d) min_d = rolled;
+            if (rolled > max_d) max_d = rolled;
+        }
+        out.hit_pct = hits * 5;
+        out.min_damage = hits ? min_d : 0;
+        out.max_damage = max_d;
+    }
+
+    return out;
 }
 
 static int tile_cost(const aow_tactical_battle_t *b, aow_sim_pos_t p, bool land, bool water, bool walls)

@@ -19,6 +19,12 @@ static bool text_contains_ci(const char *text, const char *part)
     return false;
 }
 
+static bool unit_is_disabled(const aow_sim_unit_t *u)
+{
+    return u && (u->tactical_status & (AOW_TC_ST_FROZEN | AOW_TC_ST_PARALYZED |
+        AOW_TC_ST_PETRIFIED | AOW_TC_ST_WEBBED | AOW_TC_ST_PANICKED)) != 0;
+}
+
 enum {
     FIELD_W=AOW_SIM_TACTICAL_WIDTH, FIELD_H=AOW_SIM_TACTICAL_HEIGHT,
     CELLS=FIELD_W*FIELD_H, TEAM=(1+AOW_SIM_REINFORCEMENTS_MAX)*AOW_SIM_STACK_MAX
@@ -29,6 +35,12 @@ typedef struct {
     aow_sim_pos_t pos;
     unsigned side;
 } fighter_t;
+
+static bool actor_can_act(const aow_tactical_battle_t *b, const fighter_t *a)
+{
+    return b && a && a->unit && b->result == AOW_COMBAT_ONGOING &&
+           a->side == b->active_side && !a->unit->acted && !unit_is_disabled(a->unit);
+}
 
 typedef struct {
     fighter_t roster[2*TEAM];
@@ -204,8 +216,24 @@ static uint8_t dying_frames_for(const aow_ui_tactical_state_t *t, uint32_t unit_
     return 0;
 }
 
+static bool wall_at(const aow_tactical_battle_t *b, int x, int y)
+{
+    return inside(x, y) &&
+           ((b->obstacle[y][x] & (AOW_TC_OBS_WALL | AOW_TC_OBS_GATE)) != 0) &&
+           b->wall_hp_grid[y][x] > 0;
+}
+
+static bool actor_has_ability_ci(const aow_ui_session_t *s, const aow_sim_unit_t *u, const char *needle);
+
 static void sync_field(aow_ui_session_t *s, field_t *field)
 {
+    static const aow_hex_terrain_t tc_id_map[16] = {
+        AOW_TERRAIN_WATER, AOW_TERRAIN_GRASS, AOW_TERRAIN_DESERT, AOW_TERRAIN_SNOW,
+        AOW_TERRAIN_PLAINS, AOW_TERRAIN_WASTELAND, AOW_TERRAIN_SNOW,
+        AOW_TERRAIN_PLAINS, AOW_TERRAIN_UNDERGROUND, AOW_TERRAIN_LAVA,
+        AOW_TERRAIN_WATER, AOW_TERRAIN_UNDERGROUND, AOW_TERRAIN_PLAINS,
+        AOW_TERRAIN_SNOW, AOW_TERRAIN_WATER, AOW_TERRAIN_PLAINS
+    };
     aow_ui_tactical_state_t *t=&s->tactical;
     aow_hex_render_map_t *map=&t->map;
     const aow_tactical_battle_t *b=&s->sim.battle;
@@ -265,23 +293,126 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
     }
     t->target_id=field->enemy?field->enemy->unit->id:AOW_SIM_NO_ID;
     memset(t->highlights.bits,0,(CELLS+7)/8);
+    bool can_act = actor_can_act(b, a);
+    int budget = a ? a->unit->mp : 0;
+    if (can_act && budget > 0) {
+        bool is_air = (a->unit->movement & AOW_MOVE_FLY) ||
+            actor_has_ability_ci(s, a->unit, "flying") || actor_has_ability_ci(s, a->unit, "floating");
+        bool can_water = is_air || (a->unit->movement & AOW_MOVE_SWIM) ||
+            actor_has_ability_ci(s, a->unit, "swimming") || actor_has_ability_ci(s, a->unit, "amphibious");
+        bool can_land = is_air || (a->unit->movement & AOW_MOVE_WALK) || actor_has_ability_ci(s, a->unit, "amphibious") ||
+            !(a->unit->movement & AOW_MOVE_SWIM);
+        bool can_bypass_wall = is_air || actor_has_ability_ci(s, a->unit, "wall climbing") ||
+            actor_has_ability_ci(s, a->unit, "phase") || actor_has_ability_ci(s, a->unit, "teleport") ||
+            actor_has_ability_ci(s, a->unit, "pass wall") || actor_has_ability_ci(s, a->unit, "ethereal");
+        int scale = 2;
+        if (a->unit->tactical_status & AOW_TC_ST_HASTED) scale *= 2;
+        if (a->unit->tactical_status & AOW_TC_ST_SLOWED) scale /= 2;
+
+        int start = a->pos.y * FIELD_W + a->pos.x;
+        int32_t best[CELLS];
+        int next[CELLS];
+        for (int i = 0; i < CELLS; ++i) best[i] = INT32_MAX;
+        best[start] = 0;
+        next[start] = -1;
+        int heads[7] = {start, -1, -1, -1, -1, -1, -1};
+        int tails[7] = {start, -1, -1, -1, -1, -1, -1};
+        int pending = 1;
+        /* A tile's entry cost depends only on the destination, so first discovery is optimal. */
+        for (int cost = 0; pending > 0; ++cost) {
+            int bucket = cost % 7;
+            while (heads[bucket] >= 0) {
+                int cur = heads[bucket];
+                heads[bucket] = next[cur];
+                if (heads[bucket] < 0) tails[bucket] = -1;
+                --pending;
+                int cx = cur % FIELD_W, cy = cur / FIELD_W;
+                for (int dir = 0; dir < 6; ++dir) {
+                    aow_hex_t neighbor = aow_hex_neighbor((aow_hex_t){cx, cy}, (aow_hex_direction_t)dir);
+                    int nx = neighbor.x, ny = neighbor.y;
+                    if (!inside(nx, ny)) continue;
+                    int ni = ny * FIELD_W + nx;
+                    if (field->occupied[ni] || best[ni] != INT32_MAX) continue;
+                    uint8_t flags = b->obstacle[ny][nx];
+                    if ((flags & AOW_TC_OBS_IMPASSABLE) || (!can_bypass_wall && wall_at(b, nx, ny)) ||
+                        ((flags & AOW_TC_OBS_WATER) ? !can_water : !can_land)) continue;
+                    int raw = (flags & ((1u << 4) | AOW_TC_OBS_WATER)) ? 3 : 2;
+                    int step = (raw * 2 + scale - 1) / scale;
+                    int nc = best[cur] + step;
+                    if (nc > budget) continue;
+                    best[ni] = nc;
+                    t->highlights.bits[ni / 8] |= (uint8_t)(1u << (ni % 8));
+                    int to = nc % 7;
+                    if (tails[to] >= 0) next[tails[to]] = ni;
+                    else heads[to] = ni;
+                    tails[to] = ni;
+                    next[ni] = -1;
+                    ++pending;
+                }
+            }
+        }
+    }
     for (int y=0;y<FIELD_H;y++) for (int x=0;x<FIELD_W;x++) {
         int k=y*FIELD_W+x;
-        map->layers[0][k]=(aow_hex_render_cell_t){.terrain=(aow_hex_terrain_t)(b->terrain[y][x]%8),
-            .fog=AOW_FOG_VISIBLE,.owner=UINT32_MAX};
-        if (!a || (x==a->pos.x && y==a->pos.y)) continue;
+        const aow_map_level_t *mlvl = (b->has_map && b->map.level_count && b->map.levels[0].hexes)
+            ? &b->map.levels[0] : NULL;
+        const aow_map_hex_t *mh = (mlvl && (uint32_t)x < mlvl->width && (uint32_t)y < mlvl->height)
+            ? &mlvl->hexes[(size_t)y * mlvl->width + (size_t)x] : NULL;
+        uint8_t variant = (uint8_t)(((unsigned)x * 7u + (unsigned)y * 13u) & 3u);
+        aow_hex_terrain_t terr = tc_id_map[b->terrain[y][x] & 15u];
+        const char *terrain_key = NULL;
+        if (b->obstacle[y][x] & AOW_TC_OBS_WATER) {
+            terr = AOW_TERRAIN_WATER;
+        } else if (mh && (mh->terrain_id < 0 || mh->terrain_id >= 16)) {
+            const aow_terrain_def_t *tdef = s->has_rules ? aow_ruleset_find_terrain(&s->rules, mh->terrain_id, true) : NULL;
+            if (!tdef && s->has_rules) tdef = aow_ruleset_find_terrain(&s->rules, mh->terrain_id, false);
+            terr = AOW_TERRAIN_GRASS;
+            if (tdef && tdef->label) {
+                if (text_contains_ci(tdef->label, "water")) terr = AOW_TERRAIN_WATER;
+                else if (text_contains_ci(tdef->label, "desert")) terr = AOW_TERRAIN_DESERT;
+                else if (text_contains_ci(tdef->label, "snow") || text_contains_ci(tdef->label, "ice")) terr = AOW_TERRAIN_SNOW;
+                else if (text_contains_ci(tdef->label, "waste")) terr = AOW_TERRAIN_WASTELAND;
+                else if (text_contains_ci(tdef->label, "lava")) terr = AOW_TERRAIN_LAVA;
+                else if (text_contains_ci(tdef->label, "rock") || text_contains_ci(tdef->label, "cave")) terr = AOW_TERRAIN_UNDERGROUND;
+                else if (text_contains_ci(tdef->label, "steppe") || text_contains_ci(tdef->label, "earth") || text_contains_ci(tdef->label, "dirt")) terr = AOW_TERRAIN_PLAINS;
+            }
+            if (mh->terrain_class_id == 0x00220136u && b->wall_type != AOW_WALL_NONE) {
+                terrain_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer,
+                    "Images/TCombat/Base_hex/H_Gr.ILB", variant);
+            }
+        }
+        const char *ov_key = NULL, *st_key = NULL;
+        if (b->wall_max_hp_grid[y][x] > 0) {
+            static const char *const wpaths[2][3] = {
+                {"Images/TCombat/City/c_Wwall1.ILB", "Images/TCombat/City/c_Wwall2.ILB", "Images/TCombat/City/c_Wwall3.ILB"},
+                {"Images/TCombat/City/c_Swall1.ILB", "Images/TCombat/City/c_Swall2.ILB", "Images/TCombat/City/c_Swall3.ILB"}
+            };
+            int hp = b->wall_hp_grid[y][x], max = b->wall_max_hp_grid[y][x];
+            const char *wall_path = wpaths[b->wall_type == AOW_WALL_STONE][hp <= 0 ? 2 : hp <= max / 2 ? 1 : 0];
+            st_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, wall_path, 0);
+            if (!st_key) st_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, wall_path, UINT32_MAX);
+        } else if (b->obstacle[y][x] & AOW_TC_OBS_IMPASSABLE) {
+            ov_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer,
+                "Images/TCombat/Gr/zgr_brk.ILB", (uint32_t)((x * 5 + y * 11) % 3));
+            if (!ov_key) ov_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer,
+                "Images/TCombat/Gr/zgr_ston.ILB", (uint32_t)((x * 5 + y * 11) % 6));
+        } else if ((b->obstacle[y][x] & (1u << 4)) &&
+                   !(mh && mh->terrain_class_id == 0x00220136u && b->wall_type != AOW_WALL_NONE)) {
+            const char *tree_path = ((x + y) & 1) ? "Images/TCombat/Gr/zgr_Pine.ILB" : "Images/TCombat/Gr/zgr_Tre.ILB";
+            ov_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, tree_path, (uint32_t)((x * 3 + y * 7) % 5));
+        }
+        map->layers[0][k] = (aow_hex_render_cell_t){
+            .terrain = terr, .variant = variant, .fog = AOW_FOG_VISIBLE, .owner = UINT32_MAX,
+            .terrain_sprite_key = terrain_key,
+            .overlay_sprite_key = ov_key,
+            .structure_sprite_key = st_key
+        };
         int occupant=field->occupied[k];
-        bool valid=occupant?field->roster[occupant-1].side!=a->side:
-            a->unit->mp>=2 && distance_to(a,x,y)<=(uint64_t)(a->unit->mp/2);
+        if (!can_act || !occupant || (x==a->pos.x && y==a->pos.y)) continue;
+        bool valid=field->roster[occupant-1].side!=a->side &&
+            aow_sim_combat_preview(&s->sim,a->unit->id,field->roster[occupant-1].unit->id).can_attack;
         if (valid) t->highlights.bits[k/8]|=(uint8_t)(1u<<(k%8));
     }
-}
-
-static bool wall_at(const aow_tactical_battle_t *b, int x, int y)
-{
-    return inside(x, y) &&
-           ((b->obstacle[y][x] & (AOW_TC_OBS_WALL | AOW_TC_OBS_GATE)) != 0) &&
-           b->wall_hp_grid[y][x] > 0;
 }
 
 static void spawn_fx(aow_ui_tactical_state_t *t, aow_ui_tc_fx_kind_t kind,
@@ -296,8 +427,6 @@ static void spawn_fx(aow_ui_tactical_state_t *t, aow_ui_tc_fx_kind_t kind,
     if (slot==16) { slot=next_slot; next_slot=(next_slot+1)%16; }
     t->fx[slot]=(aow_ui_tactical_fx_t){col,row,fc,fr,val,0,max_frames,kind,true};
 }
-
-static bool actor_has_ability_ci(const aow_ui_session_t *s, const aow_sim_unit_t *u, const char *needle);
 
 static const char *pick_sfx_vfs(const aow_ui_session_t *s, const char *path, const char *fallback)
 {
@@ -478,6 +607,12 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
     t->last_log_count=b->log_count;
 }
 
+static aow_sprite_t *tactical_sprite(aow_ui_session_t *s, const char *path, uint32_t slot)
+{
+    const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,path,slot);
+    return key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+}
+
 static void draw_fx(aow_ui_session_t *s)
 {
     static const char *const paths[]={"Images/SMOKE.ILB",NULL,"Images/A_FIRE.ILB",
@@ -505,45 +640,67 @@ static void draw_fx(aow_ui_session_t *s)
             continue;
         }
         if ((unsigned)fx->kind>=AOW_TC_FX_DAMAGE_TEXT) continue;
-        if (fx->kind==AOW_TC_FX_RANGED) {
+        bool ranged=fx->kind==AOW_TC_FX_RANGED;
+        const char *path;
+        unsigned slot;
+        if (ranged) {
             double sx,sy, fraction=fx->max_frames?(double)fx->frame/fx->max_frames:1;
+            double x_end=x, y_end=y;
             aow_camera_hex_to_screen(cam,fx->from_col,fx->from_row,&sx,&sy);
             x=sx+(x-sx)*fraction; y=sy+(y-sy)*fraction;
-        }
-        const char *path=paths[fx->kind];
-        unsigned fcount=counts[fx->kind];
-        switch (fx->value) {
-        case 1: path="Images/Effects/Magic.ILB"; fcount=132; break;
-        case 2: path="Images/Effects/PoisnCld.ILB"; fcount=10; break;
-        case 3: path="Images/Effects/ExplBig.ILB"; fcount=30; break;
-        case 4: path="Images/Effects/StormLgt.ILB"; fcount=35; break;
-        case 5: path="Images/Effects/SolarFl.ilb"; fcount=14; break;
-        case 6: path="Images/Effects/Destr.ILB"; fcount=18; break;
-        case 7: path="Images/Effects/Swarm.ILB"; fcount=22; break;
-        case 8: path="Images/Effects/Enchant.ILB"; fcount=77; break;
-        case 9: path="Images/Effects/ExplTC.ILB"; fcount=27; break;
-        default: break;
-        }
-        if (path && s->vfs && !aow_vfs_exists(s->vfs,path)) {
-            if (fx->value==2 && aow_vfs_exists(s->vfs,"Images/A_pest.ILB")) {
-                path="Images/A_pest.ILB";
-                fcount=6;
-            } else {
-                path=paths[fx->kind];
-                fcount=counts[fx->kind];
+            if (fx->value==0) {
+                double vx=x_end-sx, vy=y_end-sy;
+                unsigned dir=0;
+                if (vx!=0.0 || vy!=0.0) {
+                    double ang=atan2(vx,-vy); /* 0 = North, +PI/2 = East */
+                    int sector=(int)floor((ang*(3.0/3.14159265358979323846))+0.5);
+                    dir=(unsigned)((sector%6+6)%6);
+                }
+                path="Images/TCombat/Objects/Arrow.ILB";
+                slot=(dir*20u+fx->frame%4u)%120u;
+                aow_sprite_t *sprite=tactical_sprite(s,path,slot);
+                if (sprite) {
+                    int w=(int)(24*cam->zoom), h=(int)(24*cam->zoom);
+                    aow_renderer_draw_sprite(&s->renderer,sprite,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
+                                             (aow_color_t){255,255,255,255});
+                    continue;
+                }
             }
         }
-        const char *key=path && fcount?aow_hex_renderer_ensure_sprite(&s->hex_renderer,
-            path,fx->max_frames?
-                (unsigned)fx->frame*fcount/fx->max_frames:0):NULL;
-        aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
+        {
+            path=paths[fx->kind];
+            unsigned fcount=counts[fx->kind];
+            switch (fx->value) {
+            case 1: path="Images/Effects/Magic.ILB"; fcount=132; break;
+            case 2: path="Images/Effects/PoisnCld.ILB"; fcount=10; break;
+            case 3: path="Images/Effects/ExplBig.ILB"; fcount=30; break;
+            case 4: path="Images/Effects/StormLgt.ILB"; fcount=35; break;
+            case 5: path="Images/Effects/SolarFl.ilb"; fcount=14; break;
+            case 6: path="Images/Effects/Destr.ILB"; fcount=18; break;
+            case 7: path="Images/Effects/Swarm.ILB"; fcount=22; break;
+            case 8: path="Images/Effects/Enchant.ILB"; fcount=77; break;
+            case 9: path="Images/Effects/ExplTC.ILB"; fcount=27; break;
+            default: break;
+            }
+            if (path && s->vfs && !aow_vfs_exists(s->vfs,path)) {
+                if (fx->value==2 && aow_vfs_exists(s->vfs,"Images/A_pest.ILB")) {
+                    path="Images/A_pest.ILB";
+                    fcount=6;
+                } else {
+                    path=paths[fx->kind];
+                    fcount=counts[fx->kind];
+                }
+            }
+            slot=fx->max_frames?(unsigned)fx->frame*fcount/fx->max_frames:0;
+        }
+        aow_sprite_t *sprite=path?tactical_sprite(s,path,slot):NULL;
         if (sprite) {
             int w=(int)(60*cam->zoom), h=(int)(65*cam->zoom);
             if (fx->kind==AOW_TC_FX_LIGHTNING) { w=(int)(43*cam->zoom); h=(int)(49*cam->zoom); }
             aow_renderer_draw_sprite(&s->renderer,sprite,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
                                      (aow_color_t){255,255,255,255});
         } else {
-            int radius=fx->kind==AOW_TC_FX_RANGED?3:6+(fx->frame%5);
+            int radius=ranged?3:6+(fx->frame%5);
             aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-radius,(int)y-1,2*radius+1,3},colors[fx->kind]);
             aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-1,(int)y-radius,3,2*radius+1},colors[fx->kind]);
         }
@@ -563,6 +720,8 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
                                     (aow_rect_t){(int)x-w/2,(int)y-h/2,w,h});
     }
     aow_hex_bounds_t bounds=aow_camera_visible_hex_rect(cam,FIELD_W,FIELD_H);
+    const aow_map_level_t *mlvl = (b->has_map && b->map.level_count && b->map.levels[0].hexes)
+        ? &b->map.levels[0] : NULL;
     for (int y=bounds.min_row;y<=bounds.max_row;y++) for (int x=bounds.min_col;x<=bounds.max_col;x++) {
         if (!inside(x,y)) continue;
         int k=y*FIELD_W+x;
@@ -579,28 +738,21 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
                 aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
                                   (aow_color_t){40,95,155,190},(aow_color_t){30,80,140,120});
             } else if (obs & AOW_TC_OBS_IMPASSABLE) {
-                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){95,92,88,235});
-                aow_soft_stroke_rect(&s->renderer.framebuffer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){52,48,44,255});
-            } else if (obs & (1u<<4)) {
-                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-5,py-3,4,4},(aow_color_t){64,122,52,200});
-                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px+1,py-5,5,5},(aow_color_t){78,138,58,200});
+                if (!s->tactical.map.layers[0][k].overlay_sprite_key) {
+                    aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){95,92,88,235});
+                    aow_soft_stroke_rect(&s->renderer.framebuffer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){52,48,44,255});
+                }
+            } else if ((obs & (1u << 4)) && !s->tactical.map.layers[0][k].overlay_sprite_key) {
+                const aow_map_hex_t *mh = (mlvl && (uint32_t)x < mlvl->width && (uint32_t)y < mlvl->height)
+                    ? &mlvl->hexes[(size_t)y * mlvl->width + (size_t)x] : NULL;
+                if (!(mh && mh->terrain_class_id == 0x00220136u && b->wall_type != AOW_WALL_NONE)) {
+                    aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-5,py-3,4,4},(aow_color_t){64,122,52,200});
+                    aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px+1,py-5,5,5},(aow_color_t){78,138,58,200});
+                }
             }
         }
         if (wall) {
-            static const char *const paths[2][3]={
-                {"Images/TCombat/City/c_Wwall1.ILB","Images/TCombat/City/c_Wwall2.ILB","Images/TCombat/City/c_Wwall3.ILB"},
-                {"Images/TCombat/City/c_Swall1.ILB","Images/TCombat/City/c_Swall2.ILB","Images/TCombat/City/c_Swall3.ILB"}};
-            int hp=b->wall_hp_grid[y][x], max=b->wall_max_hp_grid[y][x];
-            const char *wall_path=paths[b->wall_type==AOW_WALL_STONE][hp<=0?2:hp<=max/2?1:0];
-            const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,wall_path,0);
-            if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,wall_path,UINT32_MAX);
-            aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
-            if (sprite) {
-                int width=(int)(cam->hex_w*cam->zoom), height=(int)(cam->hex_h*cam->zoom);
-                aow_renderer_draw_sprite(&s->renderer,sprite,
-                    (aow_rect_t){px-width/2,py-height/2,width,height},(aow_color_t){255,255,255,255});
-            }
-            else {
+            if (!s->tactical.map.layers[0][k].structure_sprite_key) {
                 aow_color_t color=b->wall_type==AOW_WALL_STONE?(aow_color_t){190,190,195,255}:
                                                                (aow_color_t){172,107,52,255};
                 int width=(int)(cam->hex_w*cam->zoom);
@@ -613,7 +765,7 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         if (field->occupied[k])
             aow_soft_stroke_rect(&s->renderer.framebuffer,(aow_rect_t){px-14,py-14,29,29},
                                  (aow_color_t){255,85,65,255});
-        else aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-2,py-2,5,5},(aow_color_t){96,237,175,255});
+        else aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-1,py-1,3,3},(aow_color_t){110,225,145,115});
     }
     for (int i=0;i<field->count;i++) {
         const fighter_t *f=&field->roster[i];
@@ -621,6 +773,12 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,&x,&y);
         if (f->unit->hp<=0) {
             if (dying_frames_for(&s->tactical,f->unit->id)) continue;
+            aow_sprite_t *blood=tactical_sprite(s,"Images/TCombat/Objects/GndBlood.ILB",f->unit->id%8u);
+            if (blood) {
+                int w=(int)(28*cam->zoom), h=(int)(20*cam->zoom);
+                aow_renderer_draw_sprite(&s->renderer,blood,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
+                                         (aow_color_t){255,255,255,255});
+            }
             const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/UNITS/DeadUnit.ILB",0);
             if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/UNITS/DeadUnit.ILB",UINT32_MAX);
             aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
@@ -963,7 +1121,9 @@ static void battle_header(aow_ui_session_t *s, const field_t *field, int width)
     int race=def?def->race_id:owner_race(&s->sim,unit->owner);
     if (race<0) race=owner_race(&s->sim,unit->owner);
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_SHIELDSM],(uint32_t)(26+(race<0?0:race%13)),(aow_rect_t){62,10,40,44});
-    snprintf(line,sizeof line,"%s #%u   Attacker %d vs Defender %d",b->active_side?"Defender":"Attacker",unit->id,living[0],living[1]);
+    snprintf(line,sizeof line,"%s: %s (#%u)   Att %d vs Def %d",
+             b->active_side?"Defender":"Attacker",(def && def->name)?def->name:"Unit",
+             unit->id,living[0],living[1]);
     aow_ui_draw_label(u,(aow_rect_t){112,23,width-120,18},line,text_color);
     const char *names[]={"HP","MP","AT","DF","DM","RS"};
     int values[]={unit->hp,unit->mp,unit->stats.attack,unit->stats.defense,unit->stats.damage,unit->stats.resistance};
@@ -1185,49 +1345,29 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
             if (enemy && enemy->unit->hp>0 && enemy->side!=field.actor->side) {
                 const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,enemy->unit):NULL;
                 const char *target_name=def && def->name?def->name:"Unit";
-                uint64_t hover_dist = (uint64_t)distance_to(field.actor, enemy->pos.x, enemy->pos.y);
-                bool is_ranged = hover_dist > 1;
-                aow_combatant_t ac = aow_sim_build_combatant(&s->sim, field.actor->unit,
-                    field.actor->unit->guarding, field.actor->unit->moved);
-                aow_combatant_t dc = aow_sim_build_combatant(&s->sim, enemy->unit,
-                    enemy->unit->guarding, enemy->unit->moved);
-                if (is_ranged)
-                    ac.damage_types = aow_sim_ranged_damage_types(&s->sim, field.actor->unit,
-                                                                 hover_dist, ac.damage_types);
-                int32_t atk = ac.stats.attack;
-                int32_t dfn = dc.stats.defense;
-                int32_t dmg = ac.stats.damage;
-                uint32_t surviving = ac.damage_types & ~dc.immunities;
-                bool is_immune = (surviving == 0);
-                bool is_prot = !is_immune && (surviving & ~dc.protections) == 0;
-                bool is_weak = !is_immune && (surviving & dc.weaknesses) != 0;
-                if (is_immune) {
-                    snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | IMMUNE [%s]",
-                             target_name,enemy->unit->hp,enemy->unit->max_hp,
-                             is_ranged?"Ranged":"Melee");
-                } else {
-                    int hits=0, min_d=INT32_MAX, max_d=0;
-                    if (dmg>0) for (int r=0;r<20;r++) {
-                        int32_t rolled=aow_combat_damage_for_roll(dmg,atk,dfn,(uint32_t)r);
-                        if (rolled>0) {
-                            int32_t half=rolled/2+rolled%2;
-                            if (is_prot && !is_weak) rolled=half;
-                            else if (is_weak && !is_prot) {
-                                int64_t wsum=(int64_t)rolled+half;
-                                rolled=wsum>INT32_MAX?INT32_MAX:(int)wsum;
-                            }
-                            hits++;
-                            if (rolled<min_d) min_d=rolled;
-                            if (rolled>max_d) max_d=rolled;
-                        }
+                aow_sim_combat_preview_t pv = aow_sim_combat_preview(&s->sim, field.actor->unit->id, enemy->unit->id);
+                if (pv.valid) {
+                    if (!pv.can_attack) {
+                        const char *reason = (b->result != AOW_COMBAT_ONGOING) ? "Battle ended" :
+                                             (field.actor->side != b->active_side) ? "Not your turn" :
+                                             field.actor->unit->acted ? "Already acted" :
+                                             unit_is_disabled(field.actor->unit) ? "Disabled" :
+                                             "Out of range";
+                        snprintf(u->tooltip, sizeof u->tooltip, "%s HP %d/%d - %s",
+                                 target_name, enemy->unit->hp, enemy->unit->max_hp, reason);
+                    } else if (pv.is_immune) {
+                        snprintf(u->tooltip, sizeof u->tooltip, "%s HP %d/%d - IMMUNE [%s]",
+                                 target_name, enemy->unit->hp, enemy->unit->max_hp,
+                                 pv.is_ranged ? "Ranged" : "Melee");
+                    } else {
+                        const char *mod_tag = (pv.is_protected && !pv.is_weak) ? " (Prot)" :
+                                              ((pv.is_weak && !pv.is_protected) ? " (Weak)" : "");
+                        snprintf(u->tooltip, sizeof u->tooltip,
+                                 "%s HP %d/%d - Hit %d%% Dmg %d-%d%s (%d vs %d) [%s]",
+                                 target_name, enemy->unit->hp, enemy->unit->max_hp,
+                                 pv.hit_pct, pv.min_damage, pv.max_damage, mod_tag,
+                                 pv.attack, pv.defense, pv.is_ranged ? "Ranged" : "Melee");
                     }
-                    if (!hits) min_d=0;
-                    int hit_pct=hits*5;
-                    const char *mod_tag=(is_prot && !is_weak)?" (Prot)":((is_weak && !is_prot)?" (Weak)":"");
-                    snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | Hit %d%% Dmg %d-%d%s (%d vs %d) [%s]",
-                             target_name,enemy->unit->hp,enemy->unit->max_hp,hit_pct,min_d,max_d,
-                             mod_tag,atk,dfn,
-                             is_ranged?"Ranged":"Melee");
                 }
             }
         }
@@ -1235,23 +1375,8 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     const aow_sim_player_t *player=find_player(&s->sim,b->active_side?b->defender_player:b->attacker_player);
     bool ai=b->active && player && player->is_ai && s->ai_hook.run_tactical_turn;
     if (draw) draw_field(s,&field);
+    /* battle_header() already renders round, walls, unit name, HP/max_hp, MP/max_mp, and AT/DF/DM/RS. */
     battle_header(s,&field,page.w);
-    if (draw) {
-        unsigned living[2]={0,0};
-        for (int i=0;i<field.count;i++)
-            if (field.roster[i].unit->hp>0) ++living[field.roster[i].side];
-        const aow_sim_unit_t *unit=field.actor?field.actor->unit:NULL;
-        const aow_unit_def_t *def=unit && s->has_rules?unit_def(&s->rules,unit):NULL;
-        char line[256];
-        snprintf(line,sizeof line,"Round %u  |  Active: %s (HP %d/%d, MP %d/%d)  |  Att %u vs Def %u",
-                 b->round,unit?(def && def->name?def->name:"Unit"):"None",
-                 unit?unit->hp:0,unit?unit->max_hp:0,unit?unit->mp:0,unit?unit->max_mp:0,
-                 living[0],living[1]);
-        aow_rect_t strip={0,4,page.w,24};
-        aow_ui_draw_panel(u,strip,panel);
-        aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],strip,false);
-        aow_ui_draw_label(u,(aow_rect_t){8,4,page.w-16,24},line,text_color);
-    }
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,66,page.w,top-66},true);
     u->interactive=!draw && !blocked;
     combat_log(s,(aow_rect_t){0,top,page.w,page.h-44-top});
@@ -1311,7 +1436,10 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
                 int hk=s->tactical.hover.y*FIELD_W+s->tactical.hover.x;
                 int hocc=field.occupied[hk];
                 const fighter_t *hf=hocc?&field.roster[hocc-1]:NULL;
-                if (s->tactical.selected_spell_id || s->tactical.active_ability) cursor=AOW_CURSOR_SPELL;
+                if (!actor_can_act(b, field.actor))
+                    cursor=(hf && hf->unit->hp>0 && hf->side==field.actor->side)
+                        ? AOW_CURSOR_INSPECT : AOW_CURSOR_BLOCKED;
+                else if (s->tactical.selected_spell_id || s->tactical.active_ability) cursor=AOW_CURSOR_SPELL;
                 else if (hf && hf->unit->hp>0 && hf->side!=field.actor->side) {
                     bool legal=s->tactical.highlights.bits && (size_t)hk<s->tactical.highlights.bit_count &&
                                ((s->tactical.highlights.bits[hk/8]>>(hk%8))&1u)!=0;
