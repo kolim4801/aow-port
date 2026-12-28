@@ -1122,6 +1122,8 @@ typedef enum {
 } tactical_move_t;
 
 enum { TACT_TEAM_MAX = (AOW_SIM_REINFORCEMENTS_MAX + 1) * AOW_SIM_STACK_MAX };
+enum { TACT_DISABLED = AOW_TC_ST_FROZEN | AOW_TC_ST_PARALYZED | AOW_TC_ST_PETRIFIED |
+                       AOW_TC_ST_WEBBED | AOW_TC_ST_PANICKED };
 
 typedef struct {
     const aow_sim_unit_t *unit;
@@ -1243,25 +1245,16 @@ static int32_t tactical_stat(int64_t value)
     return (int32_t)(value < INT32_MIN ? INT32_MIN : minimum(value, INT32_MAX));
 }
 
-static int32_t tactical_defense(const aow_sim_unit_t *unit, bool resistance)
-{
-    int morale = aow_unit_morale(unit->morale, 0, 0, false);
-    int mod = morale <= 20 ? -2 : morale <= 40 ? -1 : 0;
-    if (resistance)
-        return tactical_stat((int64_t)unit->stats.resistance + mod + (unit->rank == AOW_RANK_GOLD));
-    return tactical_stat((int64_t)unit->stats.defense + mod + 2 * unit->guarding +
-                         (unit->rank >= AOW_RANK_SILVER));
-}
-
 /* Average over the combat die and reward finishing wounded targets. */
-static int tactical_damage_score(const aow_sim_unit_t *target, int32_t damage,
-                                 int32_t attack, uint32_t types)
+static int tactical_damage_score(const aow_sim_t *sim, const aow_sim_unit_t *target,
+                                 int32_t damage, int32_t attack, uint32_t types)
 {
-    uint32_t surviving = types & ~target->immunities;
+    aow_combatant_t dc = aow_sim_build_combatant(sim, target, target->guarding, false);
+    uint32_t surviving = types & ~dc.immunities;
     if (!surviving || damage <= 0) return 0;
-    bool protected = (surviving & ~target->protections) == 0;
-    bool weak = (surviving & target->weaknesses) != 0;
-    int32_t defense = tactical_defense(target, false);
+    bool protected = (surviving & ~dc.protections) == 0;
+    bool weak = (surviving & dc.weaknesses) != 0;
+    int32_t defense = dc.stats.defense;
     int score = 0;
     for (uint32_t roll = 2; roll < 20; ++roll) {
         int64_t hit = aow_combat_damage_for_roll(damage, attack, defense, roll);
@@ -1276,13 +1269,31 @@ static int tactical_damage_score(const aow_sim_unit_t *target, int32_t damage,
     return score / 20;
 }
 
-static int tactical_attack_score(const aow_sim_unit_t *actor, const aow_sim_unit_t *target,
-                                 int penalty)
+static int tactical_attack_score(const aow_sim_t *sim, const aow_sim_unit_t *actor,
+                                 const aow_sim_unit_t *target, int penalty)
 {
-    return tactical_damage_score(target,
-        tactical_stat((int64_t)actor->stats.damage + (actor->rank == AOW_RANK_GOLD)),
-        tactical_stat((int64_t)actor->stats.attack + (actor->rank >= AOW_RANK_SILVER) - penalty),
-        actor->damage_types ? actor->damage_types : AOW_DAMAGE_PHYSICAL);
+    aow_combatant_t ac = aow_sim_build_combatant(sim, actor, actor->guarding, actor->moved);
+    return tactical_damage_score(sim, target, ac.stats.damage,
+        tactical_stat((int64_t)ac.stats.attack - penalty),
+        ac.damage_types ? ac.damage_types : AOW_DAMAGE_PHYSICAL);
+}
+
+static int tactical_preview_score(const aow_sim_unit_t *target,
+                                  const aow_sim_combat_preview_t *pv)
+{
+    if (!pv || !pv->valid || !pv->can_attack || pv->is_immune || pv->damage <= 0) return 0;
+    int score = 0;
+    for (uint32_t roll = 2; roll < 20; ++roll) {
+        int64_t hit = aow_combat_damage_for_roll(pv->damage, pv->attack, pv->defense, roll);
+        if (pv->is_protected && !pv->is_weak) hit = (hit + 1) / 2;
+        if (pv->is_weak && !pv->is_protected) hit += (hit + 1) / 2;
+        hit = minimum(hit, 49);
+        score += (int)(12 * minimum(hit, target->hp));
+        if (hit >= target->hp)
+            score += 24 + unit_value(target) / 2 + 25 * target->is_leader +
+                     12 * (target->enchantments != 0);
+    }
+    return score / 20;
 }
 
 typedef struct {
@@ -1300,8 +1311,8 @@ static uint64_t cone_distance(const tactical_cone_t *cone, aow_sim_pos_t pos)
     return nearest;
 }
 
-static int eval_breath(const tactical_cone_t cones[6], const tactical_unit_t *actor,
-                       const tactical_unit_t *target, const tactical_team_t *allies,
+static int eval_breath(const aow_sim_t *sim, const tactical_cone_t cones[6],
+                       const tactical_unit_t *actor, const tactical_unit_t *target,
                        const tactical_team_t *enemies, int penalty)
 {
     unsigned direction = 0;
@@ -1316,16 +1327,17 @@ static int eval_breath(const tactical_cone_t cones[6], const tactical_unit_t *ac
     }
     if (nearest != 0) return 0;
     const tactical_cone_t *cone = &cones[direction];
+    uint32_t u_dmg = 0;
+    aow_sim_unit_effective_elemental_flags(sim, actor->unit, &u_dmg, NULL, NULL, NULL);
+    uint32_t btypes = aow_sim_breath_damage_types(sim, actor->unit, u_dmg);
+    aow_combatant_t ac = aow_sim_build_combatant(sim, actor->unit, actor->unit->guarding,
+                                                actor->unit->moved);
     int score = 0;
     for (size_t i = 0; i < enemies->count; ++i) {
         const tactical_unit_t *entry = &enemies->units[i];
         if (tactical_alive(entry) && cone_distance(cone, entry->pos) == 0)
-            score += tactical_attack_score(actor->unit, entry->unit, penalty);
-    }
-    for (size_t i = 0; i < allies->count; ++i) {
-        const tactical_unit_t *entry = &allies->units[i];
-        if (entry != actor && tactical_alive(entry) && cone_distance(cone, entry->pos) == 0)
-            score -= tactical_attack_score(actor->unit, entry->unit, penalty);
+            score += tactical_damage_score(sim, entry->unit, ac.stats.damage,
+                tactical_stat((int64_t)ac.stats.attack - penalty), btypes);
     }
     return score;
 }
@@ -1336,6 +1348,14 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
 {
     const aow_sim_player_t *player = aow_ai_player(sim, cmd->player);
     if (!player || !sim->rules) return;
+
+    bool anti_magic = false;
+    if (sim->battle.active_side == 0) {
+        const aow_sim_stack_t *st = stack_by_id(sim, sim->battle.defender.stack_id);
+        const aow_sim_city_t *c = st ? city_at_pos(sim, aow_ai_stack_pos(st)) : NULL;
+        anti_magic = c && ((c->named_enchantments | (uint32_t)c->enchantments) &
+                          AOW_CITY_ANTI_MAGIC_SHELL) != 0;
+    }
 
     for (size_t i = 0; i < sim->rules->spell_count; ++i) {
         const aow_spell_def_t *spell = &sim->rules->spells[i];
@@ -1352,6 +1372,7 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
             contains_name(spell->description, "switch places") ||
             contains_name(spell->description, "swap")) continue;
         bool is_dispel = contains_name(spell->description, "dispel");
+        if (anti_magic && !is_dispel) continue;
         bool is_earthquake = contains_name(spell->description, "earthquake");
         bool is_mind_ctrl = contains_name(spell->description, "charm") ||
                             contains_name(spell->description, "dominate") ||
@@ -1394,7 +1415,9 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
                     aow_ai_ability(sim, target, "mind immunity") ||
                     aow_ai_ability(sim, target, "magic immunity") ||
                     (undead_only && !aow_sim_unit_is_undead(sim, target))) continue;
-                int chance = (int)aow_combat_hit_chance(spell->power, target->stats.resistance);
+                aow_combatant_t dc = aow_sim_build_combatant(sim, target, target->guarding, false);
+                if (dc.immunities & AOW_DAMAGE_MAGIC) continue;
+                int chance = (int)aow_combat_hit_chance(spell->power, dc.stats.resistance);
                 int score = (unit_value(target) * chance) / 50 - cost / 2;
                 if (score <= *best) continue;
                 *best = score;
@@ -1436,15 +1459,23 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
         if (contains_name(spell->description, "haste")) buff_bit |= AOW_TC_ST_HASTED;
         if (contains_name(spell->description, "stone skin")) buff_bit |= AOW_TC_ST_STONE_SKIN;
         if (contains_name(spell->description, "fire halo")) buff_bit |= AOW_TC_ST_FIRE_HALO;
-        bool debuff = contains_name(spell->description, "curse") ||
-                      contains_name(spell->description, "slow") ||
-                      contains_name(spell->description, "freeze") ||
-                      contains_name(spell->description, "paralyze") ||
-                      contains_name(spell->description, "petrify") ||
-                      contains_name(spell->description, "web") ||
-                      contains_name(spell->description, "entangle") ||
-                      contains_name(spell->description, "panic");
+        uint32_t debuff_bit = 0;
+        if (contains_name(spell->description, "curse")) debuff_bit |= AOW_TC_ST_CURSED;
+        if (contains_name(spell->description, "slow")) debuff_bit |= AOW_TC_ST_SLOWED;
+        if (contains_name(spell->description, "freeze")) debuff_bit |= AOW_TC_ST_FROZEN;
+        if (contains_name(spell->description, "paralyze")) debuff_bit |= AOW_TC_ST_PARALYZED;
+        if (contains_name(spell->description, "petrify")) debuff_bit |= AOW_TC_ST_PETRIFIED;
+        if (contains_name(spell->description, "web") || contains_name(spell->description, "entangle"))
+            debuff_bit |= AOW_TC_ST_WEBBED;
+        if (contains_name(spell->description, "panic")) debuff_bit |= AOW_TC_ST_PANICKED;
+        bool debuff = debuff_bit != 0;
         bool buff = buff_bit != 0 && !debuff;
+        bool is_area = contains_name(spell->description, "fireball") ||
+                       contains_name(spell->description, "hailstorm") ||
+                       contains_name(spell->description, "pestilence") ||
+                       contains_name(spell->description, "holy word") ||
+                       contains_name(spell->description, "hellfire");
+        bool is_chain = contains_name(spell->description, "chain lightning");
         bool healing = contains_name(spell->description, "heal") ||
                        contains_name(spell->description, "restoration") ||
                        contains_name(spell->description, "cure") ||
@@ -1452,7 +1483,7 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
                        contains_name(spell->description, "rejuvenat") ||
                        contains_name(spell->description, "regenerate") ||
                        contains_name(spell->description, "repair");
-        healing = healing && !buff && !debuff;
+        healing = healing && !buff && !debuff && !is_area && !is_chain;
         const tactical_team_t *targets = (healing || buff) ? allies : enemies;
         for (size_t j = 0; j < targets->count; ++j) {
             const tactical_unit_t *entry = &targets->units[j];
@@ -1467,12 +1498,36 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
                 if (hp <= 0) continue;
                 score = (int)(12 * minimum(hp, 49)) + 18 * target->is_leader;
                 if (smart && nearest > 1 && nearest < 7) score += 24;
+            } else if (debuff) {
+                aow_combatant_t dc = aow_sim_build_combatant(sim, target, target->guarding, false);
+                if ((dc.immunities & AOW_DAMAGE_MAGIC) ||
+                    (target->tactical_status & debuff_bit) == debuff_bit) continue;
+                int base = (debuff_bit & TACT_DISABLED) ?
+                    55 + unit_value(target) / 3 + 25 * target->is_leader :
+                    28 + unit_value(target) / 5 + 12 * target->is_leader;
+                score = base * (int)aow_combat_hit_chance(spell->power, dc.stats.resistance) / 100;
             } else {
                 int32_t damage = tactical_stat((int64_t)spell->damage +
                     ((sim->ngplus.modifiers & AOW_NGPLUS_ELEMENTAL_SURGE) ? 2 : 0));
-                score = tactical_damage_score(target, damage, spell->power, AOW_DAMAGE_MAGIC);
+                uint32_t dtype = aow_sim_spell_damage_type(spell);
+                aow_combatant_t dc = aow_sim_build_combatant(sim, target, target->guarding, false);
+                score = tactical_damage_score(sim, target, damage, spell->power, dtype);
                 score = score * (int)aow_combat_hit_chance(spell->power,
-                    tactical_defense(target, true)) / 100;
+                    dc.stats.resistance) / 100;
+                if (is_area || is_chain) {
+                    int32_t splash_damage = is_chain ? (int32_t)((int64_t)damage * 3 / 4) : damage;
+                    unsigned extra_hits = 0;
+                    for (size_t k = 0; k < enemies->count; ++k) {
+                        const tactical_unit_t *other = &enemies->units[k];
+                        if (other == entry || !tactical_alive(other) ||
+                            aow_hex_distance(hex(entry->pos), hex(other->pos)) > 1) continue;
+                        const aow_sim_unit_t *victim = other->unit;
+                        aow_combatant_t vc = aow_sim_build_combatant(sim, victim, victim->guarding, false);
+                        int splash = tactical_damage_score(sim, victim, splash_damage, spell->power, dtype);
+                        score += splash * (int)aow_combat_hit_chance(spell->power, vc.stats.resistance) / 100;
+                        if (is_chain && ++extra_hits == 2) break;
+                    }
+                }
             }
             score -= cost / 2;
             if (score <= *best) continue;
@@ -1547,6 +1602,9 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
             const tactical_unit_t *e = &enemies->units[i];
             if (tactical_alive(e) && aow_sim_unit_is_undead(sim, e->unit) &&
                 aow_ai_distance(actor->pos, e->pos) <= 3) {
+                uint32_t e_imm = 0;
+                aow_sim_unit_effective_elemental_flags(sim, e->unit, NULL, &e_imm, NULL, NULL);
+                if (e_imm & AOW_DAMAGE_HOLY) continue;
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
                     .target_id = AOW_SIM_NO_ID, .value = 5};
@@ -1561,6 +1619,9 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
                 !aow_ai_ability(sim, e->unit, "mind immunity") &&
                 !aow_ai_ability(sim, e->unit, "magic immunity") &&
                 aow_ai_distance(actor->pos, e->pos) <= 1) {
+                uint32_t e_imm = 0;
+                aow_sim_unit_effective_elemental_flags(sim, e->unit, NULL, &e_imm, NULL, NULL);
+                if (e_imm & AOW_DAMAGE_MAGIC) continue;
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
                     .target_id = e->unit->id, .value = 1};
@@ -1571,7 +1632,7 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
     if (aow_ai_ability(sim, u, "stone gaze") || aow_ai_ability(sim, u, "petrify")) {
         for (size_t i = 0; i < enemies->count; ++i) {
             const tactical_unit_t *e = &enemies->units[i];
-            if (tactical_alive(e) && !(e->unit->tactical_status & (AOW_TC_ST_PETRIFIED | AOW_TC_ST_PARALYZED | AOW_TC_ST_FROZEN)) &&
+            if (tactical_alive(e) && !(e->unit->tactical_status & TACT_DISABLED) &&
                 aow_ai_distance(actor->pos, e->pos) <= 3) {
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
@@ -1583,7 +1644,7 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
     if (aow_ai_ability(sim, u, "web") || aow_ai_ability(sim, u, "net") || aow_ai_ability(sim, u, "entangle")) {
         for (size_t i = 0; i < enemies->count; ++i) {
             const tactical_unit_t *e = &enemies->units[i];
-            if (tactical_alive(e) && !(e->unit->tactical_status & AOW_TC_ST_WEBBED) &&
+            if (tactical_alive(e) && !(e->unit->tactical_status & TACT_DISABLED) &&
                 aow_ai_distance(actor->pos, e->pos) <= 4) {
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
@@ -1593,14 +1654,41 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
         }
     }
     if (aow_ai_ability(sim, u, "hurl boulder") || aow_ai_ability(sim, u, "boulder")) {
+        const tactical_unit_t *best = NULL;
         for (size_t i = 0; i < enemies->count; ++i) {
             const tactical_unit_t *e = &enemies->units[i];
-            if (tactical_alive(e) && aow_ai_distance(actor->pos, e->pos) <= 6) {
+            if (!tactical_alive(e) || aow_ai_distance(actor->pos, e->pos) > 6) continue;
+            uint32_t e_imm = 0;
+            aow_sim_unit_effective_elemental_flags(sim, e->unit, NULL, &e_imm, NULL, NULL);
+            if (e_imm & AOW_DAMAGE_PHYSICAL) continue;
+            if (!best || e->unit->hp < best->unit->hp) best = e;
+        }
+        const aow_tactical_battle_t *battle = &sim->battle;
+        if (battle->wall_hp > 0 && battle->active_side == 0 && (!best || best->unit->hp > 8)) {
+            int nearest = 7;
+            aow_sim_pos_t wall = {-1, -1, 0};
+            for (int y = 0; y < AOW_SIM_TACTICAL_HEIGHT; ++y) {
+                for (int x = 0; x < AOW_SIM_TACTICAL_WIDTH; ++x) {
+                    if (!wall_cover_blocked((aow_hex_t){x, y}, (void *)battle)) continue;
+                    aow_sim_pos_t pos = {x, y, 0};
+                    int dist = aow_ai_distance(actor->pos, pos);
+                    if (dist >= nearest) continue;
+                    nearest = dist;
+                    wall = pos;
+                }
+            }
+            if (nearest <= 6) {
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
-                    .target_id = e->unit->id, .value = 3};
+                    .target_id = AOW_SIM_NO_ID, .value = 3, .destination = wall};
                 return true;
             }
+        }
+        if (best) {
+            *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                .target_id = best->unit->id, .value = 3, .destination = {-1, -1, 0}};
+            return true;
         }
     }
     if (aow_ai_ability(sim, u, "breath")) {
@@ -1720,18 +1808,17 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
     const aow_sim_unit_t *unit = actor->unit;
     cmd.actor_id = unit->id;
     cmd.player = unit->owner;
-    if (unit->tactical_status & (AOW_TC_ST_FROZEN | AOW_TC_ST_PARALYZED | AOW_TC_ST_PETRIFIED | AOW_TC_ST_WEBBED | AOW_TC_ST_PANICKED)) { cmd.kind = AOW_CMD_TACTICAL_DEFEND; return cmd; }
+    if (unit->tactical_status & TACT_DISABLED) {
+        cmd.kind = AOW_CMD_TACTICAL_DEFEND;
+        return cmd;
+    }
     bool breath = aow_ai_ability(sim, unit, "breath");
     bool ranged_siege = aow_ai_ability(sim, unit, "catapult") || aow_ai_ability(sim, unit, "cannon") ||
                         aow_ai_ability(sim, unit, "ballista") || aow_ai_ability(sim, unit, "hurl boulder");
     bool wall_siege = ranged_siege || aow_ai_ability(sim, unit, "wall crushing") ||
                       aow_ai_ability(sim, unit, "wall-crushing") || aow_ai_ability(sim, unit, "demolish") ||
                       aow_ai_ability(sim, unit, "battering ram") || aow_ai_ability(sim, unit, "siege");
-    bool ranged = breath || ranged_siege || aow_ai_ability(sim, unit, "ranged") ||
-                  aow_ai_ability(sim, unit, "archery") || aow_ai_ability(sim, unit, "marksmanship") ||
-                  aow_ai_ability(sim, unit, "shoot") || aow_ai_ability(sim, unit, "throw") ||
-                  aow_ai_ability(sim, unit, "bolt") || aow_ai_ability(sim, unit, "hurl") ||
-                  aow_ai_ability(sim, unit, "sling") || aow_ai_ability(sim, unit, "dart");
+    bool ranged = breath || ranged_siege || aow_sim_unit_can_ranged_attack(sim, unit, 2);
     battle_posture_t posture = eval_battle(battle, &allies, &enemies, ranged, smart);
     if (posture == BATTLE_RETREAT) return cmd;
 
@@ -1751,32 +1838,6 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
                 }
     }
     bool rules_missing = !sim->rules;
-    bool has_true_ranged = false;
-    bool unlimited_ranged = false;
-    int32_t ranged_limit = 0;
-    if (sim->rules) {
-        const aow_unit_def_t *def = unit->def_index >= 0 &&
-            (size_t)unit->def_index < sim->rules->unit_count ? &sim->rules->units[unit->def_index] : NULL;
-        for (size_t i = 0; i < sim->rules->ability_count; ++i) {
-            const aow_ability_def_t *ab = &sim->rules->abilities[i];
-            if (ab->id < 0) continue;
-            size_t id = (size_t)ab->id;
-            if (!(def && def->abilities.bits && id < def->abilities.bit_count &&
-                  (def->abilities.bits[id / 8] & (1u << (id % 8)))) &&
-                !bit_set(&unit->abilities, id)) continue;
-            if (contains_name(ab->description, "ranged") || contains_name(ab->description, "archery") ||
-                contains_name(ab->description, "marksmanship") || contains_name(ab->description, "shoot") ||
-                contains_name(ab->description, "throw") || contains_name(ab->description, "bolt") ||
-                contains_name(ab->description, "hurl") || contains_name(ab->description, "sling") ||
-                contains_name(ab->description, "dart")) {
-                has_true_ranged = true;
-                int32_t limit = aow_combat_ranged_limit(ab->value);
-                if (limit <= 0) unlimited_ranged = true;
-                if (limit > ranged_limit) ranged_limit = limit;
-            }
-        }
-    }
-    if (unlimited_ranged) ranged_limit = 0;
     bool secondary = ranged && !unit->is_leader;
     int safety = unit_safe(actor, actor->pos, &allies, &enemies, posture, secondary);
     int best = 0;
@@ -1799,26 +1860,25 @@ aow_sim_cmd_t aow_ai_tactics(const aow_sim_t *sim, bool smart)
         if (!tactical_alive(target)) continue;
         int dist = aow_ai_distance(actor->pos, target->pos);
         if (dist > 1 && !ranged && !(wall && side == 0 && wall_dist == 1) &&
-            !rules_missing && !has_true_ranged && !breath) continue;
-        int penalty = dist / 4 + wall_cover_penalty(battle, actor->pos, target->pos);
-        int score = dist && (dist <= 1 || ((rules_missing || has_true_ranged) &&
-                    (ranged_limit <= 0 || (uint64_t)dist <= (uint64_t)ranged_limit))) ?
-                    tactical_attack_score(unit, target->unit, dist == 1 ? 0 : penalty) : 0;
+            !rules_missing && !aow_sim_unit_can_ranged_attack(sim, unit, (uint64_t)dist)) continue;
+        aow_sim_combat_preview_t pv = aow_sim_combat_preview(sim, unit->id, target->unit->id);
+        int score = tactical_preview_score(target->unit, &pv);
         tactical_move_t attack = dist == 1 ? TACT_MELEE : TACT_RANGED;
         int argument = 0;
         if (dist == 1 && score > 0) {
             score *= 2;
-            if (smart) score -= tactical_attack_score(target->unit, unit, 0) / 2;
+            if (smart) score -= tactical_attack_score(sim, target->unit, unit, 0) / 2;
         }
         if (breath) {
-            int area = eval_breath(cones, actor, target, &allies, &enemies, penalty);
+            int penalty = dist / 4 + wall_cover_penalty(battle, actor->pos, target->pos);
+            int area = eval_breath(sim, cones, actor, target, &enemies, penalty);
             if (area > score) {
                 score = area;
                 argument = 2;
             }
         }
         if (wall && side == 0 && (wall_dist == 1 || ranged_siege ||
-            ((rules_missing || has_true_ranged) && (ranged_limit <= 0 || wall_dist <= ranged_limit)))) {
+            rules_missing || aow_sim_unit_can_ranged_attack(sim, unit, (uint64_t)wall_dist))) {
             int wall_score = wall_siege ? 60 : 34;
             if (score < wall_score) {
                 score = wall_score;

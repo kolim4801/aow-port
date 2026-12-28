@@ -800,3 +800,34 @@ rss_mb=86.633
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.49s`).
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`4.39s`).
 - **ASan+UBSan (`-O1`):** `l2_render` (`0.31s`), `l3_sim` (`0.30s`), `l3_ui` (`3.58s`), and `l4_ai` (`0.86s`) passed with **0 errors and 0 leaks**.
+
+## Track 18 — Deep Tactical & Strategic AI Parity (`R01`–`R20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Single-Source Preview & Elemental Scoring (`R01`–`R06`) | Routed `tactical_damage_score()`, `tactical_attack_score()`, and `eval_breath()` through `aow_sim_build_combatant()` / `aow_sim_breath_damage_types()` / `aow_sim_unit_can_ranged_attack()`, added `tactical_preview_score()` using `aow_sim_combat_preview()`, and removed the bogus ally-penalty from safe dragon breath cones (`src/ai/ai_classic.c`) | Done |
+| Anti-Magic Shell, Debuffs & AoE Splash (`R07`–`R12`) | Added defending-city `AOW_CITY_ANTI_MAGIC_SHELL` check (skipping non-dispel spells), explicit disabling/soft debuff spell scoring (`Curse`/`Slow`/`Freeze`/`Paralyze`/`Petrify`/`Web`/`Entangle`/`Panic`), `aow_sim_spell_damage_type()` elemental damage typing, `Fireball`/`Hailstorm`/`Pestilence`/`Holy Word`/`Hellfire`/`Chain Lightning` AoE splash scoring, and Magic-Immunity-aware Mind Control (`src/ai/ai_classic.c`) | Done |
+| Tactical Ability & Siege Boulder Parity (`R13`–`R16`) | Filtered `Seduce` (Magic Immunity), `Turn Undead` (Holy Immunity), `Stone Gaze`/`Web` (already disabled), and `Hurl Boulder` (Physical Immunity); added range-6 `Hurl Boulder` siege wall-breach targeting (`src/ai/ai_classic.c`) | Done |
+| Smart AI City Spy Targeting (`R17`–`R18`) | Fixed `aow_ai_smart_magic()` so `City Spy` targets hostile non-razed cities without `AOW_CITY_ANTI_MAGIC_SHELL` instead of the AI's own cities (`src/ai/ai_smart.c`) | Done |
+| AI Parity Tests & Verification (`R19`–`R20`) | Added `test_ai_track18_parity_and_spells()` covering Physical Immunity target selection, Fireball elemental immunity + AoE splash, Paralyze debuff casting, Anti-Magic Shell respect, Hurl Boulder wall breach, and Smart AI City Spy (`tests/test_l4_ai.c`) | Done |
+
+### Verification Matrix (`Track 18`)
+
+```text
+soft_blit_1to1_mpix_s=576.639
+soft_blit_scaled_mpix_s=275.160
+soft_blit_bilinear_mpix_s=58.833
+soft_fill_opaque_mpix_s=18625.651
+soft_fill_alpha_mpix_s=549.297
+workload=scenario
+soft_text_ilb_us=3.924
+strategic_sync_us=59.842
+strategic_frame_us=7216.871
+pathfind_us=5.257
+vision_us=14.040
+rss_mb=86.699
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.26s`).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`4.47s`).
+- **ASan+UBSan (`-O1`):** `l3_sim` (`0.43s`), `l3_ui` (`3.60s`), and `l4_ai` (`0.85s`) passed with **0 errors and 0 leaks**.

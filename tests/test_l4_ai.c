@@ -730,9 +730,161 @@ static bool test_ai_track14_dragon_breath(void)
     return true;
 }
 
+static bool test_ai_track18_parity_and_spells(void)
+{
+    enum { PLAIN, PHYSICAL_IMMUNE, FIRE_IMMUNE, BOULDER, UNIT_COUNT };
+    enum { FIREBALL, PARALYZE, CITY_SPY };
+    const uint8_t physical_immunity = 1u << 0;
+    const uint8_t fire_immunity = 1u << 1;
+    const uint8_t hurl_boulder = 1u << 2;
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = "Physical Immunity"},
+        {.id = 1, .description = "Fire Immunity"},
+        {.id = 2, .description = "Hurl Boulder"}
+    };
+    aow_spell_def_t spells[] = {
+        [FIREBALL] = {.id = 80, .sphere = AOW_SPHERE_FIRE, .category = AOW_SPELL_COMBAT,
+                      .cast_cost = 5, .damage = 8, .power = 12, .description = "Fireball"},
+        [PARALYZE] = {.id = 81, .sphere = AOW_SPHERE_AIR, .category = AOW_SPELL_COMBAT,
+                      .cast_cost = 5, .damage = 0, .power = 14, .description = "Paralyze"},
+        [CITY_SPY] = {.id = 82, .sphere = AOW_SPHERE_COSMOS, .category = AOW_SPELL_CITY,
+                      .cast_cost = 5, .power = 10, .description = "City Spy"}
+    };
+    aow_unit_def_t custom_units[UNIT_COUNT] = {0};
+    aow_ruleset_t rules = {0};
+    aow_map_t map = {0};
+    aow_sim_t sim = {0};
+    bool ok = false;
+
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    const aow_ruleset_t saved_rules = rules;
+    for (int i = 0; i < UNIT_COUNT; ++i) {
+        custom_units[i] = rules.units[0];
+        custom_units[i].resource.id = i;
+        custom_units[i].stats = (aow_unit_stats_t){30, 20, 10, 4, 6, 3};
+    }
+    custom_units[PHYSICAL_IMMUNE].abilities = (aow_ability_set_t){.bit_count = 8, .bits = &physical_immunity};
+    custom_units[FIRE_IMMUNE].abilities = (aow_ability_set_t){.bit_count = 8, .bits = &fire_immunity};
+    custom_units[BOULDER].abilities = (aow_ability_set_t){.bit_count = 8, .bits = &hurl_boulder};
+    rules.units = custom_units;
+    rules.unit_count = UNIT_COUNT;
+    rules.lookup = NULL;
+    rules.abilities = abilities;
+    rules.ability_count = sizeof abilities / sizeof abilities[0];
+    rules.spells = spells;
+    rules.spell_count = sizeof spells / sizeof spells[0];
+
+#define TRACK18_CHECK(x) do { if (!(x)) { \
+    fprintf(stderr, "%s:%d: %s\n", __func__, __LINE__, #x); \
+    goto cleanup; \
+} } while (0)
+
+    make_map(&map, 16, 16, 1, 4, 2);
+    if (!map.players) map.player_count = 0;
+    if (!map.units) map.unit_count = 0;
+    if (!map.structures) map.structure_count = 0;
+    TRACK18_CHECK(map.players && map.units && map.structures && map.levels[0].hexes);
+    make_hostile(&map);
+    map.players[0].mana = 50;
+    map.players[0].casting_limit = 50;
+    map.structures[0] = (aow_map_structure_t){.kind = AOW_STRUCTURE_CITY, .owner_player = 0, .x = 1, .y = 1};
+    map.structures[1] = (aow_map_structure_t){.kind = AOW_STRUCTURE_CITY, .owner_player = 1, .x = 5, .y = 5};
+    const aow_map_unit_t attacker = {.owner_player = 0, .x = 1, .y = 1, .resource_id = PLAIN};
+    const aow_map_unit_t defender = {.owner_player = 1, .x = 5, .y = 5, .resource_id = PLAIN};
+    const aow_sim_pos_t attack_pos = {10, 10, 0};
+    const aow_sim_pos_t defend_pos = {10, 14, 0};
+    map.units[0] = map.units[1] = attacker;
+    map.units[2] = map.units[3] = defender;
+
+    /* A wounded adjacent defender would be a finishing target without immunity. */
+    map.units[2].resource_id = PHYSICAL_IMMUNE;
+    map.units[2].hp = 5;
+    TRACK18_CHECK(init_sim(&sim, &map, &rules, 180));
+    TRACK18_CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = attack_pos;
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){5, 5, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    aow_sim_cmd_t cmd = aow_ai_tactics(&sim, true);
+    TRACK18_CHECK(cmd.kind == AOW_CMD_TACTICAL_ATTACK && cmd.target_id == sim.units[3].id);
+
+    /* Splash makes the two high-defense targets worth casting on. */
+    map.units[1] = map.units[2] = defender;
+    map.units[1].resource_id = FIRE_IMMUNE;
+    map.units[1].hp = 1;
+    map.units[1].damage_bonus = 6;
+    map.units[2].defense_bonus = map.units[3].defense_bonus = 9;
+    TRACK18_CHECK(init_sim(&sim, &map, &rules, 180));
+    TRACK18_CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.players[0].unlocked_spells.bits[0] = 1u << FIREBALL;
+    sim.battle.attacker.positions[0] = attack_pos;
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){14, 10, 0};
+    sim.battle.defender.positions[1] = defend_pos;
+    sim.battle.defender.positions[2] = (aow_sim_pos_t){10, 15, 0};
+    cmd = aow_ai_tactics(&sim, true);
+    TRACK18_CHECK(cmd.kind == AOW_CMD_TACTICAL_CAST && cmd.value == 80);
+    TRACK18_CHECK(cmd.target_id == sim.units[2].id || cmd.target_id == sim.units[3].id);
+
+    /* The same Fireball setup must produce a legal fallback under the shell. */
+    sim.cities[1].named_enchantments = AOW_CITY_ANTI_MAGIC_SHELL;
+    cmd = aow_ai_tactics(&sim, true);
+    TRACK18_CHECK(cmd.kind != AOW_CMD_TACTICAL_CAST);
+    TRACK18_CHECK(aow_sim_exec_cmd(&sim, &cmd));
+
+    map.unit_count = 2;
+    map.players[1].leader_unit_idx = 1;
+    map.units[1] = defender;
+    TRACK18_CHECK(init_sim(&sim, &map, &rules, 180));
+    TRACK18_CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.players[0].unlocked_spells.bits[0] = 1u << PARALYZE;
+    sim.battle.attacker.positions[0] = attack_pos;
+    sim.battle.defender.positions[0] = defend_pos;
+    sim.units[0].mp = 0;
+    sim.units[1].stats.resistance = 0;
+    cmd = aow_ai_tactics(&sim, true);
+    TRACK18_CHECK(cmd.kind == AOW_CMD_TACTICAL_CAST && cmd.value == 81 &&
+                  cmd.target_id == sim.units[1].id);
+
+    map.units[0].resource_id = BOULDER;
+    TRACK18_CHECK(init_sim(&sim, &map, &rules, 180));
+    TRACK18_CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = attack_pos;
+    sim.battle.defender.positions[0] = defend_pos;
+    sim.battle.wall_type = AOW_WALL_STONE;
+    sim.battle.wall_hp = sim.battle.wall_max_hp = 13;
+    sim.battle.wall_hp_grid[12][10] = sim.battle.wall_max_hp_grid[12][10] = 13;
+    sim.battle.obstacle[12][10] = AOW_TC_OBS_WALL;
+    cmd = aow_ai_tactics(&sim, true);
+    TRACK18_CHECK(cmd.kind == AOW_CMD_TACTICAL_ABILITY && cmd.value == 3);
+    TRACK18_CHECK(cmd.destination.x == 10 && cmd.destination.y == 12 && cmd.destination.level == 0);
+    aow_rng_seed(&sim.rng, 0); /* Fix the first damage roll at 17. */
+    TRACK18_CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    TRACK18_CHECK(sim.battle.wall_hp_grid[12][10] < 13);
+
+    map.units[0] = attacker;
+    TRACK18_CHECK(init_sim(&sim, &map, &rules, 180));
+    sim.units[0].mp = 0;
+    sim.players[0].unlocked_spells.bits[0] = 1u << CITY_SPY;
+    aow_ai_config_t cfg = aow_ai_config_defaults(true);
+    aow_ai_stats_t stats = {0};
+    TRACK18_CHECK(aow_ai_play_strategic_turn(&sim, 0, &cfg, &stats));
+    TRACK18_CHECK(sim.cities[1].spy_owner == 0 && (sim.cities[1].named_enchantments & AOW_CITY_CITY_SPY) != 0);
+    TRACK18_CHECK(sim.cities[0].spy_owner == -1 && (sim.cities[0].named_enchantments & AOW_CITY_CITY_SPY) == 0);
+    ok = true;
+
+cleanup:
+    aow_sim_free(&sim);
+    rules = saved_rules;
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+    return ok;
+#undef TRACK18_CHECK
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_ai_track18_parity_and_spells() && ok;
     ok = test_ai_track14_dragon_breath() && ok;
     ok = test_ai_track13_death_and_destruct() && ok;
     ok = test_ai_track9_diplo_and_global() && ok;

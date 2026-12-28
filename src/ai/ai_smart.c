@@ -136,9 +136,13 @@ void aow_ai_smart_magic(aow_ai_turn_t *turn)
                 if (!aow_sim_spell_is_instant_world(d) && !aow_sim_player_has_global_spell(p, d, i) && d->upkeep <= available-cost)
                     offer(&choices[1], 40LL+d->tier, d->id, (uint32_t)p->id, false);
             } else if (d->category == AOW_SPELL_CITY) {
+                bool is_spy = (aow_sim_city_spell_bit(d->description) == AOW_CITY_CITY_SPY);
                 for (size_t j = 0; j < sim->city_count; ++j) {
                     const aow_sim_city_t *c = &sim->cities[j];
-                    if (c->owner == p->id && !c->razed && c->kind == AOW_STRUCTURE_CITY &&
+                    if (((is_spy && c->kind == AOW_STRUCTURE_CITY && !c->razed &&
+                          aow_ai_hostile(p, c->owner) &&
+                          !((c->named_enchantments | (uint32_t)c->enchantments) & AOW_CITY_ANTI_MAGIC_SHELL)) ||
+                         (!is_spy && c->owner == p->id && !c->razed && c->kind == AOW_STRUCTURE_CITY)) &&
                         !aow_sim_city_has_spell(c,d,i)) {
                         int value;
                         if (heat && j < heat_count) {
@@ -147,7 +151,8 @@ void aow_ai_smart_magic(aow_ai_turn_t *turn)
                         } else {
                             value = aow_ai_heat(turn, c);
                         }
-                        offer(&choices[1], 30LL+value, d->id, (uint32_t)j, false);
+                        offer(&choices[1], is_spy ? 35LL + 4LL * c->city_size + value : 30LL+value,
+                              d->id, (uint32_t)j, false);
                     }
                 }
             } else if (d->category == AOW_SPELL_UNIT) {
