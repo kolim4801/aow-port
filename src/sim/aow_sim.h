@@ -376,6 +376,11 @@ int32_t aow_sim_player_mana_upkeep(const aow_sim_t *s, const aow_sim_player_t *p
 bool aow_sim_global_spell_active(const aow_sim_t *s, const char *name);
 bool aow_sim_player_has_named_spell(const aow_sim_t *s, const aow_sim_player_t *p, const char *name);
 const char *aow_sim_alignment_attitude(aow_alignment_t a, aow_alignment_t b);
+void aow_sim_unit_effective_elemental_flags(const aow_sim_t *s, const aow_sim_unit_t *u,
+    uint32_t *out_damage_types, uint32_t *out_immunities,
+    uint32_t *out_protections, uint32_t *out_weaknesses);
+aow_combatant_t aow_sim_build_combatant(const aow_sim_t *s, const aow_sim_unit_t *u,
+                                       bool defending, bool has_charge);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);

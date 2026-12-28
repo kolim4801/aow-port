@@ -1017,6 +1017,50 @@ static void strategic_select_arena_paths(const aow_sim_t *sim,
     paths[2] = "TCMaps/Blank000.HSM";
 }
 
+static bool str_has_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a = text, *b = part;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+static const char *pick_place_sfx(const aow_ui_session_t *s, const aow_sim_city_t *c)
+{
+    if (!s || !s->vfs || !c || c->razed || c->kind == AOW_STRUCTURE_CITY) return NULL;
+    const char *n = c->name ? c->name : "";
+    const char *sfx = NULL;
+    if (c->kind == AOW_STRUCTURE_TELEPORT) sfx = "Sfx/Places/Teleport.WAV";
+    else if (c->kind == AOW_STRUCTURE_CAVE) sfx = "Sfx/Places/Gate.WAV";
+    else if (str_has_ci(n, "crypt") || str_has_ci(n, "tomb")) sfx = "Sfx/Places/Crypt.WAV";
+    else if (str_has_ci(n, "pyramid")) sfx = "Sfx/Places/Pyramid.WAV";
+    else if (str_has_ci(n, "ziggurat")) sfx = "Sfx/Places/Ziggurat.WAV";
+    else if (c->kind == AOW_STRUCTURE_DUNGEON) sfx = "Sfx/Places/Dung.WAV";
+    else if (str_has_ci(n, "water node")) sfx = "Sfx/Places/WNod.wav";
+    else if (str_has_ci(n, "node")) sfx = "Sfx/Places/Node.WAV";
+    else if (str_has_ci(n, "mine")) sfx = "Sfx/Places/Mine.WAV";
+    else if (str_has_ci(n, "farm") || str_has_ci(n, "windmill")) sfx = "Sfx/Places/Farm.WAV";
+    else if (str_has_ci(n, "ruin")) sfx = "Sfx/Places/CRuin.wav";
+    else if (str_has_ci(n, "lair") || str_has_ci(n, "monster")) sfx = "Sfx/Places/MLair.WAV";
+    else if (str_has_ci(n, "grove")) sfx = "Sfx/Places/SGrove.WAV";
+    else if (str_has_ci(n, "spring") || str_has_ci(n, "life")) sfx = "Sfx/Places/SoLife.WAV";
+    else if (str_has_ci(n, "arena")) sfx = "Sfx/Places/Arena.wav";
+    else if (str_has_ci(n, "guild") || str_has_ci(n, "builder")) sfx = "Sfx/Places/BGuild.WAV";
+    else if (str_has_ci(n, "watchtower") || str_has_ci(n, "tower")) sfx = "Sfx/Places/WTwr.wav";
+    else if (str_has_ci(n, "altar")) {
+        if (str_has_ci(n, "light")) sfx = "Sfx/Places/ALight.wav";
+        else if (str_has_ci(n, "dark")) sfx = "Sfx/Places/ADark.WAV";
+        else if (str_has_ci(n, "ice")) sfx = "Sfx/Places/AIce.wav";
+        else if (str_has_ci(n, "pest")) sfx = "Sfx/Places/APest.wav";
+    } else if (str_has_ci(n, "force")) sfx = "Sfx/Places/Forcefld.wav";
+    else if (str_has_ci(n, "gate")) sfx = "Sfx/Places/Gate.WAV";
+    else if (str_has_ci(n, "dungeon")) sfx = "Sfx/Places/Dung.WAV";
+    return (sfx && aow_vfs_exists(s->vfs, sfx)) ? sfx : NULL;
+}
+
 static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_t actor,
                               aow_sim_pos_t dst)
 {
@@ -1045,27 +1089,37 @@ static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint
         }
         if (kind==AOW_CMD_END_TURN) aow_ui_session_play_ui_sfx(s,"Sfx/Events/NEWTURN.WAV");
         else if (kind==AOW_CMD_MOVE_STACK || kind==AOW_CMD_ENTER_CAVE) {
-            const char *msfx="Sfx/Moves/FStep1.wav";
+            const char *msfx=NULL;
             aow_ui_strategic_state_t *st_ui=&s->strategic;
             const aow_sim_stack_t *moved_st=strategic_stack(s,st_ui->stack_id);
             if (moved_st) {
-                uint8_t caps=aow_sim_stack_capabilities(&s->sim,moved_st);
-                const aow_sim_unit_t *lead=strategic_lead(s,moved_st);
-                const aow_unit_def_t *ldef=lead && s->has_rules?strategic_unit_def(&s->rules,lead):NULL;
-                const char *lname=ldef && ldef->name?ldef->name:"";
-                bool on_water=false;
-                if ((unsigned)moved_st->level<AOW_LAYER_COUNT && st_ui->map.layers[moved_st->level] &&
-                    moved_st->x>=0 && moved_st->y>=0 &&
-                    (uint32_t)moved_st->x<st_ui->map.width && (uint32_t)moved_st->y<st_ui->map.height) {
-                    on_water=st_ui->map.layers[moved_st->level][(size_t)moved_st->y*st_ui->map.width+(size_t)moved_st->x].terrain==AOW_TERRAIN_WATER;
+                for (size_t ci=0;ci<s->sim.city_count && !msfx;ci++) {
+                    const aow_sim_city_t *sc=&s->sim.cities[ci];
+                    if (!sc->razed && sc->x==moved_st->x && sc->y==moved_st->y && sc->level==moved_st->level)
+                        msfx=pick_place_sfx(s,sc);
                 }
-                if (caps & AOW_MOVE_FLY) msfx="Sfx/Moves/Wing1.WAV";
-                else if (on_water && (caps & AOW_MOVE_SWIM)) msfx="Sfx/Moves/M_Swim1.WAV";
-                else if (strstr(lname,"Horse") || strstr(lname,"Cavalry") || strstr(lname,"Knight") ||
-                         strstr(lname,"Rider") || strstr(lname,"Centaur") || strstr(lname,"Unicorn"))
-                    msfx="Sfx/Moves/Horse1.WAV";
             }
-            if (s->vfs && !aow_vfs_exists(s->vfs,msfx)) msfx="Sfx/Moves/FStep1.wav";
+            if (!msfx) {
+                msfx="Sfx/Moves/FStep1.wav";
+                if (moved_st) {
+                    uint8_t caps=aow_sim_stack_capabilities(&s->sim,moved_st);
+                    const aow_sim_unit_t *lead=strategic_lead(s,moved_st);
+                    const aow_unit_def_t *ldef=lead && s->has_rules?strategic_unit_def(&s->rules,lead):NULL;
+                    const char *lname=ldef && ldef->name?ldef->name:"";
+                    bool on_water=false;
+                    if ((unsigned)moved_st->level<AOW_LAYER_COUNT && st_ui->map.layers[moved_st->level] &&
+                        moved_st->x>=0 && moved_st->y>=0 &&
+                        (uint32_t)moved_st->x<st_ui->map.width && (uint32_t)moved_st->y<st_ui->map.height) {
+                        on_water=st_ui->map.layers[moved_st->level][(size_t)moved_st->y*st_ui->map.width+(size_t)moved_st->x].terrain==AOW_TERRAIN_WATER;
+                    }
+                    if (caps & AOW_MOVE_FLY) msfx="Sfx/Moves/Wing1.WAV";
+                    else if (on_water && (caps & AOW_MOVE_SWIM)) msfx="Sfx/Moves/M_Swim1.WAV";
+                    else if (strstr(lname,"Horse") || strstr(lname,"Cavalry") || strstr(lname,"Knight") ||
+                             strstr(lname,"Rider") || strstr(lname,"Centaur") || strstr(lname,"Unicorn"))
+                        msfx="Sfx/Moves/Horse1.WAV";
+                }
+                if (s->vfs && !aow_vfs_exists(s->vfs,msfx)) msfx="Sfx/Moves/FStep1.wav";
+            }
             aow_ui_session_play_ui_sfx(s,msfx);
         }
     }
@@ -2712,7 +2766,11 @@ static bool detail_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_
         const char *sfx="Sfx/Events/Mana.WAV";
         if (s->vfs && !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Int/Pagef1.WAV";
         aow_ui_session_play_ui_sfx(s,sfx);
-    } else if (ok && (kind==AOW_CMD_CITY_UPGRADE || kind==AOW_CMD_CITY_SET_PRODUCTION))
+    } else if (ok && kind==AOW_CMD_CITY_UPGRADE) {
+        const char *sfx="Sfx/Places/BGuild.WAV";
+        if (s->vfs && !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Events/Gold.WAV";
+        aow_ui_session_play_ui_sfx(s,sfx);
+    } else if (ok && kind==AOW_CMD_CITY_SET_PRODUCTION)
         aow_ui_session_play_ui_sfx(s,"Sfx/Events/Gold.WAV");
     return ok;
 }

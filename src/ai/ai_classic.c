@@ -1603,6 +1603,40 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
             }
         }
     }
+    if (aow_ai_ability(sim, u, "invoke death")) {
+        const tactical_unit_t *best = NULL;
+        for (size_t i = 0; i < enemies->count; ++i) {
+            const tactical_unit_t *e = &enemies->units[i];
+            if (!tactical_alive(e) || aow_ai_distance(actor->pos, e->pos) > 3) continue;
+            uint32_t e_imm = 0;
+            aow_sim_unit_effective_elemental_flags(sim, e->unit, NULL, &e_imm, NULL, NULL);
+            if (aow_ai_ability(sim, e->unit, "undead") || aow_ai_ability(sim, e->unit, "machine") ||
+                aow_ai_ability(sim, e->unit, "death immunity") || aow_ai_ability(sim, e->unit, "magic immunity") ||
+                (e_imm & (AOW_DAMAGE_DEATH | AOW_DAMAGE_MAGIC)) != 0)
+                continue;
+            if (!best || e->unit->hp > best->unit->hp) best = e;
+        }
+        if (best) {
+            *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                .target_id = best->unit->id, .value = 9};
+            return true;
+        }
+    }
+    if (aow_ai_ability(sim, u, "self destruct") && !u->is_leader) {
+        size_t living_allies = 0, adj_enemies = 0;
+        for (size_t i = 0; i < allies->count; ++i)
+            if (tactical_alive(&allies->units[i])) ++living_allies;
+        for (size_t i = 0; i < enemies->count; ++i)
+            if (tactical_alive(&enemies->units[i]) && aow_ai_distance(actor->pos, enemies->units[i].pos) <= 1)
+                ++adj_enemies;
+        if (living_allies > 1 && (adj_enemies >= 2 || (adj_enemies >= 1 && (int64_t)u->hp * 2 <= (int64_t)u->max_hp))) {
+            *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
+                .combat_id = sim->battle.combat_id, .actor_id = u->id,
+                .target_id = AOW_SIM_NO_ID, .value = 10};
+            return true;
+        }
+    }
     return false;
 }
 

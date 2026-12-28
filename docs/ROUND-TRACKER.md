@@ -645,3 +645,34 @@ rss_mb=86.793
 - **Debug (`build/`):** 0 warnings (`-Werror`), `l3_ui` passed (`1.87s`, full 14/14 verified by `aio-git-gate`).
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`10.28s`).
 - **ASan+UBSan:** 123/123 built with **0 warnings**, `l1_audio` (`2.04s`), `l3_sim` (`2.01s`), `l3_ui` (`11.12s`, including 91 MB `Intro.avi` FFmpeg decode), and `l4_ai` (`3.39s`) passed with **0 errors and 0 leaks**.
+
+## Track 13 — Retail Elemental Combat Flags, `Sfx/Places/` Audio, Hover Immunity/Prot/Weak Preview & AI Parity (`M01`–`M20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Elemental Ability Sync (`M01`–`M05`) | Fixed critical post-increment bug in `sim_contains_ci()`, added word-boundary `sim_contains_word_ci()`, and implemented pure stateless `aow_sim_unit_effective_elemental_flags()` (combines manual flags + retail ability names without mutating stored fields or leaving stale bits on removal) wired into `build_combatant()`, strategic damage spells, `Invoke Death` AI, and tactical hover tooltip; skipped `AOW_TC_ST_POISONED` under `Poison Immunity` and tactical spell debuffs under `Magic Immunity` (`src/sim/aow_sim.h`, `src/sim/sim_world.c`, `src/sim/sim_combat.c`, `src/sim/sim_turn.c`, `src/ai/ai_classic.c`, `src/ui/ui_tactical.c`) | Done |
+| Tactical Tooltip Elemental Preview (`M06`–`M08`) | Updated enemy hover tooltip to match `src/rules/combat_math.c:111-124` 1:1 (`IMMUNE`, protection `rolled/2 + rolled%2`, weakness `rolled + half`, `(Prot)`/`(Weak)` tags) (`src/ui/ui_tactical.c`) | Done |
+| Retail `Sfx/Places/` Site Audio (`M09`–`M12`) | Added `pick_place_sfx()` mapping 22 retail `Sfx/Places/*.WAV` clips (mines, nodes, caves, teleporters, crypts, dungeons, pyramids, ziggurats, ruins, lairs, groves, springs, arenas, guilds, watchtowers, altars) on move/enter, plus `BGuild.WAV` on `AOW_CMD_CITY_UPGRADE` (`src/ui/ui_strategic.c`) | Done |
+| Tactical AI Parity (`M13`–`M15`) | Added `Invoke Death` (value `9`, highest-HP valid living enemy within 3 hexes, skipping Undead/Machine/Death/Magic Immunity) and `Self Destruct` (value `10`, non-leader with `> 1` living allies when `>= 2` adjacent enemies or `>= 1` at `<= 50%` HP) to `aow_ai_tactics()` (`src/ai/ai_classic.c`) | Done |
+| Tests & Verification (`M16`–`M20`) | Added `test_track13_elemental_ability_sync()` (`tests/test_l3_sim.c`) and `test_ai_track13_death_and_destruct()` (`tests/test_l4_ai.c`); verified Debug, Release, ASan+UBSan, and quiet `aow-bench` | Done |
+
+### Verification Matrix (`Track 13`)
+
+```text
+soft_blit_1to1_mpix_s=430.195
+soft_blit_scaled_mpix_s=198.531
+soft_blit_bilinear_mpix_s=25.145
+soft_fill_opaque_mpix_s=11923.945
+soft_fill_alpha_mpix_s=488.061
+workload=scenario
+soft_text_ilb_us=3.224
+strategic_sync_us=781.254
+strategic_frame_us=8809.889
+pathfind_us=3.574
+vision_us=54.744
+rss_mb=86.840
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed.
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`10.74s`).
+- **ASan+UBSan:** 123/123 built with **0 warnings**, `l3_sim` (`1.91s`), `l3_ui` (`10.66s`), and `l4_ai` (`5.38s`) passed with **0 errors and 0 leaks**.

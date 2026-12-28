@@ -274,9 +274,11 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
     if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "earth mastery")) {
         mastery_def += 2; mastery_prot |= AOW_DAMAGE_PHYSICAL;
     }
+    uint32_t u_dmg = 0, u_imm = 0, u_prot = 0, u_weak = 0;
+    aow_sim_unit_effective_elemental_flags(s, u, &u_dmg, &u_imm, &u_prot, &u_weak);
     if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "fire mastery")) {
         mastery_prot |= AOW_DAMAGE_FIRE;
-        if (u->damage_types & AOW_DAMAGE_FIRE) mastery_atk += 2;
+        if (u_dmg & AOW_DAMAGE_FIRE) mastery_atk += 2;
     }
     if (owner_p && aow_sim_player_has_named_spell(s, owner_p, "water mastery")) {
         mastery_prot |= (AOW_DAMAGE_COLD | AOW_DAMAGE_FIRE);
@@ -286,8 +288,8 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
                                  (defending ? 2 : 0) + (status & AOW_TC_ST_STONE_SKIN ? 3 : 0));
     c.stats.damage = clamp_int32((int64_t)c.stats.damage + rb.damage + blessing);
     c.stats.resistance = clamp_int32((int64_t)c.stats.resistance + rb.resistance + blessing + mastery_res + mod);
-    c.damage_types = u->damage_types ? u->damage_types : AOW_DAMAGE_PHYSICAL;
-    c.protections = u->protections | mastery_prot; c.immunities = u->immunities; c.weaknesses = u->weaknesses;
+    c.damage_types = u_dmg;
+    c.protections = u_prot | mastery_prot; c.immunities = u_imm; c.weaknesses = u_weak;
     c.strike_mp = u->mp; c.can_retaliate = !disabled(u);
     c.extra_strike = ability(s,u,"extra strike"); c.first_strike = ability(s,u,"first strike");
     c.charge = has_charge && ability(s,u,"charge"); c.parry = ability(s,u,"parry");
@@ -306,6 +308,14 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
     }
     return c;
 }
+
+aow_combatant_t aow_sim_build_combatant(const aow_sim_t *s, const aow_sim_unit_t *u,
+                                       bool defending, bool has_charge)
+{
+    if (!s || !u) return (aow_combatant_t){0};
+    return build_combatant(s, u, defending, has_charge);
+}
+
 static size_t team(aow_tactical_battle_t *b, unsigned side, aow_tactical_stack_t **out)
 {
     size_t n = 0; out[n++] = side ? &b->defender : &b->attacker;
@@ -1414,7 +1424,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 if (r.damage_to_attacker > 0 || halo_hit > 0) award(s, d, a->hp <= 0 ? 20 : 5);
                 if(value>0 && d->hp>0) {
                     uint32_t status=0;
-                    if(ability(s,a,"poison")) status|=AOW_TC_ST_POISONED;
+                    if(ability(s,a,"poison") && !(dc.immunities & AOW_DAMAGE_POISON)) status|=AOW_TC_ST_POISONED;
                     if(ability(s,a,"web") || ability(s,a,"entangle")) status|=AOW_TC_ST_WEBBED;
                     if(ability(s,a,"paralyze")) status|=AOW_TC_ST_PARALYZED;
                     if(ability(s,a,"freeze")) status|=AOW_TC_ST_FROZEN;
@@ -1557,7 +1567,6 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             void *mem=aow_realloc(s->units,(s->unit_count+1)*sizeof(*s->units)); if(!mem) { aow_free(abilities.bits); return false; }
             s->units=mem; a=participant(s,cmd->actor_id,&as,&ap); d=participant(s,cmd->target_id,&ds,&dp);
             aow_sim_unit_t *v=&s->units[s->unit_count]; memset(v,0,sizeof *v); v->id=next_id; v->stack_id=st->id; v->owner=a->owner; v->x=st->x; v->y=st->y; v->level=st->level; v->resource_id=spell->power; v->hero_index=v->map_unit_index=-1; v->def_index=def?(int32_t)(def-s->rules->units):-1; v->stats=def?def->stats:(aow_unit_stats_t){10,24,3,3,3,3}; v->movement=def && def->movement_flags>0?(uint8_t)def->movement_flags:AOW_MOVE_WALK; v->vision=def && def->vision>0?def->vision:4;
-            /* Match sim_world.c: aow_unit_def_t has no damage_types, protections, immunities, or weaknesses fields. */
             v->damage_types=AOW_DAMAGE_PHYSICAL; v->abilities=abilities; v->is_summoned=true; v->summon_upkeep=spell->upkeep>0?spell->upkeep:0; v->hp=v->max_hp=v->stats.hp>0?v->stats.hp:1; v->mp=v->max_mp=v->stats.mp>0?v->stats.mp:1; v->acted=true; aow_sim_sync_unit_vision_flags(s,v);
             st->unit_indices[st->unit_count++]=(uint32_t)s->unit_count++; ts->unit_ids[ts->unit_count]=v->id; ts->positions[ts->unit_count++]=where; value=1;
         } else if(revive) {
@@ -1624,7 +1633,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             }
         }
         else if(dispel) update_status(d,0,as==ds?DEBUFFS:BUFFS,0);
-        else if(status) { aow_combatant_t dc=build_combatant(s,d,d->guarding,false); if(!(status&DEBUFFS) || !aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) update_status(d,status,0,3); }
+        else if(status) { aow_combatant_t dc=build_combatant(s,d,d->guarding,false); if(!(status&DEBUFFS) || (!(dc.immunities & AOW_DAMAGE_MAGIC) && !aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance))) update_status(d,status,0,3); }
         else if(is_heal) { value=spell->damage>0?spell->damage:6; if(value>d->max_hp-d->hp) value=d->max_hp-d->hp; d->hp+=value; }
         else {
             aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1]; size_t n=team(b,ds,list); aow_sim_pos_t center=*dp; unsigned hits=0; int64_t total=0;

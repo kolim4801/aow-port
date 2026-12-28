@@ -46,6 +46,64 @@ static bool eq_trimmed_ci(const char *text, const char *name)
     return *text == '\0';
 }
 
+static bool sim_contains_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a = text, *b = part;
+        while (*a && *b) {
+            unsigned char ca = (unsigned char)*a, cb = (unsigned char)*b;
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+            if (ca != cb) break;
+            ++a;
+            ++b;
+        }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+static bool is_alpha_ascii(unsigned char c)
+{
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+static bool sim_contains_word_ci(const char *text, const char *word)
+{
+    if (!text || !word || !*word) return false;
+    size_t wlen = strlen(word);
+    for (const char *p = text; *p; ++p) {
+        if (p != text && is_alpha_ascii((unsigned char)p[-1])) continue;
+        size_t i = 0;
+        while (i < wlen && p[i]) {
+            unsigned char ca = (unsigned char)p[i], cb = (unsigned char)word[i];
+            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
+            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
+            if (ca != cb) break;
+            ++i;
+        }
+        if (i == wlen && !is_alpha_ascii((unsigned char)p[i])) return true;
+    }
+    return false;
+}
+
+static uint32_t elemental_mask_from_name(const char *desc)
+{
+    uint32_t mask = 0;
+    if (!desc) return 0;
+    if (sim_contains_word_ci(desc, "fire")) mask |= AOW_DAMAGE_FIRE;
+    if (sim_contains_word_ci(desc, "cold") || sim_contains_word_ci(desc, "frost") || sim_contains_word_ci(desc, "ice"))
+        mask |= AOW_DAMAGE_COLD;
+    if (sim_contains_word_ci(desc, "lightning")) mask |= AOW_DAMAGE_LIGHTNING;
+    if (sim_contains_word_ci(desc, "magic")) mask |= AOW_DAMAGE_MAGIC;
+    if (sim_contains_word_ci(desc, "poison")) mask |= AOW_DAMAGE_POISON;
+    if (sim_contains_word_ci(desc, "death")) mask |= AOW_DAMAGE_DEATH;
+    if (sim_contains_word_ci(desc, "holy")) mask |= AOW_DAMAGE_HOLY;
+    if (sim_contains_word_ci(desc, "physical")) mask |= AOW_DAMAGE_PHYSICAL;
+    return mask;
+}
+
 void aow_sim_sync_unit_vision_flags(const aow_sim_t *s, aow_sim_unit_t *u)
 {
     if (!s || !u || !s->rules || !u->abilities.bits) return;
@@ -59,20 +117,33 @@ void aow_sim_sync_unit_vision_flags(const aow_sim_t *s, aow_sim_unit_t *u)
     }
 }
 
-static bool sim_contains_ci(const char *text, const char *part)
+void aow_sim_unit_effective_elemental_flags(const aow_sim_t *s, const aow_sim_unit_t *u,
+    uint32_t *out_damage_types, uint32_t *out_immunities,
+    uint32_t *out_protections, uint32_t *out_weaknesses)
 {
-    if (!text || !part) return false;
-    for (; *text; ++text) {
-        const char *a = text, *b = part;
-        while (*a && *b) {
-            unsigned char ca = (unsigned char)*a++, cb = (unsigned char)*b++;
-            if (ca >= 'A' && ca <= 'Z') ca = (unsigned char)(ca + ('a' - 'A'));
-            if (cb >= 'A' && cb <= 'Z') cb = (unsigned char)(cb + ('a' - 'A'));
-            if (ca != cb) break;
+    uint32_t dmg = (u && u->damage_types) ? u->damage_types : AOW_DAMAGE_PHYSICAL;
+    uint32_t imm = u ? u->immunities : 0;
+    uint32_t prot = u ? u->protections : 0;
+    uint32_t weak = u ? u->weaknesses : 0;
+    if (s && u && s->rules && u->abilities.bits) {
+        for (size_t i = 0; i < s->rules->ability_count; ++i) {
+            const aow_ability_def_t *a = &s->rules->abilities[i];
+            if (a->id < 0 || !a->description) continue;
+            size_t id = (size_t)a->id;
+            if (id >= u->abilities.bit_count || !(u->abilities.bits[id / 8] & (1u << (id % 8)))) continue;
+            uint32_t emask = elemental_mask_from_name(a->description);
+            if (!emask) continue;
+            if (sim_contains_ci(a->description, "immunity")) imm |= emask;
+            else if (sim_contains_ci(a->description, "protection")) prot |= emask;
+            else if (sim_contains_ci(a->description, "weakness") || sim_contains_ci(a->description, "vulnerab"))
+                weak |= emask;
+            else if (sim_contains_ci(a->description, "strike")) dmg |= emask;
         }
-        if (!*b) return true;
     }
-    return false;
+    if (out_damage_types) *out_damage_types = dmg;
+    if (out_immunities) *out_immunities = imm;
+    if (out_protections) *out_protections = prot;
+    if (out_weaknesses) *out_weaknesses = weak;
 }
 
 bool aow_sim_unit_has_tunneling(const aow_sim_t *s, const aow_sim_unit_t *u)

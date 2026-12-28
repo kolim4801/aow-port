@@ -2469,9 +2469,135 @@ static void test_track12_combat_auras_and_abilities(void)
     aow_map_free(&map);
 }
 
+static void test_track13_elemental_ability_sync(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.unit_count = 3;
+    aow_free(map.units);
+    map.units = aow_calloc(3, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 20, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 1, .y = 0, .hp = 20, .mp = 20};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    static const char *const ab_names[8] = {
+        "Physical Immunity", "Fire Strike", "Fire Protection", "Poison Immunity",
+        "Magic Immunity", "Poison", "First Strike", "Extra Strike"
+    };
+    aow_ability_def_t *orig_ab = rules.abilities;
+    size_t orig_ab_n = rules.ability_count;
+    aow_ability_def_t custom_ab[8] = {0};
+    for (int i = 0; i < 8; ++i) { custom_ab[i].id = i; custom_ab[i].description = ab_names[i]; }
+    rules.abilities = custom_ab;
+    rules.ability_count = 8;
+    aow_spell_def_t *orig_sp = rules.spells;
+    size_t orig_sp_n = rules.spell_count;
+    aow_spell_def_t custom_sp[1] = {{.id = 50, .description = "Curse", .sphere = 2,
+        .category = AOW_SPELL_COMBAT, .cast_cost = 5, .power = 10}};
+    rules.spells = custom_sp;
+    rules.spell_count = 1;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1313, false));
+    for (int i = 0; i < 3; ++i) {
+        aow_free(sim.units[i].abilities.bits);
+        sim.units[i].abilities.bits = aow_calloc(1, 1);
+        CHECK(sim.units[i].abilities.bits != NULL);
+        sim.units[i].abilities.bit_count = 8;
+        sim.units[i].max_hp = 20;
+        sim.units[i].hp = 20;
+        sim.units[i].stats = (aow_unit_stats_t){20, 20, 8, 3, 6, 0};
+    }
+    /* First Strike + Extra Strike must NOT add non-physical damage types */
+    sim.units[0].abilities.bits[0] = (1u << 5) | (1u << 6) | (1u << 7); /* Poison + First + Extra */
+    sim.units[1].abilities.bits[0] = (1u << 1); /* Fire Strike */
+    sim.units[2].abilities.bits[0] = (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4);
+    /* Sync elemental flags on real init for all 3 units (no manual damage_types overrides!) */
+    aow_unit_def_t *orig_units = rules.units;
+    size_t orig_unit_count = rules.unit_count;
+    void *orig_lookup = rules.lookup;
+    rules.lookup = NULL;
+    aow_unit_def_t custom_units[3] = {rules.units[0], rules.units[0], rules.units[0]};
+    uint8_t d0_bits = (1u << 5) | (1u << 6) | (1u << 7); /* Poison + First Strike + Extra Strike */
+    uint8_t d1_bits = (1u << 1) | (1u << 5);             /* Fire Strike + Poison */
+    uint8_t d2_bits = (1u << 0) | (1u << 2) | (1u << 3) | (1u << 4); /* Phys/Pois/Mag Imm + Fire Prot */
+    custom_units[0].resource.id = 10; custom_units[0].abilities.bits = &d0_bits; custom_units[0].abilities.bit_count = 8;
+    custom_units[1].resource.id = 11; custom_units[1].abilities.bits = &d1_bits; custom_units[1].abilities.bit_count = 8;
+    custom_units[2].resource.id = 12; custom_units[2].abilities.bits = &d2_bits; custom_units[2].abilities.bit_count = 8;
+    rules.units = custom_units;
+    rules.unit_count = 3;
+    map.units[0].resource_id = 10; map.units[0].is_leader = false; map.units[0].is_hero = false;
+    map.units[1].resource_id = 11; map.units[1].is_leader = false; map.units[1].is_hero = false;
+    map.units[2].resource_id = 12; map.units[2].is_leader = false; map.units[2].is_hero = false;
+    aow_sim_free(&sim);
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1313, false));
+    /* First Strike + Extra Strike must NOT add non-physical damage types; pure query reflects changes immediately */
+    uint32_t ef_dmg = 0, ef_imm = 0, ef_prot = 0, ef_weak = 0;
+    aow_sim_unit_effective_elemental_flags(&sim, &sim.units[0], &ef_dmg, NULL, NULL, NULL);
+    CHECK(ef_dmg == AOW_DAMAGE_PHYSICAL);
+    aow_sim_unit_effective_elemental_flags(&sim, &sim.units[1], &ef_dmg, NULL, NULL, NULL);
+    CHECK((ef_dmg & AOW_DAMAGE_FIRE) != 0);
+    aow_sim_unit_effective_elemental_flags(&sim, &sim.units[2], NULL, &ef_imm, &ef_prot, &ef_weak);
+    CHECK((ef_imm & (AOW_DAMAGE_PHYSICAL | AOW_DAMAGE_POISON | AOW_DAMAGE_MAGIC)) ==
+          (AOW_DAMAGE_PHYSICAL | AOW_DAMAGE_POISON | AOW_DAMAGE_MAGIC));
+    CHECK((ef_prot & AOW_DAMAGE_FIRE) != 0);
+    /* Removing ability bit immediately removes derived immunity while preserving manual flags */
+    sim.units[2].immunities |= AOW_DAMAGE_HOLY;
+    sim.units[2].abilities.bits[0] &= (uint8_t)~(1u << 3); /* remove Poison Immunity */
+    aow_sim_unit_effective_elemental_flags(&sim, &sim.units[2], NULL, &ef_imm, NULL, NULL);
+    CHECK((ef_imm & AOW_DAMAGE_POISON) == 0);
+    CHECK((ef_imm & AOW_DAMAGE_HOLY) != 0);
+    sim.units[2].abilities.bits[0] |= (1u << 3); /* restore Poison Immunity */
+    sim.units[2].immunities &= ~AOW_DAMAGE_HOLY;
+    /* Plain physical attacker deals 0 damage to Physical Immunity defender */
+    sim.units[0].stats = (aow_unit_stats_t){20, 20, 8, 3, 6, 0};
+    sim.units[2].stats = (aow_unit_stats_t){20, 20, 8, 3, 6, 0};
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    sim.battle.active_side = 0;
+    sim.units[0].acted = false;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = sim.units[2].id}));
+    CHECK(sim.units[2].hp == sim.units[2].max_hp);
+    /* Magic Immunity blocks tactical Curse debuff */
+    sim.players[0].unlocked_spells.bits[0] |= 1u;
+    sim.players[0].mana = 50;
+    sim.players[0].casting_points = 50;
+    sim.battle.active_side = 0;
+    sim.units[0].acted = false;
+    sim.units[0].is_leader = true;
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST, .player = 0,
+        .combat_id = sim.battle.combat_id, .actor_id = sim.units[0].id,
+        .target_id = sim.units[2].id, .value = 50}));
+    CHECK((sim.units[2].tactical_status & AOW_TC_ST_CURSED) == 0);
+    /* Fire Strike + Poison bypasses Physical Immunity (damage > 0) while Poison Immunity blocks poisoned status */
+    sim.battle.active_side = 0;
+    sim.units[1].acted = false;
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){11, 11, 0};
+    sim.units[1].stats = (aow_unit_stats_t){20, 20, 10, 3, 8, 0};
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK, .player = 0,
+        .actor_id = sim.units[1].id, .target_id = sim.units[2].id}));
+    CHECK(sim.units[2].hp < sim.units[2].max_hp);
+    CHECK((sim.units[2].tactical_status & AOW_TC_ST_POISONED) == 0);
+    rules.lookup = orig_lookup;
+    rules.units = orig_units;
+    rules.unit_count = orig_unit_count;
+    rules.abilities = orig_ab;
+    rules.ability_count = orig_ab_n;
+    rules.spells = orig_sp;
+    rules.spell_count = orig_sp_n;
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
+    test_track13_elemental_ability_sync();
     test_track12_combat_auras_and_abilities();
     test_track9_parity_closure();
     test_retail_economy_upkeep_parity();

@@ -1183,7 +1183,9 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         } else if(d->category==AOW_SPELL_COMBAT) {
             if(!tu || tu->owner==p->id || tu->hp<=0) return false;
             if(!aow_combat_spell_resisted(&s->rng,d->power,tu->stats.resistance)) {
-                int damage=aow_combat_roll_damage(&s->rng,d->damage>0?d->damage:4,d->power,tu->stats.defense,AOW_DAMAGE_MAGIC,tu->immunities,tu->protections,tu->weaknesses);
+                uint32_t tu_imm=0, tu_prot=0, tu_weak=0;
+                aow_sim_unit_effective_elemental_flags(s,tu,NULL,&tu_imm,&tu_prot,&tu_weak);
+                int damage=aow_combat_roll_damage(&s->rng,d->damage>0?d->damage:4,d->power,tu->stats.defense,AOW_DAMAGE_MAGIC,tu_imm,tu_prot,tu_weak);
                 aow_combat_apply_damage(&tu->hp,damage);
             }
         } else return false;

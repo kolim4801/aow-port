@@ -620,9 +620,69 @@ static bool test_ai_track9_diplo_and_global(void)
     return true;
 }
 
+static bool test_ai_track13_death_and_destruct(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 8, 8, 1, 4, 0);
+    CHECK(map.players && map.levels[0].hexes && map.units);
+    make_hostile(&map);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 1, .y = 1, .hp = 20, .mp = 20};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 1, .y = 1, .hp = 20, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 2, .y = 1, .hp = 20, .mp = 20};
+    map.units[3] = (aow_map_unit_t){.owner_player = 1, .x = 2, .y = 1, .hp = 20, .mp = 20};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    static const char *const ab_names[3] = {"Invoke Death", "Self Destruct", "Undead"};
+    aow_ability_def_t *orig_ab = rules.abilities;
+    size_t orig_ab_n = rules.ability_count;
+    void *orig_lookup = rules.lookup;
+    rules.lookup = NULL;
+    aow_ability_def_t custom_ab[3] = {0};
+    for (int i = 0; i < 3; ++i) { custom_ab[i].id = i; custom_ab[i].description = ab_names[i]; }
+    rules.abilities = custom_ab;
+    rules.ability_count = 3;
+    CHECK(init_sim(&sim, &map, &rules, 131));
+    for (int i = 0; i < 4; ++i) {
+        aow_free(sim.units[i].abilities.bits);
+        sim.units[i].abilities.bits = aow_calloc(1, 1);
+        CHECK(sim.units[i].abilities.bits != NULL);
+        sim.units[i].abilities.bit_count = 8;
+        sim.units[i].max_hp = 20;
+        sim.units[i].hp = 20;
+        sim.units[i].stats = (aow_unit_stats_t){20, 20, 6, 4, 5, 0};
+    }
+    sim.units[0].abilities.bits[0] = (1u << 0); /* Invoke Death */
+    sim.units[1].abilities.bits[0] = (1u << 1); /* Self Destruct */
+    sim.units[2].abilities.bits[0] = (1u << 2); /* Undead (must be skipped by Invoke Death) */
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0}; /* Undead */
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){11, 11, 0}; /* Living */
+    sim.battle.active_side = 0;
+    sim.units[0].acted = false; sim.units[1].acted = true;
+    aow_sim_cmd_t cmd = aow_ai_tactics(&sim, false);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_ABILITY && cmd.value == 9 && cmd.target_id == sim.units[3].id);
+    /* Self Destruct triggers when >= 2 living enemies are adjacent and ally is alive */
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){5, 5, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    sim.units[0].acted = true; sim.units[1].acted = false;
+    cmd = aow_ai_tactics(&sim, false);
+    CHECK(cmd.kind == AOW_CMD_TACTICAL_ABILITY && cmd.value == 10 && cmd.actor_id == sim.units[1].id);
+    rules.lookup = orig_lookup;
+    rules.abilities = orig_ab;
+    rules.ability_count = orig_ab_n;
+    aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
+    return true;
+}
+
 int main(void)
 {
     bool ok = true;
+    ok = test_ai_track13_death_and_destruct() && ok;
     ok = test_ai_track9_diplo_and_global() && ok;
     ok = test_ai_track8_abilities_and_diplomacy() && ok;
     ok = test_smart_tactical_dispel_mindctrl_earthquake() && ok;

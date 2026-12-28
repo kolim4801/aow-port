@@ -1178,28 +1178,45 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
                 const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,enemy->unit):NULL;
                 const char *target_name=def && def->name?def->name:"Unit";
                 bool is_ranged=distance_to(field.actor,enemy->pos.x,enemy->pos.y)>1;
-                int32_t atk=field.actor->unit->stats.attack;
-                int32_t dfn=enemy->unit->stats.defense;
-                int32_t dmg=field.actor->unit->stats.damage;
-                int32_t t_val=10-2*(atk-dfn);
-                int hits=0, min_d=999, max_d=0;
-                if (dmg>0) for (int r=0;r<20;r++) {
-                    int rolled=0;
-                    if (r>=18) rolled=dmg;
-                    else if (r>1 && t_val<=r && t_val<18)
-                        rolled=1+((dmg-1)*(r-t_val)+(18-t_val)/2)/(18-t_val);
-                    if (rolled>0) {
-                        hits++;
-                        if (rolled<min_d) min_d=rolled;
-                        if (rolled>max_d) max_d=rolled;
+                aow_combatant_t ac = aow_sim_build_combatant(&s->sim, field.actor->unit,
+                    field.actor->unit->guarding, field.actor->unit->moved);
+                aow_combatant_t dc = aow_sim_build_combatant(&s->sim, enemy->unit,
+                    enemy->unit->guarding, enemy->unit->moved);
+                int32_t atk = ac.stats.attack;
+                int32_t dfn = dc.stats.defense;
+                int32_t dmg = ac.stats.damage;
+                uint32_t surviving = ac.damage_types & ~dc.immunities;
+                bool is_immune = (surviving == 0);
+                bool is_prot = !is_immune && (surviving & ~dc.protections) == 0;
+                bool is_weak = !is_immune && (surviving & dc.weaknesses) != 0;
+                if (is_immune) {
+                    snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | IMMUNE [%s]",
+                             target_name,enemy->unit->hp,enemy->unit->max_hp,
+                             is_ranged?"Ranged":"Melee");
+                } else {
+                    int hits=0, min_d=INT32_MAX, max_d=0;
+                    if (dmg>0) for (int r=0;r<20;r++) {
+                        int32_t rolled=aow_combat_damage_for_roll(dmg,atk,dfn,(uint32_t)r);
+                        if (rolled>0) {
+                            int32_t half=rolled/2+rolled%2;
+                            if (is_prot && !is_weak) rolled=half;
+                            else if (is_weak && !is_prot) {
+                                int64_t wsum=(int64_t)rolled+half;
+                                rolled=wsum>INT32_MAX?INT32_MAX:(int)wsum;
+                            }
+                            hits++;
+                            if (rolled<min_d) min_d=rolled;
+                            if (rolled>max_d) max_d=rolled;
+                        }
                     }
+                    if (!hits) min_d=0;
+                    int hit_pct=hits*5;
+                    const char *mod_tag=(is_prot && !is_weak)?" (Prot)":((is_weak && !is_prot)?" (Weak)":"");
+                    snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | Hit %d%% Dmg %d-%d%s (%d vs %d) [%s]",
+                             target_name,enemy->unit->hp,enemy->unit->max_hp,hit_pct,min_d,max_d,
+                             mod_tag,atk,dfn,
+                             is_ranged?"Ranged":"Melee");
                 }
-                if (!hits) min_d=0;
-                int hit_pct=hits*5;
-                snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | Hit %d%% Dmg %d-%d (%d vs %d) [%s]",
-                         target_name,enemy->unit->hp,enemy->unit->max_hp,hit_pct,min_d,max_d,
-                         atk,dfn,
-                         is_ranged?"Ranged":"Melee");
             }
         }
     }
