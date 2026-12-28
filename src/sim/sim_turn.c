@@ -274,6 +274,21 @@ bool aow_sim_global_spell_active(const aow_sim_t *s, const char *name)
     }
     return false;
 }
+const char *aow_sim_alignment_attitude(aow_alignment_t a, aow_alignment_t b)
+{
+    static const char *const table[7][7] = {
+        /* PG */ {"Friendly","Friendly","Polite","Neutral","Wary","Hostile","Neutral"},
+        /* G  */ {"Friendly","Friendly","Polite","Neutral","Wary","Hostile","Neutral"},
+        /* PN */ {"Polite","Polite","Friendly","Polite","Wary","Wary","Neutral"},
+        /* N  */ {"Neutral","Neutral","Polite","Polite","Neutral","Wary","Neutral"},
+        /* E  */ {"Wary","Wary","Wary","Neutral","Polite","Polite","Neutral"},
+        /* PE */ {"Hostile","Hostile","Wary","Wary","Polite","Friendly","Neutral"},
+        /* No */ {"Neutral","Neutral","Neutral","Neutral","Neutral","Neutral","Neutral"}
+    };
+    unsigned ia = (unsigned)a < 7u ? (unsigned)a : 6u;
+    unsigned ib = (unsigned)b < 7u ? (unsigned)b : 6u;
+    return table[ia][ib];
+}
 static void mark_unit_summoned(aow_sim_unit_t *u, int32_t mana_upkeep)
 {
     if (!u) return;
@@ -971,9 +986,13 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
         return false;
     }
     case AOW_CMD_SET_RESEARCH: { const aow_spell_def_t *d=spell(s,cmd->value,NULL); p->researching_spell_id=cmd->value; p->research_remaining=d && d->research_cost>0?d->research_cost:50; if(p->research_pool>=p->research_remaining) { p->research_pool-=p->research_remaining; p->research_remaining=0; } else { p->research_remaining-=p->research_pool; p->research_pool=0; } return true; }
-    case AOW_CMD_CAST_STRATEGIC_SPELL: { size_t ix=0; const aow_spell_def_t *d=spell(s,cmd->value,&ix); if(!d || !bit_get(&p->unlocked_spells,ix)) return false; int32_t cost=aow_spell_cast_cost(d); if(cmd->argument==2) cost=aow_spell_dispel_cost(cost,50); if(cost<0 || p->mana<cost || p->casting_points<cost) return false; uint64_t bit=UINT64_C(1)<<((uint32_t)d->id%64);
+    case AOW_CMD_CAST_STRATEGIC_SPELL: { size_t ix=0; const aow_spell_def_t *d=spell(s,cmd->value,&ix);
+        bool is_dispel=(cmd->argument==2) || (cmd->argument>=100 && cmd->argument<=200);
+        uint8_t disj_pct=(cmd->argument>=100 && cmd->argument<=200)?(uint8_t)(cmd->argument-100):50u;
+        if(!d || (!is_dispel && !bit_get(&p->unlocked_spells,ix))) return false;
+        int32_t cost=aow_spell_cast_cost(d); if(is_dispel) cost=aow_spell_dispel_cost(cost,disj_pct); if(cost<0 || p->mana<cost || p->casting_points<cost) return false; uint64_t bit=UINT64_C(1)<<((uint32_t)d->id%64);
         uint64_t city_bit=aow_sim_city_spell_bit(d->description); aow_sim_city_t *target=city(s,cmd->target_id); aow_sim_unit_t *tu=unit(s,cmd->target_id); aow_sim_player_t *tp=player(s,(int32_t)cmd->target_id);
-        if(cmd->argument==2) {
+        if(is_dispel) {
             aow_sim_city_t *dispel_city=NULL;
             if(d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) {
                 if (aow_sim_global_spell_active(s, "spell ward") && !contains_ci(d->description, "spell ward")) return false;
@@ -989,7 +1008,7 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
                 dispel_city=target;
             } else return false;
             p->mana-=cost; p->casting_points-=cost;
-            if(aow_spell_dispel(&s->rng,50)) {
+            if(aow_spell_dispel(&s->rng,disj_pct)) {
                 if(dispel_city) {
                     if(d->sphere==3) dispel_city->gold_bonus-=2;
                     else if(d->sphere==0) dispel_city->mana_bonus-=2;

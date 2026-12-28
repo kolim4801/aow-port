@@ -340,8 +340,25 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
         int effect=0;
         if (e->event==AOW_CMD_TACTICAL_CAST && s->sim.rules && spell_id) {
             const aow_spell_def_t *spell=aow_ruleset_find_spell(s->sim.rules,spell_id);
-            if (spell && !heal) {
-                switch (spell->sphere) {
+            if (spell) {
+                const char *sn=spell->description?spell->description:"";
+                if (heal) {
+                    kind=AOW_TC_FX_HEAL;
+                    if (text_contains_ci(sn,"holy") || text_contains_ci(sn,"sun") || text_contains_ci(sn,"resurrect")) effect=5;
+                    else effect=8;
+                } else if (text_contains_ci(sn,"meteor") || text_contains_ci(sn,"hellfire") || text_contains_ci(sn,"fireball")) {
+                    kind=AOW_TC_FX_FIRE; effect=3;
+                } else if (text_contains_ci(sn,"chain lightning") || text_contains_ci(sn,"storm") || text_contains_ci(sn,"tempest")) {
+                    kind=AOW_TC_FX_LIGHTNING; effect=4;
+                } else if (text_contains_ci(sn,"poison") || text_contains_ci(sn,"plague") || text_contains_ci(sn,"blight") || text_contains_ci(sn,"pestilence")) {
+                    kind=AOW_TC_FX_FIRE; effect=2;
+                } else if (text_contains_ci(sn,"earthquake") || text_contains_ci(sn,"decay") || text_contains_ci(sn,"wrath")) {
+                    kind=AOW_TC_FX_DEATH; effect=6;
+                } else if (text_contains_ci(sn,"swarm") || text_contains_ci(sn,"insect") || text_contains_ci(sn,"entangle")) {
+                    kind=AOW_TC_FX_FIRE; effect=7;
+                } else if (text_contains_ci(sn,"charm") || text_contains_ci(sn,"dominate") || text_contains_ci(sn,"possess") || text_contains_ci(sn,"bless") || text_contains_ci(sn,"haste")) {
+                    kind=AOW_TC_FX_HEAL; effect=8;
+                } else switch (spell->sphere) {
                 case 2: kind=AOW_TC_FX_DEATH; break;
                 case 3: kind=AOW_TC_FX_FIRE; effect=2; break;
                 case 4: kind=AOW_TC_FX_LIGHTNING; break;
@@ -350,6 +367,9 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
                 default: kind=AOW_TC_FX_FIRE; effect=1; break;
                 }
             }
+        } else if (e->event==AOW_CMD_TACTICAL_ATTACK && distance_to(a,target_pos.x,target_pos.y)>1 &&
+                   wall_at(b,target_pos.x,target_pos.y)) {
+            effect=9;
         }
         spawn_fx(t,kind,a->pos.x,a->pos.y,target_pos.x,target_pos.y,effect,30);
         if (d) {
@@ -410,11 +430,32 @@ static void draw_fx(aow_ui_session_t *s)
             aow_camera_hex_to_screen(cam,fx->from_col,fx->from_row,&sx,&sy);
             x=sx+(x-sx)*fraction; y=sy+(y-sy)*fraction;
         }
-        const char *path=fx->kind==AOW_TC_FX_FIRE && fx->value==1?"Images/Effects/Magic.ILB":
-            fx->kind==AOW_TC_FX_FIRE && fx->value==2?"Images/A_pest.ILB":paths[fx->kind];
-        const char *key=path?aow_hex_renderer_ensure_sprite(&s->hex_renderer,
+        const char *path=paths[fx->kind];
+        unsigned fcount=counts[fx->kind];
+        switch (fx->value) {
+        case 1: path="Images/Effects/Magic.ILB"; fcount=132; break;
+        case 2: path="Images/Effects/PoisnCld.ILB"; fcount=10; break;
+        case 3: path="Images/Effects/ExplBig.ILB"; fcount=30; break;
+        case 4: path="Images/Effects/StormLgt.ILB"; fcount=35; break;
+        case 5: path="Images/Effects/SolarFl.ilb"; fcount=14; break;
+        case 6: path="Images/Effects/Destr.ILB"; fcount=18; break;
+        case 7: path="Images/Effects/Swarm.ILB"; fcount=22; break;
+        case 8: path="Images/Effects/Enchant.ILB"; fcount=77; break;
+        case 9: path="Images/Effects/ExplTC.ILB"; fcount=27; break;
+        default: break;
+        }
+        if (path && s->vfs && !aow_vfs_exists(s->vfs,path)) {
+            if (fx->value==2 && aow_vfs_exists(s->vfs,"Images/A_pest.ILB")) {
+                path="Images/A_pest.ILB";
+                fcount=6;
+            } else {
+                path=paths[fx->kind];
+                fcount=counts[fx->kind];
+            }
+        }
+        const char *key=path && fcount?aow_hex_renderer_ensure_sprite(&s->hex_renderer,
             path,fx->max_frames?
-                (unsigned)fx->frame*counts[fx->kind]/fx->max_frames:0):NULL;
+                (unsigned)fx->frame*fcount/fx->max_frames:0):NULL;
         aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
         if (sprite) {
             int w=(int)(60*cam->zoom), h=(int)(65*cam->zoom);
@@ -1005,9 +1046,27 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
                 const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,enemy->unit):NULL;
                 const char *target_name=def && def->name?def->name:"Unit";
                 bool is_ranged=distance_to(field.actor,enemy->pos.x,enemy->pos.y)>1;
-                snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | Att %d vs Def %d [%s]",
-                         target_name,enemy->unit->hp,enemy->unit->max_hp,
-                         field.actor->unit->stats.attack,enemy->unit->stats.defense,
+                int32_t atk=field.actor->unit->stats.attack;
+                int32_t dfn=enemy->unit->stats.defense;
+                int32_t dmg=field.actor->unit->stats.damage;
+                int32_t t_val=10-2*(atk-dfn);
+                int hits=0, min_d=999, max_d=0;
+                if (dmg>0) for (int r=0;r<20;r++) {
+                    int rolled=0;
+                    if (r>=18) rolled=dmg;
+                    else if (r>1 && t_val<=r && t_val<18)
+                        rolled=1+((dmg-1)*(r-t_val)+(18-t_val)/2)/(18-t_val);
+                    if (rolled>0) {
+                        hits++;
+                        if (rolled<min_d) min_d=rolled;
+                        if (rolled>max_d) max_d=rolled;
+                    }
+                }
+                if (!hits) min_d=0;
+                int hit_pct=hits*5;
+                snprintf(u->tooltip,sizeof u->tooltip,"%s HP %d/%d | Hit %d%% Dmg %d-%d (%d vs %d) [%s]",
+                         target_name,enemy->unit->hp,enemy->unit->max_hp,hit_pct,min_d,max_d,
+                         atk,dfn,
                          is_ranged?"Ranged":"Melee");
             }
         }
@@ -1225,7 +1284,8 @@ static void do_victory(aow_ui_session_t *s, bool draw)
                 (size_t)unit->def_index<s->sim.rules->hero_count &&
                 s->sim.rules->heroes[unit->def_index].name)
                 name=s->sim.rules->heroes[unit->def_index].name;
-            snprintf(line,sizeof line,"Hero: %s (%u)",name,hero->unit_id);
+            snprintf(line,sizeof line,"Hero: %s L%d (%d pts)",name,hero->level,
+                     aow_campaign_hero_transfer_cost(hero));
             bool selected=false;
             for (size_t j=0;j<transfer->selected_hero_count;j++)
                 if (transfer->selected_heroes[j]==hero->unit_id) selected=true;
@@ -1239,10 +1299,16 @@ static void do_victory(aow_ui_session_t *s, bool draw)
                 int32_t item=slot<AOW_SIM_EQUIPMENT_SLOTS?hero->equipment[slot]:hero->backpack[slot-AOW_SIM_EQUIPMENT_SLOTS];
                 if (item<0) continue;
                 const char *item_name="Item";
+                const aow_item_def_t *item_def=NULL;
                 if (s->sim.rules)
                     for (size_t k=0;k<s->sim.rules->item_count;k++)
-                        if (s->sim.rules->items[k].id==item && s->sim.rules->items[k].name) { item_name=s->sim.rules->items[k].name; break; }
-                snprintf(line,sizeof line,"  Item: %s (%d)",item_name,item);
+                        if (s->sim.rules->items[k].id==item) {
+                            item_def=&s->sim.rules->items[k];
+                            if (item_def->name) item_name=item_def->name;
+                            break;
+                        }
+                snprintf(line,sizeof line,"  Item: %s (%d pts)",item_name,
+                         aow_campaign_item_transfer_cost(item_def));
                 selected=false;
                 for (size_t j=0;j<transfer->selected_item_count;j++)
                     if (transfer->selected_items[j]==item) selected=true;

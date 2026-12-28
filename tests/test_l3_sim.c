@@ -2322,6 +2322,32 @@ static void test_track9_parity_closure(void)
         CHECK(aow_sim_exec_cmd(&sim, &bribe));
         CHECK(st1->owner == 0);
     }
+    /* Track 11: 7x7 alignment attitude matrix */
+    CHECK(strcmp(aow_sim_alignment_attitude(AOW_ALIGN_PURE_GOOD, AOW_ALIGN_PURE_EVIL), "Hostile") == 0);
+    CHECK(strcmp(aow_sim_alignment_attitude(AOW_ALIGN_PURE_GOOD, AOW_ALIGN_GOOD), "Friendly") == 0);
+    CHECK(strcmp(aow_sim_alignment_attitude(AOW_ALIGN_NEUTRAL, AOW_ALIGN_EVIL), "Neutral") == 0);
+    CHECK(strcmp(aow_sim_alignment_attitude(AOW_ALIGN_GOOD, AOW_ALIGN_EVIL), "Wary") == 0);
+    CHECK(strcmp(aow_sim_alignment_attitude(AOW_ALIGN_GOOD, AOW_ALIGN_PURE_NEUTRAL), "Polite") == 0);
+    /* Track 11: deterministic 100% disjunction (argument=200) without unlocking spell */
+    if (sim.player_count >= 2 && sim.players[1].active_global_spells.bits) {
+        rules.spells[0].description = "Flood";
+        rules.spells[0].category = AOW_SPELL_GLOBAL;
+        rules.spells[0].cast_cost = 10;
+        sim.players[0].active_global_spells.bits[0] &= ~1u;
+        sim.players[0].unlocked_spells.bits[0] &= ~1u;
+        sim.players[1].active_global_spells.bits[0] |= 1u;
+        int32_t expected_cost = aow_spell_dispel_cost(aow_spell_cast_cost(&rules.spells[0]), 100);
+        sim.players[0].mana = expected_cost + 5;
+        sim.players[0].casting_points = expected_cost + 5;
+        sim.active_player = 0;
+        sim.players[0].turn_ended = false;
+        aow_sim_cmd_t disjoin = {.player=0, .kind=AOW_CMD_CAST_STRATEGIC_SPELL,
+            .target_id=(uint32_t)sim.players[1].id, .value=rules.spells[0].id, .argument=200};
+        CHECK(aow_sim_exec_cmd(&sim, &disjoin));
+        CHECK(sim.players[0].mana == 5);
+        CHECK(sim.players[0].casting_points == 5);
+        CHECK((sim.players[1].active_global_spells.bits[0] & 1u) == 0);
+    }
     rules.spells[0].description = orig_name;
     rules.spells[0].category = orig_cat;
     rules.spells[0].upkeep = orig_upkeep;

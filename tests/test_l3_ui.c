@@ -820,6 +820,15 @@ static bool test_gapfix_ui_and_economy(aow_ui_session_t *s)
     for (size_t i = 0; i < s->sim.player_count; ++i)
         if (s->sim.players[i].id == s->sim.active_player) { ep = &s->sim.players[i]; break; }
     CHECK(ep && ep->gold == 250 && ep->gold_income == 0 && ep->mana == 10 && ep->mana_income == 5);
+    /* Track 11: exercise City, Spellbook, Diplomacy, and Hero retail screens cleanly */
+    aow_ui_session_set_screen(s, AOW_SCREEN_CITY);
+    CHECK(aow_ui_session_render(s));
+    aow_ui_session_set_screen(s, AOW_SCREEN_SPELLBOOK);
+    CHECK(aow_ui_session_render(s));
+    aow_ui_session_set_screen(s, AOW_SCREEN_DIPLOMACY);
+    CHECK(aow_ui_session_render(s));
+    aow_ui_session_set_screen(s, AOW_SCREEN_HERO);
+    CHECK(aow_ui_session_render(s));
     return true;
 }
 

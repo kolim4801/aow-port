@@ -375,6 +375,7 @@ int32_t aow_sim_player_gold_upkeep(const aow_sim_t *s, const aow_sim_player_t *p
 int32_t aow_sim_player_mana_upkeep(const aow_sim_t *s, const aow_sim_player_t *p);
 bool aow_sim_global_spell_active(const aow_sim_t *s, const char *name);
 bool aow_sim_player_has_named_spell(const aow_sim_t *s, const aow_sim_player_t *p, const char *name);
+const char *aow_sim_alignment_attitude(aow_alignment_t a, aow_alignment_t b);
 
 /* Entry points for later turn, combat, and campaign execution. */
 uint64_t aow_sim_city_spell_bit(const char *name);

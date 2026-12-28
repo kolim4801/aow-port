@@ -581,3 +581,36 @@ https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4
 - `port-01-title-v9-j20.png` (hash `945addfe00435677`) / `01-title-comparison-v9-j20.png`
 - `port-02-roc-v9-j20.png` (hash `4165e1eed4b2e0a2`) / `02-roc-comparison-v9-j20.png` — towering SW rocky mountains, exact Ariod `R_Faces.ILB[4]` portrait, **`175 +1` / `15 +7`**, `12:00` clock, Event History row dividers.
 - `port-03-keepers-v9-j20.png` (hash `2381741da42498cd`) / `03-keepers-comparison-v9-j20.png` — towering N/SW rocky mountains, exact Elric `H_Faces.ILB[121]` portrait, camera-facing unit with golden crown badge, **`250 +0` / `10 +5`**, `12:00` clock.
+
+## Track 11 — Retail UI Screens, Tactical Combat FX & Campaign Transfer (`K01`–`K20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Tactical Retail Spell/Siege FX (`K01`–`K03`) | Wired `Images/Effects/ExplBig.ILB`, `StormLgt.ILB`, `PoisnCld.ILB` (with `Images/A_pest.ILB` 6-frame fallback), `SolarFl.ilb`, `Destr.ILB`, `Swarm.ILB`, `Enchant.ILB`, `ExplTC.ILB` (siege wall impact), and `Magic.ILB` into `draw_fx()` & `update_fx()` with safe VFS fallback (`src/ui/ui_tactical.c`) | Done |
+| Tactical Hit-% & Damage-Range Preview (`K04`–`K05`) | Computed exact retail hit probability (`r=0..19`, `t=10-2*(atk-def)`) and `min..max` damage range in the enemy hover tooltip (`src/ui/ui_tactical.c`) | Done |
+| Campaign Transfer Costs (`K06`) | Displayed exact `aow_campaign_hero_transfer_cost(hero)` and `aow_campaign_item_transfer_cost(item_def)` in the Victory/Transfer list (`src/ui/ui_tactical.c`) | Done |
+| 7×7 Alignment Attitude & 3rd-Party Cycler (`K07`–`K08`) | Added `aow_sim_alignment_attitude()` (`Hostile`/`Wary`/`Neutral`/`Polite`/`Friendly`) in `src/sim/sim_turn.c`, displayed attitude badge on Diplomacy card, and added `3rd: P<id> >` target cycler for `Ask War`, `Break Ally`, and `Frame` (`src/ui/ui_strategic.c`) | Done |
+| Spellbook Allocation & Disjunction (`K09`–`K10`) | Added `-10% / +10%` research/mana allocation buttons with live projected `+R/+M` preview (`aow_spell_allocate_power()`), `%` chance cycler (`25/50/75/100%`), and working `Disjoin (<cost>m)` button submitting `AOW_CMD_CAST_STRATEGIC_SPELL` (`argument=100+pct`) against active global/city spells (`src/ui/ui_strategic.c`, `src/sim/sim_turn.c`) | Done |
+| City & Hero Screen Polish (`K11`–`K12`) | Added crop count & active city enchantment badges (`Gold Rush`, `Fountain`, `Wall Fire`, `Thorns`, `Anti-Magic`, `Warmonger`, `City Spy`, `Ench. Roads`) on City screen; mapped Hero equipment/backpack icons using `def->slot` and `def->icon_index` (`src/ui/ui_strategic.c`) | Done |
+| Tests & Verification (`K13`–`K20`) | Added `aow_sim_alignment_attitude()` tests (`tests/test_l3_sim.c`) and City/Spellbook/Diplomacy/Hero retail screen render checks (`tests/test_l3_ui.c`); verified Debug/Release/ASan+UBSan and quiet `aow-bench` | Done |
+
+### Verification Matrix (`Track 11`)
+
+```text
+soft_blit_1to1_mpix_s=586.689
+soft_blit_scaled_mpix_s=196.691
+soft_blit_bilinear_mpix_s=32.818
+soft_fill_opaque_mpix_s=14645.474
+soft_fill_alpha_mpix_s=476.394
+workload=scenario
+soft_text_ilb_us=3.435
+strategic_sync_us=763.923
+strategic_frame_us=10037.908
+pathfind_us=5.337
+vision_us=71.045
+rss_mb=85.660
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`19.19s` under parallel build).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with 0 warnings, **14/14** CTests passed (`19.07s` under parallel build).
+- **ASan+UBSan:** 123/123 built with **0 warnings**, `l3_sim` (`2.51s`), `l3_ui` (`13.39s`), and `l4_ai` (`4.21s`) passed with **0 errors and 0 leaks**.

@@ -2712,7 +2712,7 @@ static void do_city(aow_ui_session_t *s, bool draw)
     int gold=aow_city_gold_income(&cs)+c->gold_bonus+(c->action==AOW_CITY_TRADE?10+c->city_size*5:0);
     int mana=c->mana_bonus;
     snprintf(stats[0],sizeof stats[0],"Population %d",c->population);
-    snprintf(stats[1],sizeof stats[1],"Gold %+d/turn",gold);
+    snprintf(stats[1],sizeof stats[1],"Gold %+d (%dc)",gold,c->crops);
     snprintf(stats[2],sizeof stats[2],"Mana %+d/turn",mana);
     snprintf(stats[3],sizeof stats[3],"Walls %s",c->walls==AOW_WALL_STONE?"Stone":c->walls==AOW_WALL_WOOD?"Wood":"None");
     snprintf(stats[4],sizeof stats[4],"Morale %d",c->morale);
@@ -2757,6 +2757,24 @@ static void do_city(aow_ui_session_t *s, bool draw)
     }
     snprintf(buf,sizeof buf,"%s",produced && produced->name?produced->name:status);
     aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+10,forge.w-16,body.h/5},buf,(aow_color_t){255,240,200,255});
+    {
+        uint32_t cmask=c->named_enchantments | (uint32_t)c->enchantments;
+        char ebuf[160]="";
+        static const struct { uint32_t bit; const char *name; } encs[]={
+            {AOW_CITY_GOLD_RUSH,"Gold Rush"},{AOW_CITY_FOUNTAIN_OF_LIFE,"Fountain"},
+            {AOW_CITY_WALL_OF_FIRE,"Wall Fire"},{AOW_CITY_WALL_OF_THORNS,"Thorns"},
+            {AOW_CITY_ANTI_MAGIC_SHELL,"Anti-Magic"},{AOW_CITY_WARMONGER,"Warmonger"},
+            {AOW_CITY_CITY_SPY,"City Spy"},{AOW_CITY_ENCHANTED_ROADS,"Ench. Roads"}
+        };
+        for (size_t ei=0;ei<sizeof encs/sizeof encs[0];ei++) {
+            if (!(cmask & encs[ei].bit)) continue;
+            if (ebuf[0]) strncat(ebuf,", ",sizeof ebuf-strlen(ebuf)-1);
+            strncat(ebuf,encs[ei].name,sizeof ebuf-strlen(ebuf)-1);
+        }
+        if (ebuf[0])
+            aow_ui_draw_label(u,(aow_rect_t){forge.x+8,forge.y+body.h/5+6,forge.w-16,20},
+                              ebuf,(aow_color_t){160,235,195,255});
+    }
     int cost=produced?(produced->gold_cost>0?produced->gold_cost:60):0;
     double progress=0.0;
     buf[0]='\0';
@@ -2843,10 +2861,35 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
     if (!enchantments && p->enchantments) {
         for (uint64_t legacy=p->enchantments;legacy;legacy>>=1) enchantments+=(unsigned)(legacy & 1u);
     }
-    snprintf(buf,sizeof buf,"Mana %d   Casting Points %d/%d   Research Remaining %d   Active Enchantments %u",
-             p->mana,p->casting_points,p->casting_limit,p->research_remaining,enchantments);
+    aow_power_allocation_t alloc=aow_spell_allocate_power(
+        p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,
+        aow_sim_global_spell_active(&s->sim,"Power Leak"));
+    int32_t m_up=aow_sim_player_mana_upkeep(&s->sim,p);
+    snprintf(buf,sizeof buf,"Mana %d (%+d)  Cast %d/%d  Res %u%% (+%dR/+%dM)  Rem %d  Ench %u",
+             p->mana,alloc.mana-m_up,p->casting_points,p->casting_limit,
+             (unsigned)p->research_percent,alloc.research,alloc.mana,
+             p->research_remaining,enchantments);
     aow_ui_draw_panel(u,(aow_rect_t){0,0,w,28},(aow_color_t){12,16,24,220});
-    aow_ui_draw_label(u,(aow_rect_t){4,0,w-8,28},buf,ink);
+    int alloc_btn_w=aow_ui_scaled(u,48);
+    int top_lbl_w=w-alloc_btn_w*2-12;
+    if (top_lbl_w<80) top_lbl_w=80;
+    aow_ui_draw_label(u,(aow_rect_t){4,0,top_lbl_w,28},buf,ink);
+    if (aow_ui_button(u,(aow_rect_t){w-alloc_btn_w*2-6,2,alloc_btn_w,24},"-10%")) {
+        int np=(int)p->research_percent-10; if (np<0) np=0;
+        p->research_percent=(uint8_t)np;
+        aow_power_allocation_t na=aow_spell_allocate_power(
+            p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,
+            aow_sim_global_spell_active(&s->sim,"Power Leak"));
+        p->mana_income=na.mana-m_up;
+    }
+    if (aow_ui_button(u,(aow_rect_t){w-alloc_btn_w-2,2,alloc_btn_w,24},"+10%")) {
+        int np=(int)p->research_percent+10; if (np>100) np=100;
+        p->research_percent=(uint8_t)np;
+        aow_power_allocation_t na=aow_spell_allocate_power(
+            p->power_income,p->research_percent,p->is_ai?p->ai_difficulty:0,
+            aow_sim_global_spell_active(&s->sim,"Power Leak"));
+        p->mana_income=na.mana-m_up;
+    }
     static const char *const spheres[]={"Cosmos","Life","Death","Earth","Air","Fire","Water"};
     aow_ui_detail_state_t *book=&s->spellbook;
     if (book->tab<0 || book->tab>=7) book->tab=0;
@@ -2916,13 +2959,58 @@ static void do_spellbook(aow_ui_session_t *s, bool draw)
         aow_ui_draw_label(u,(aow_rect_t){rx,top+bh*30/100,rw,bh*7/100},buf,ink);
         aow_ui_draw_label(u,(aow_rect_t){rx,top+bh*39/100,rw,bh*9/100},d->description?d->description:"Spell",ink);
         int ay=br.y+bh*72/100, ah=bh*8/100;
-        if (aow_ui_button(u,(aow_rect_t){rx,ay,rw/2-2,ah},"Research"))
+        int w_res=rw*24/100, w_cast=rw*20/100, w_pct=rw*16/100;
+        int w_disj=rw-w_res-w_cast-w_pct-6;
+        if (aow_ui_button(u,(aow_rect_t){rx,ay,w_res,ah},"Research"))
             detail_command(s,AOW_CMD_SET_RESEARCH,0,0,d->id,0);
-        if (aow_ui_button(u,(aow_rect_t){rx+rw/2,ay,rw/2,ah},"Cast")) {
+        if (aow_ui_button(u,(aow_rect_t){rx+w_res+2,ay,w_cast,ah},"Cast")) {
             aow_sim_unit_t *lead=strategic_lead(s,strategic_stack(s,s->strategic.stack_id));
             uint32_t target=lead && lead->owner==p->id?lead->id:p->leader_unit_id;
             if (d->category==AOW_SPELL_CITY) target=(uint32_t)owned_city(s);
             detail_command(s,AOW_CMD_CAST_STRATEGIC_SPELL,0,target,d->id,0);
+        }
+        static const int disj_pcts[4]={25,50,75,100};
+        int dmode=(unsigned)book->mode%4u;
+        int dcost=aow_spell_dispel_cost(aow_spell_cast_cost(d),(uint8_t)disj_pcts[dmode]);
+        char plabel[16], dlabel[48];
+        snprintf(plabel,sizeof plabel,"%d%%",disj_pcts[dmode]);
+        if (aow_ui_button(u,(aow_rect_t){rx+w_res+w_cast+4,ay,w_pct,ah},plabel))
+            book->mode=(dmode+1)%4;
+        snprintf(dlabel,sizeof dlabel,"Disjoin (%dm)",dcost);
+        if (aow_ui_button(u,(aow_rect_t){rx+w_res+w_cast+w_pct+6,ay,w_disj,ah},dlabel)) {
+            uint32_t target_id=0;
+            bool found=false;
+            if (d->category==AOW_SPELL_GLOBAL || d->category==AOW_SPELL_ENCHANTMENT) {
+                for (int pass=0;pass<2 && !found;pass++) {
+                    for (size_t pi=0;pi<s->sim.player_count;pi++) {
+                        const aow_sim_player_t *tp=&s->sim.players[pi];
+                        if ((pass==0 && tp->id==p->id) || (pass==1 && tp->id!=p->id)) continue;
+                        bool active=tp->active_global_spells.bits &&
+                                    selected<tp->active_global_spells.bit_count &&
+                                    ((tp->active_global_spells.bits[selected/8]>>(selected%8))&1u)!=0;
+                        if (!active && s->sim.hex_overlays && s->sim.hex_overlay_owner && s->sim.hex_overlay_spell) {
+                            for (size_t hi=0;hi<s->sim.hex_count;hi++) {
+                                if (s->sim.hex_overlay_owner[hi]==tp->id && s->sim.hex_overlay_spell[hi]==d->id) {
+                                    active=true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (active) { target_id=(uint32_t)tp->id; found=true; break; }
+                    }
+                }
+            } else if (d->category==AOW_SPELL_CITY) {
+                for (int pass=0;pass<2 && !found;pass++) {
+                    for (size_t ci=0;ci<s->sim.city_count;ci++) {
+                        const aow_sim_city_t *c=&s->sim.cities[ci];
+                        if (c->razed || c->kind!=AOW_STRUCTURE_CITY) continue;
+                        if ((pass==0 && c->owner==p->id) || (pass==1 && c->owner!=p->id)) continue;
+                        if (aow_sim_city_has_spell(c,d,selected)) { target_id=(uint32_t)ci; found=true; break; }
+                    }
+                }
+            }
+            if (found)
+                detail_command(s,AOW_CMD_CAST_STRATEGIC_SPELL,0,target_id,d->id,100+disj_pcts[dmode]);
         }
     } else aow_ui_draw_label(u,(aow_rect_t){rx,top,rw,bh/10},"No spells in this sphere",ink);
     int py=br.y+bh*85/100, pw=bw*8/100, ph=bh*9/100;
@@ -2995,8 +3083,11 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         const char *state=relation==AOW_DIPLOMACY_WAR?"War":relation==AOW_DIPLOMACY_ALLIANCE?"Alliance":"Peace";
         aow_color_t badge=relation==AOW_DIPLOMACY_WAR?(aow_color_t){150,45,38,255}:relation==AOW_DIPLOMACY_ALLIANCE?(aow_color_t){55,130,65,255}:(aow_color_t){175,135,45,255};
         aow_rect_t badge_rect={card.x+12,card.y+145,card.w-24,28};
+        const char *attitude=aow_sim_alignment_attitude(p->alignment,rival->alignment);
+        char badge_txt[64];
+        snprintf(badge_txt,sizeof badge_txt,"%s - %s",state,attitude);
         aow_ui_draw_panel(page.ui,badge_rect,badge);
-        aow_ui_draw_label(page.ui,badge_rect,state,(aow_color_t){255,245,220,255});
+        aow_ui_draw_label(page.ui,badge_rect,badge_txt,(aow_color_t){255,245,220,255});
         static const char *const labels[]={"Peace","War"};
         static const aow_diplomacy_t states[]={AOW_DIPLOMACY_PEACE,AOW_DIPLOMACY_WAR};
         for (int i=0;i<2;i++)
@@ -3038,23 +3129,33 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_TRADE_ITEM,first_item);
         if (aow_ui_button(page.ui,(aow_rect_t){r6.x+4*w5,r6.y+rh,w5-4,rh-2},"Surrender"))
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_SURRENDER,0);
-        int third_id=-1;
-        for (size_t ti=0;ti<count;ti++) {
+        int third_ids[12], third_n=0;
+        for (size_t ti=0;ti<count && third_n<12;ti++) {
             const aow_sim_player_t *tp=&s->sim.players[ti];
-            if (tp->alive && !tp->is_independent && tp->id!=p->id && tp->id!=rival->id) { third_id=tp->id; break; }
+            if (tp->alive && !tp->is_independent && tp->id!=p->id && tp->id!=rival->id)
+                third_ids[third_n++]=tp->id;
         }
+        int tidx=third_n>0 ? ((unsigned)s->diplomacy.tab % (unsigned)third_n) : 0;
+        int third_id=third_n>0 ? third_ids[tidx] : -1;
         aow_rect_t r7=detail_area(page,7,1,0,1);
-        int w4b=r7.w/4;
+        int w5b=r7.w/5;
         int r7h=r7.h/2;
         if (r7h<12) r7h=12;
-        if (aow_ui_button(page.ui,(aow_rect_t){r7.x,r7.y,w4b-4,r7h-2},"Threaten"))
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x,r7.y,w5b-4,r7h-2},"Threaten"))
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_THREATEN,50);
-        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+w4b,r7.y,w4b-4,r7h-2},"Ask War") && third_id>=0)
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+w5b,r7.y,w5b-4,r7h-2},"Ask War") && third_id>=0)
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_DECLARE_WAR_ON,third_id);
-        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+2*w4b,r7.y,w4b-4,r7h-2},"Break Ally") && third_id>=0)
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+2*w5b,r7.y,w5b-4,r7h-2},"Break Ally") && third_id>=0)
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_BREAK_ALLIANCE_WITH,third_id);
-        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+3*w4b,r7.y,w4b-4,r7h-2},"Frame") && third_id>=0)
+        if (aow_ui_button(page.ui,(aow_rect_t){r7.x+3*w5b,r7.y,w5b-4,r7h-2},"Frame") && third_id>=0)
             detail_command(s,AOW_CMD_DIPLO_OFFER,0,(uint32_t)rival->id,AOW_DIPLO_OFFER_IMPERSONATE,third_id);
+        {
+            char tlabel[40];
+            if (third_id>=0) snprintf(tlabel,sizeof tlabel,"3rd: P%d >",third_id);
+            else snprintf(tlabel,sizeof tlabel,"3rd: None");
+            if (aow_ui_button(page.ui,(aow_rect_t){r7.x+4*w5b,r7.y,r7.w-4*w5b,r7h-2},tlabel) && third_n>1)
+                s->diplomacy.tab=(tidx+1)%third_n;
+        }
     }
     {
         aow_rect_t r7l=detail_area(page,7,1,0,1);
@@ -3291,9 +3392,24 @@ static void do_hero(aow_ui_session_t *s, bool draw)
         if (icon_w>cell.w/3) { icon_w=cell.w/3; icon_h=icon_w*42/41; }
         int offset=0;
         if (id>=0 && icon_w>0 && icon_h>0) {
-            aow_ui_asset_t *icon=&s->assets[gear?gear_icons[n]:bag_icons[(unsigned)id%7]];
+            aow_ui_asset_id_t aid=gear?gear_icons[n]:bag_icons[(unsigned)id%7];
+            uint32_t islot=(uint32_t)id;
+            if (def) {
+                switch (def->slot) {
+                case AOW_ITEM_HEAD:   aid=AOW_UI_ASSET_ITEM_HEAD; break;
+                case AOW_ITEM_BODY:   aid=AOW_UI_ASSET_ITEM_BODY; break;
+                case AOW_ITEM_WEAPON: aid=AOW_UI_ASSET_ITEM_ATTACK; break;
+                case AOW_ITEM_SHIELD: aid=AOW_UI_ASSET_ITEM_DEFEND; break;
+                case AOW_ITEM_RING:   aid=AOW_UI_ASSET_ITEM_RINGS; break;
+                case AOW_ITEM_SCROLL: aid=AOW_UI_ASSET_ITEM_SCROLL; break;
+                case AOW_ITEM_USABLE: aid=AOW_UI_ASSET_ITEM_USE; break;
+                default: break;
+                }
+                if (def->icon_index>=0) islot=(uint32_t)def->icon_index;
+            }
+            aow_ui_asset_t *icon=&s->assets[aid];
             if (icon->loaded && icon->library.slot_count)
-                (void)aow_ui_draw_asset_slot(u,icon,(uint32_t)id%icon->library.slot_count,
+                (void)aow_ui_draw_asset_slot(u,icon,islot%icon->library.slot_count,
                     (aow_rect_t){cell.x+3,cell.y+(cell.h-icon_h)/2,icon_w,icon_h});
             offset=icon_w+3;
         }
