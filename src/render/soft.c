@@ -258,6 +258,117 @@ static inline void blit_nearest_pixel(uint8_t *dp, const uint8_t *sp,
     }
 }
 
+static inline void advance_sample(int64_t *pos, int64_t *rem,
+                                  int64_t step, int64_t extra, int64_t den)
+{
+    *pos += step;
+    *rem += extra;
+    if (*rem >= den) { ++*pos; *rem -= den; }
+}
+
+typedef struct {
+    int32_t x_dst_off;
+    size_t x0_off, x1_off;
+    uint32_t fx;
+} bl_col_t;
+
+static inline bl_col_t bilinear_column(int32_t x_dst_off, double u, aow_rect_t from)
+{
+    double sample_x = fmax(from.x, u - 0.5);
+    int32_t x0 = (int32_t)sample_x;
+    int32_t x1 = x0 + (x0 + 1 < from.x + from.w);
+    return (bl_col_t){x_dst_off, (size_t)x0 * 4, (size_t)x1 * 4,
+                     (uint32_t)((sample_x - x0) * 256.0 + 0.5)};
+}
+
+static inline void blit_bilinear_pixel(uint8_t *out, const uint8_t *row0,
+                                       const uint8_t *row1, bl_col_t col,
+                                       uint32_t fy, aow_color_t tint, bool white)
+{
+    uint32_t fx = col.fx;
+    uint32_t w0 = (256u - fx) * (256u - fy), w1 = fx * (256u - fy);
+    uint32_t w2 = (256u - fx) * fy, w3 = fx * fy;
+    const uint8_t *p0 = row0 + col.x0_off, *p1 = row0 + col.x1_off;
+    const uint8_t *p2 = row1 + col.x0_off, *p3 = row1 + col.x1_off;
+    aow_color_t c;
+    if ((p0[3] & p1[3] & p2[3] & p3[3]) == 255) {
+        /* Cancel the common alpha factor from the rounded color sums. */
+        uint32_t r = (w0 * p0[0] + w1 * p1[0] + w2 * p2[0] + w3 * p3[0] + 32768u) >> 16;
+        uint32_t g = (w0 * p0[1] + w1 * p1[1] + w2 * p2[1] + w3 * p3[1] + 32768u) >> 16;
+        uint32_t b = (w0 * p0[2] + w1 * p1[2] + w2 * p2[2] + w3 * p3[2] + 32768u) >> 16;
+        c = (aow_color_t){(uint8_t)r, (uint8_t)g, (uint8_t)b, 255};
+        if (white) {
+            store_pixel(out, c);
+            return;
+        }
+    } else {
+        const uint32_t weights[] = {w0, w1, w2, w3};
+        const uint8_t *p[] = {p0, p1, p2, p3};
+        uint32_t a_sum = 0;
+        uint64_t red = 0, green = 0, blue = 0;
+        for (int i = 0; i < 4; ++i) {
+            uint32_t k = weights[i] * p[i][3];
+            a_sum += k;
+            red += (uint64_t)k * p[i][0];
+            green += (uint64_t)k * p[i][1];
+            blue += (uint64_t)k * p[i][2];
+        }
+        if (!a_sum) return;
+        c = (aow_color_t){(red + a_sum / 2) / a_sum,
+                          (green + a_sum / 2) / a_sum,
+                          (blue + a_sum / 2) / a_sum,
+                          (a_sum + 32768u) >> 16};
+    }
+    if (!white) {
+        c.r = modulate(c.r, tint.r);
+        c.g = modulate(c.g, tint.g);
+        c.b = modulate(c.b, tint.b);
+        c.a = modulate(c.a, tint.a);
+    }
+    blend(out, c);
+}
+
+static void blit_bilinear(aow_surface_t *dst, const aow_surface_t *src, aow_rect_t sr,
+                          aow_rect_t dr, aow_rect_t from, aow_rect_t to,
+                          aow_color_t tint, bool white)
+{
+    double du = (double)sr.w / dr.w, dv = (double)sr.h / dr.h;
+    bl_col_t cols[2048];
+    int32_t ncols = 0;
+    bool cached = to.w <= 2048;
+    if (cached) {
+        for (int32_t x = to.x; x < to.x + to.w; ++x) {
+            double u = sr.x + (x + 0.5 - dr.x) * du;
+            if (u >= from.x && u < from.x + from.w)
+                cols[ncols++] = bilinear_column(x - to.x, u, from);
+        }
+        if (!ncols) return;
+    }
+    for (int32_t y = to.y; y < to.y + to.h; ++y) {
+        double v = sr.y + (y + 0.5 - dr.y) * dv;
+        if (v < from.y || v >= from.y + from.h) continue;
+        double sample_y = fmax(from.y, v - 0.5);
+        int32_t y0 = (int32_t)sample_y;
+        int32_t y1 = y0 + (y0 + 1 < from.y + from.h);
+        uint32_t fy = (uint32_t)((sample_y - y0) * 256.0 + 0.5);
+        const uint8_t *row0 = pixel(src, 0, y0);
+        const uint8_t *row1 = pixel(src, 0, y1);
+        uint8_t *out = pixel(dst, to.x, y);
+        if (cached) {
+            for (int32_t i = 0; i < ncols; ++i)
+                blit_bilinear_pixel(out + (size_t)cols[i].x_dst_off * 4, row0, row1,
+                                    cols[i], fy, tint, white);
+        } else {
+            for (int32_t x = to.x; x < to.x + to.w; ++x, out += 4) {
+                double u = sr.x + (x + 0.5 - dr.x) * du;
+                if (u < from.x || u >= from.x + from.w) continue;
+                blit_bilinear_pixel(out, row0, row1, bilinear_column(x - to.x, u, from),
+                                    fy, tint, white);
+            }
+        }
+    }
+}
+
 void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rect_t sr,
                            aow_rect_t dr, aow_rect_t clip, aow_color_t tint, aow_scale_filter_t filter)
 {
@@ -267,7 +378,11 @@ void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rec
     if (!from.w || !to.w) return;
     bool white = tint.r == 255 && tint.g == 255 && tint.b == 255 && tint.a == 255;
     bool linear = filter == AOW_FILTER_BILINEAR && (sr.w != dr.w || sr.h != dr.h);
-    if (!linear && sr.w == dr.w && sr.h == dr.h) {
+    if (linear) {
+        blit_bilinear(dst, src, sr, dr, from, to, tint, white);
+        return;
+    }
+    if (sr.w == dr.w && sr.h == dr.h) {
         int64_t x0 = to.x, y0 = to.y, x1 = x0 + to.w, y1 = y0 + to.h;
         int64_t left = (int64_t)from.x - sr.x + dr.x;
         int64_t top = (int64_t)from.y - sr.y + dr.y;
@@ -292,7 +407,7 @@ void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rec
         return;
     }
     /* These bounds also keep the fixed-point endpoint arithmetic in int64_t. */
-    if (!linear && sr.w <= 32767 && sr.h <= 32767 &&
+    if (sr.w <= 32767 && sr.h <= 32767 &&
         dr.w <= 32767 && dr.h <= 32767) {
         int64_t dxden = (int64_t)dr.w * 2, dyden = (int64_t)dr.h * 2;
         int64_t unum = (2 * ((int64_t)to.x - dr.x) + 1) * sr.w * 65536;
@@ -301,37 +416,49 @@ void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rec
         int64_t dv = ((int64_t)sr.h << 16) / dr.h;
         int64_t ur = ((int64_t)sr.w << 17) % dxden;
         int64_t vr = ((int64_t)sr.h << 17) % dyden;
-        int64_t ubase = (int64_t)sr.x * 65536 + unum / dxden;
+        int64_t u = (int64_t)sr.x * 65536 + unum / dxden, rem = unum % dxden;
         int64_t v = (int64_t)sr.y * 65536 + vnum / dyden, vrem = vnum % dyden;
+        int64_t x_begin = 0;
+        /* The DDA is monotone, so the valid samples form a single span. */
+        for (; x_begin < to.w && u < (int64_t)from.x * 65536; ++x_begin)
+            advance_sample(&u, &rem, du, ur, dxden);
+        int64_t ubase = u, rbase = rem;
+        int64_t x_end = x_begin;
+        for (; x_end < to.w && (u >> 16) < (int64_t)from.x + from.w; ++x_end)
+            advance_sample(&u, &rem, du, ur, dxden);
+        if (x_begin >= x_end) return;
+        int64_t x_count = x_end - x_begin;
+        uint32_t sx_off[2048];
+        bool cached = x_count <= 2048 && src->width <= UINT32_MAX / 4u;
+        if (cached) {
+            u = ubase;
+            rem = rbase;
+            for (int64_t x = 0; x < x_count; ++x) {
+                sx_off[x] = (uint32_t)(u >> 16) * 4u;
+                advance_sample(&u, &rem, du, ur, dxden);
+            }
+        }
         for (int64_t y = to.y; y < (int64_t)to.y + to.h; ++y) {
             int64_t sy = v / 65536;
             if (v >= (int64_t)from.y * 65536 && sy < (int64_t)from.y + from.h) {
                 const uint8_t *src_row = pixel(src, 0, (int32_t)sy);
-                uint8_t *dp = pixel(dst, to.x, (int32_t)y);
-                int64_t u = ubase, rem = unum % dxden;
-                if (white) {
-                    for (int64_t x = 0; x < to.w; ++x, dp += 4) {
-                        int64_t sx = u / 65536;
-                        if (u >= (int64_t)from.x * 65536 && sx < (int64_t)from.x + from.w)
-                            blit_nearest_pixel(dp, src_row + (size_t)sx * 4, tint, true);
-                        u += du;
-                        rem += ur;
-                        if (rem >= dxden) { ++u; rem -= dxden; }
-                    }
+                uint8_t *dp = pixel(dst, (int32_t)(to.x + x_begin), (int32_t)y);
+                if (cached && white) {
+                    for (int64_t x = 0; x < x_count; ++x, dp += 4)
+                        blit_nearest_pixel(dp, src_row + sx_off[x], tint, true);
+                } else if (cached) {
+                    for (int64_t x = 0; x < x_count; ++x, dp += 4)
+                        blit_nearest_pixel(dp, src_row + sx_off[x], tint, false);
                 } else {
-                    for (int64_t x = 0; x < to.w; ++x, dp += 4) {
-                        int64_t sx = u / 65536;
-                        if (u >= (int64_t)from.x * 65536 && sx < (int64_t)from.x + from.w)
-                            blit_nearest_pixel(dp, src_row + (size_t)sx * 4, tint, false);
-                        u += du;
-                        rem += ur;
-                        if (rem >= dxden) { ++u; rem -= dxden; }
+                    u = ubase;
+                    rem = rbase;
+                    for (int64_t x = x_begin; x < x_end; ++x, dp += 4) {
+                        blit_nearest_pixel(dp, src_row + (size_t)(u >> 16) * 4, tint, white);
+                        advance_sample(&u, &rem, du, ur, dxden);
                     }
                 }
             }
-            v += dv;
-            vrem += vr;
-            if (vrem >= dyden) { ++v; vrem -= dyden; }
+            advance_sample(&v, &vrem, dv, vr, dyden);
         }
         return;
     }
@@ -339,56 +466,11 @@ void aow_soft_blit_clipped(aow_surface_t *dst, const aow_surface_t *src, aow_rec
     for (int32_t y = to.y; y < to.y + to.h; ++y) {
         double v = sr.y + (y + 0.5 - dr.y) * dv;
         if (v < from.y || v >= from.y + from.h) continue;
-        double sample_y = fmax(from.y, v - 0.5);
-        int32_t y0 = (int32_t)sample_y;
-        int32_t y1 = y0 + (y0 + 1 < from.y + from.h);
-        uint32_t fy = (uint32_t)((sample_y - y0) * 256.0 + 0.5);
-        const uint8_t *row0 = src->rgba + (size_t)y0 * src->stride;
-        const uint8_t *row1 = src->rgba + (size_t)y1 * src->stride;
         uint8_t *out = pixel(dst, to.x, y);
         for (int32_t x = to.x; x < to.x + to.w; ++x, out += 4) {
             double u = sr.x + (x + 0.5 - dr.x) * du;
             if (u < from.x || u >= from.x + from.w) continue;
-            aow_color_t c;
-            if (linear) {
-                double sample_x = fmax(from.x, u - 0.5);
-                int32_t x0 = (int32_t)sample_x;
-                int32_t x1 = x0 + (x0 + 1 < from.x + from.w);
-                uint32_t fx = (uint32_t)((sample_x - x0) * 256.0 + 0.5);
-                uint32_t weights[] = {(256u - fx) * (256u - fy), fx * (256u - fy),
-                                      (256u - fx) * fy, fx * fy};
-                const uint8_t *p[] = {row0 + (size_t)x0 * 4, row0 + (size_t)x1 * 4,
-                                      row1 + (size_t)x0 * 4, row1 + (size_t)x1 * 4};
-                uint32_t a_sum = 0;
-                uint64_t red = 0, green = 0, blue = 0;
-                for (int i = 0; i < 4; ++i) {
-                    uint32_t k = weights[i] * p[i][3];
-                    a_sum += k;
-                    red += (uint64_t)k * p[i][0];
-                    green += (uint64_t)k * p[i][1];
-                    blue += (uint64_t)k * p[i][2];
-                }
-                if (!a_sum) continue;
-                c = (aow_color_t){(red + a_sum / 2) / a_sum,
-                                  (green + a_sum / 2) / a_sum,
-                                  (blue + a_sum / 2) / a_sum,
-                                  (a_sum + 32768u) >> 16};
-            } else {
-                const uint8_t *p = pixel(src, (int32_t)u, (int32_t)v);
-                if (!p[3]) continue;
-                if (white && p[3] == 255) {
-                    if (out != p) memcpy(out, p, 4);
-                    continue;
-                }
-                c = (aow_color_t){p[0], p[1], p[2], p[3]};
-            }
-            if (!white) {
-                c.r = modulate(c.r, tint.r);
-                c.g = modulate(c.g, tint.g);
-                c.b = modulate(c.b, tint.b);
-                c.a = modulate(c.a, tint.a);
-            }
-            blend(out, c);
+            blit_nearest_pixel(out, pixel(src, (int32_t)u, (int32_t)v), tint, white);
         }
     }
 }

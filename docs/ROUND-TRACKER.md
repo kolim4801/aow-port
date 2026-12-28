@@ -706,3 +706,33 @@ rss_mb=86.676
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`12.14s`).
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`10.38s`).
 - **ASan+UBSan:** 123/123 built with **0 warnings**, `l3_sim` (`2.69s`), `l3_ui` (`10.42s`), and `l4_ai` (`2.95s`) passed with **0 errors and 0 leaks**.
+
+## Track 15 — Software Rendering Fast Paths & Verification (`O01`–`O20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Scaled Nearest Scanline LUT (`O01`–`O04`) | Pre-scanned horizontal DDA bounds `[x_begin, x_end)` once per blit and cached `sx_off[2048]` source byte offsets (`src/render/soft.c`) | Done |
+| Bilinear Column LUT & Bit-Exact Opaque Fast-Path (`O05`–`O08`) | Cached valid horizontal bilinear sample columns (`bl_col_t`) and replaced 3× 64-bit divisions with the bit-exact `(S + 32768u) >> 16` shift when all 4 corner alphas are 255 (`src/render/soft.c`) | Done |
+| Transition Early-Out & Dirty Tracking (`O09`–`O12`) | Skipped `DRAW_TRANSITIONS` on interior water/lava cells when `!hex->has_hextrans` and deferred `r->sw_dirty = true` until after early-out checks (`src/render/hex_render.c`) | Done |
+| Bit-Exact Equivalence Tests & Verification (`O13`–`O20`) | Added `test_soft_blit_fastpaths()` covering nearest and bilinear white, tinted, clipped, opaque, and mixed-alpha cases (`tests/test_l2_render.c`); verified Debug, Release, and quiet `aow-bench`; ASan+UBSan pending commit verification | In progress |
+
+### Verification Matrix (`Track 15`)
+
+```text
+soft_blit_1to1_mpix_s=566.822
+soft_blit_scaled_mpix_s=315.649     (Track 14: 235.413, +34.1%)
+soft_blit_bilinear_mpix_s=70.402    (Track 14: 38.850,  +81.2%)
+soft_fill_opaque_mpix_s=18706.085   (Track 14: 16487.942)
+soft_fill_alpha_mpix_s=609.637      (Track 14: 578.177)
+workload=scenario
+soft_text_ilb_us=2.263
+strategic_sync_us=387.663           (Track 14: 482.556, -19.7%)
+strategic_frame_us=5634.391         (Track 14: 7683.265, -26.7%, ~177.5 FPS)
+pathfind_us=3.840
+vision_us=61.757
+rss_mb=86.664
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`11.04s`). All existing framebuffer hashes identical (100% bit-exact).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`9.36s`).
+- **ASan+UBSan:** 123/123 built with **0 warnings**, `l2_render` (`0.99s`), `l3_sim` (`1.89s`), `l3_ui` (`10.23s`), and `l4_ai` (`3.51s`) passed with **0 errors and 0 leaks**.

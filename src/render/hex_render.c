@@ -466,15 +466,13 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                       const aow_camera_t *cam, const hex_proj_t *proj, int32_t col, int32_t row, draw_cell_pass_t pass)
 {
     aow_renderer_t *r = hex->renderer;
-    aow_surface_t view = map_view(r), *s = &view;
-    r->sw_dirty = true;
     const aow_hex_render_cell_t *c = cell_at(map, col, row);
     if (!c) return;
     bool hidden = shrouded(map, c);
     if (pass != DRAW_TERRAIN && hidden) return;
-    if (pass == DRAW_TRANSITIONS && c->terrain != AOW_TERRAIN_WATER &&
-        c->terrain != AOW_TERRAIN_LAVA && col != 0 && row != 0 &&
-        (uint32_t)col != map->width - 1 && (uint32_t)row != map->height - 1) return;
+    if (pass == DRAW_TRANSITIONS && col != 0 && row != 0 &&
+        (uint32_t)col != map->width - 1 && (uint32_t)row != map->height - 1 &&
+        (!hex->has_hextrans || (c->terrain != AOW_TERRAIN_WATER && c->terrain != AOW_TERRAIN_LAVA))) return;
     if (pass == DRAW_ROADS && !map->show_grid && !c->road_sprite_key && c->owner == UINT32_MAX &&
         !(c->flags & (AOW_CELL_FLAG_ROAD | AOW_CELL_FLAG_BRIDGE | AOW_CELL_FLAG_RIVER)) &&
         !c->road_arm_keys[0] && !c->road_arm_keys[1] && !c->road_arm_keys[2] &&
@@ -482,6 +480,8 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
     if (pass == DRAW_OBJECTS && !c->overlay_sprite_key && !c->structure_sprite_key &&
         c->feature == AOW_FEATURE_NONE && !c->enchanted &&
         !(c->flags & (AOW_CELL_FLAG_GATEWAY_UP | AOW_CELL_FLAG_GATEWAY_DOWN | AOW_CELL_FLAG_EVENT_SIGN))) return;
+    aow_surface_t view = map_view(r), *s = &view;
+    r->sw_dirty = true;
     double x, y, w = proj->w, h = proj->h;
     double terrain_bleed = cam->zoom != 1.0 ? 3.0 : 0.0;
     bool dim = map->show_fog && c->fog == AOW_FOG_EXPLORED;

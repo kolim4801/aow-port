@@ -200,6 +200,61 @@ cleanup:
     aow_renderer_shutdown(&r); return ok;
 }
 
+static bool test_soft_blit_fastpaths(void)
+{
+    uint8_t pixels[2][16] = {
+        {0,0,0,255, 255,255,255,255, 0,0,0,255, 255,255,255,255},
+        {200,40,80,255, 20,220,60,128, 100,50,240,0, 40,80,200,0}
+    };
+    static const uint8_t expected[2][2][2][6][4] = {
+        {
+            {{{0,0,0,255},{255,255,255,255},{255,255,255,255},
+              {0,0,0,255},{255,255,255,255},{255,255,255,255}},
+             {{4,7,11,255},{84,133,51,255},{84,133,51,255},
+              {4,7,11,255},{84,133,51,255},{84,133,51,255}}},
+            {{{200,40,80,255},{15,120,45,255},{15,120,45,255},
+              {10,20,30,255},{10,20,30,255},{10,20,30,255}},
+             {{66,27,24,255},{10,68,25,255},{10,68,25,255},
+              {10,20,30,255},{10,20,30,255},{10,20,30,255}}}
+        },
+        {
+            {{{0,0,0,255},{128,128,128,255},{255,255,255,255},
+              {0,0,0,255},{128,128,128,255},{255,255,255,255}},
+             {{4,7,11,255},{44,70,31,255},{84,133,51,255},
+              {4,7,11,255},{44,70,31,255},{84,133,51,255}}},
+            {{{200,40,80,255},{108,80,62,255},{15,120,45,255},
+              {105,30,55,255},{59,50,46,255},{13,70,38,255}},
+             {{66,27,24,255},{38,47,24,255},{10,68,25,255},
+              {38,23,27,255},{24,34,27,255},{10,44,28,255}}}
+        }
+    };
+    static const uint64_t hashes[2][2][2] = {
+        {{UINT64_C(0x3980752aa0d9a815), UINT64_C(0x306ec4912ed91db9)},
+         {UINT64_C(0x8f6da7ad9a6b0ac1), UINT64_C(0xb82cfd7ab0234bde)}},
+        {{UINT64_C(0xe591604e9b3a9e9d), UINT64_C(0xe21ee6bb4ae18a7d)},
+         {UINT64_C(0xe0f9366ba7a8dfeb), UINT64_C(0x92563eb3b3c4b5b9)}}
+    };
+    const aow_color_t tints[2] = {{255,255,255,255}, {128,200,64,160}};
+    uint8_t framebuffer[64];
+    aow_surface_t src = {NULL, 2, 2, 8, false};
+    aow_surface_t dst = {framebuffer, 4, 4, 16, false};
+    for (size_t filter = 0; filter < 2; ++filter)
+        for (size_t image = 0; image < 2; ++image)
+            for (size_t tint = 0; tint < 2; ++tint) {
+                src.rgba = pixels[image];
+                aow_soft_clear(&dst, (aow_color_t){10,20,30,255});
+                aow_soft_blit_clipped(&dst, &src, (aow_rect_t){0,0,2,2},
+                    (aow_rect_t){0,0,3,3}, (aow_rect_t){0,0,3,2}, tints[tint],
+                    filter ? AOW_FILTER_BILINEAR : AOW_FILTER_NEAREST);
+                for (size_t y = 0; y < 2; ++y)
+                    for (size_t x = 0; x < 3; ++x)
+                        CHECK(memcmp(framebuffer + y * 16 + x * 4,
+                                     expected[filter][image][tint][y * 3 + x], 4) == 0);
+                CHECK(surface_hash(&dst) == hashes[filter][image][tint]);
+            }
+    return true;
+}
+
 static bool test_soft_blitter_and_text(void)
 {
     bool ok = false;
@@ -382,7 +437,7 @@ int main(void)
 {
     if (!mkdtemp(temp_dir) || atexit(cleanup) != 0) return 1;
     if (!test_camera_pan_zoom_culling() || !test_aspect_and_ui_scale() || !test_shaders_and_postfx() ||
-        !test_soft_blitter_and_text() || !test_sprite_cache_lru() || !test_hex_multilayer_overlays_png() ||
+        !test_soft_blit_fastpaths() || !test_soft_blitter_and_text() || !test_sprite_cache_lru() || !test_hex_multilayer_overlays_png() ||
         !test_owner_corpus_1080p()) return 1;
     puts("L2 render tests passed"); return 0;
 }
