@@ -1182,11 +1182,13 @@ static bool strategic(aow_sim_t *s,const aow_sim_cmd_t *cmd,aow_sim_player_t *p)
             if(s->unit_count>before_sum) mark_unit_summoned(&s->units[before_sum], d->upkeep>0?d->upkeep:0);
         } else if(d->category==AOW_SPELL_COMBAT) {
             if(!tu || tu->owner==p->id || tu->hp<=0) return false;
-            if(!aow_combat_spell_resisted(&s->rng,d->power,tu->stats.resistance)) {
-                uint32_t tu_imm=0, tu_prot=0, tu_weak=0;
-                aow_sim_unit_effective_elemental_flags(s,tu,NULL,&tu_imm,&tu_prot,&tu_weak);
-                int damage=aow_combat_roll_damage(&s->rng,d->damage>0?d->damage:4,d->power,tu->stats.defense,AOW_DAMAGE_MAGIC,tu_imm,tu_prot,tu_weak);
-                aow_combat_apply_damage(&tu->hp,damage);
+            aow_combatant_t dc = aow_sim_build_combatant(s, tu, tu->guarding, false);
+            if (!aow_combat_spell_resisted(&s->rng, d->power, dc.stats.resistance)) {
+                uint32_t dtype = aow_sim_spell_damage_type(d);
+                int damage = aow_combat_roll_damage(&s->rng, d->damage > 0 ? d->damage : 4,
+                                                    d->power, dc.stats.defense, dtype,
+                                                    dc.immunities, dc.protections, dc.weaknesses);
+                aow_combat_apply_damage(&tu->hp, damage);
             }
         } else return false;
         if(is_world_cat) (void)world_spell(s,p,d->description,d->id,cmd->destination,false);

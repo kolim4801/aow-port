@@ -309,7 +309,7 @@ static const char *pick_unit_move_sfx(const aow_ui_session_t *s, const aow_sim_u
 {
     const aow_unit_def_t *def = s && s->has_rules && u ? unit_def(&s->rules, u) : NULL;
     const char *n = def && def->name ? def->name : "";
-    if ((u && actor_has_ability_ci(s, u, "machine")) || text_contains_ci(n, "catapult") ||
+    if ((u && aow_sim_unit_is_machine(&s->sim, u)) || text_contains_ci(n, "catapult") ||
         text_contains_ci(n, "ballista") || text_contains_ci(n, "cannon") || text_contains_ci(n, "battering ram") ||
         text_contains_ci(n, "wagon") || text_contains_ci(n, "chariot"))
         return pick_sfx_vfs(s, "Sfx/Moves/HvyWh1.WAV", "Sfx/Moves/FStep1.wav");
@@ -342,7 +342,7 @@ static const char *pick_unit_hit_death_sfx(const aow_ui_session_t *s, const aow_
 {
     const aow_unit_def_t *def = s && s->has_rules && u ? unit_def(&s->rules, u) : NULL;
     const char *n = def && def->name ? def->name : "";
-    if ((u && actor_has_ability_ci(s, u, "undead")) || text_contains_ci(n, "undead") ||
+    if ((u && aow_sim_unit_is_undead(&s->sim, u)) || text_contains_ci(n, "undead") ||
         text_contains_ci(n, "skeleton") || text_contains_ci(n, "zombie") || text_contains_ci(n, "wraith") ||
         text_contains_ci(n, "lich") || text_contains_ci(n, "vampire") || text_contains_ci(n, "ghost"))
         return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/D_Undead.WAV" : "Sfx/Hit_Death/H_Undead.WAV",
@@ -362,7 +362,7 @@ static const char *pick_unit_hit_death_sfx(const aow_ui_session_t *s, const aow_
     if (text_contains_ci(n, "wolf") || text_contains_ci(n, "hound") || text_contains_ci(n, "warg"))
         return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/D_Wolf.WAV" : "Sfx/Hit_Death/H_Wolf.WAV",
                             died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
-    if ((u && actor_has_ability_ci(s, u, "machine")) || text_contains_ci(n, "catapult") ||
+    if ((u && aow_sim_unit_is_machine(&s->sim, u)) || text_contains_ci(n, "catapult") ||
         text_contains_ci(n, "ballista") || text_contains_ci(n, "cannon") || text_contains_ci(n, "ram") ||
         text_contains_ci(n, "golem"))
         return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/D_WoodLG.WAV" : "Sfx/Hit_Death/H_ping.wav",

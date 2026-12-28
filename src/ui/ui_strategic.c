@@ -425,6 +425,8 @@ void aow_ui_strategic_free(aow_ui_session_t *s)
     s->strategic.cached_portrait_race = INT32_MIN;
     s->strategic.cached_portrait_key = NULL;
     s->strategic.baked_city_hash = 0;
+    s->strategic.stamp_hash = 0;
+    s->strategic.stamp_cache_valid = false;
     aow_free(s->strategic.render_units);
     aow_free(s->strategic.render_path);
     aow_free(s->strategic.path.steps);
@@ -627,91 +629,64 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
     ui->baked_layers = (uint32_t)layer_count; ui->baked_map_hash = sim->map.canonical_hash;
     ui->baked_city_hash = city_hash;
     ui->baked_rules = sim->rules; ui->terrain_baked = true;
+    ui->stamp_cache_valid = false;
     }
-    if (sim->city_count > ui->stamped_cap) {
-        if (sim->city_count > SIZE_MAX / sizeof *ui->stamped_cells) return false;
-        uint32_t *indices = aow_malloc(sim->city_count * sizeof *indices);
-        uint8_t *layers = aow_malloc(sim->city_count * sizeof *layers);
-        if (!indices || !layers) { aow_free(indices); aow_free(layers); return false; }
-        if (ui->stamped_count) {
-            memcpy(indices, ui->stamped_cells, ui->stamped_count * sizeof *indices);
-            memcpy(layers, ui->stamped_layers, ui->stamped_count * sizeof *layers);
-        }
-        aow_free(ui->stamped_cells); aow_free(ui->stamped_layers);
-        ui->stamped_cells = indices; ui->stamped_layers = layers;
-        ui->stamped_cap = sim->city_count;
-    }
-    for (size_t i = 0; i < ui->stamped_count; ++i) {
-        size_t l = ui->stamped_layers[i], idx = ui->stamped_cells[i];
-        aow_hex_render_cell_t *dst = &ui->map.layers[l][idx];
-        dst->feature = ui->static_features[l][idx];
-        dst->flags = ui->static_flags[l][idx];
-        dst->structure_sprite_key = NULL;
-        dst->enchanted = false;
-        const aow_map_hex_t *src = &sim->map.levels[l].hexes[idx];
-        dst->owner = src->owner_id < 0 ? UINT32_MAX : (uint32_t)src->owner_id;
-    }
-    ui->stamped_count = 0;
+    static const int8_t city_r2_offsets[2][18][2] = {
+        {{0,-2},{0,-1},{0,1},{0,2},{-1,-2},{-1,-1},{-1,0},{-1,1},
+         {1,-2},{1,-1},{1,0},{1,1},{-2,-1},{-2,0},{-2,1},{2,-1},{2,0},{2,1}},
+        {{0,-2},{0,-1},{0,1},{0,2},{-1,-1},{-1,0},{-1,1},{-1,2},
+         {1,-1},{1,0},{1,1},{1,2},{-2,-1},{-2,0},{-2,1},{2,-1},{2,0},{2,1}}
+    };
+    uint64_t stamp_hash = aow_fnv1a64_init();
+    stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)sim->city_count);
+    stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)sim->map.level_count);
+    stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)sim->map.structure_count);
+    stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)sim->map.event_count);
+    stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)layer_count);
     for (size_t c = 0; c < sim->city_count; ++c) {
-        aow_sim_city_t *site = &sim->cities[c];
-        if (site->level < 0 || (size_t)site->level >= layer_count || site->x < 0 || site->y < 0 ||
-            (uint32_t)site->x >= ui->map.width || (uint32_t)site->y >= ui->map.height ||
-            (uint32_t)site->x >= sim->map.levels[site->level].width ||
-            (uint32_t)site->y >= sim->map.levels[site->level].height) continue;
-        size_t l = (size_t)site->level, idx = (size_t)site->y * ui->map.width + (size_t)site->x;
-        if (idx > UINT32_MAX) return false;
-        aow_hex_render_cell_t *dst = &ui->map.layers[l][idx];
-        dst->enchanted = site->kind == AOW_STRUCTURE_CITY && (site->enchantments != 0 || site->named_enchantments != 0);
-        if (site->kind == AOW_STRUCTURE_CITY && !dst->enchanted) {
+        const aow_sim_city_t *site = &sim->cities[c];
+        uint32_t has_active = 0;
+        if (site->kind == AOW_STRUCTURE_CITY && !site->enchantments &&
+            !site->named_enchantments && site->active_spells.bits && site->active_spells.bit_count > 0) {
             size_t full_bytes = site->active_spells.bit_count / 8u;
             for (size_t b = 0; b < full_bytes; ++b)
-                if (site->active_spells.bits[b] != 0) dst->enchanted = true;
+                if (site->active_spells.bits[b] != 0) has_active = 1;
             unsigned remaining = site->active_spells.bit_count % 8u;
             if (remaining && (site->active_spells.bits[full_bytes] & ((1u << remaining) - 1u)))
-                dst->enchanted = true;
+                has_active = 1;
         }
-        if (!strategic_stamp_push(ui, l, idx)) return false;
         int32_t res_id = site->structure_index < sim->map.structure_count ?
             sim->map.structures[site->structure_index].resource_id : -1;
-        const aow_terrain_def_t *structure = structure_by_id(sim->rules, res_id);
-        if (site->kind == AOW_STRUCTURE_CITY) {
-            uint32_t base = site->level > 0 ? 40u : 0u;
-            uint32_t slot = site->razed ? base + 6u : site->walls == AOW_WALL_STONE ? base + 3u :
-                site->walls == AOW_WALL_WOOD ? base + 2u : base;
-            if (structure) dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", slot);
-            else {
-                static const char *const cities[] = {"Images/City1.ILB", "Images/City2.ILB", "Images/City3.ILB", "Images/City4.ILB"};
-                int32_t tier = site->city_size < 0 ? 0 : site->city_size > 3 ? 3 : site->city_size;
-                dst->structure_sprite_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, cities[tier], slot);
-            }
-            dst->feature = site->razed ? AOW_FEATURE_RUINS : AOW_FEATURE_CITY;
-        }
-        else {
-            if (!structure) structure = terrain_by_id(sim->rules, res_id);
-            dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", UINT32_MAX);
-        }
-        if (site->kind == AOW_STRUCTURE_CAVE || site->kind == AOW_STRUCTURE_TELEPORT) {
-            dst->feature = AOW_FEATURE_GATEWAY;
-            if (site->level > 0) dst->flags |= AOW_CELL_FLAG_GATEWAY_UP;
-            if (site->level + 1 < sim->map.level_count) dst->flags |= AOW_CELL_FLAG_GATEWAY_DOWN;
-        } else if (site->kind == AOW_STRUCTURE_EXPLORATION || site->kind == AOW_STRUCTURE_DUNGEON)
-            dst->feature = AOW_FEATURE_RUINS;
-        if (site->owner >= 0) dst->owner = (uint32_t)site->owner;
-        if (site->kind == AOW_STRUCTURE_CITY && !site->razed && site->owner >= 0) {
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->x);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->y);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->level);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->kind);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->razed);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->walls);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->city_size);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->owner);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->structure_index);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->enchantments);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)(site->enchantments >> 32));
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)site->named_enchantments);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, has_active);
+        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)res_id);
+        if (site->level >= 0 && (size_t)site->level < layer_count && site->x >= 0 && site->y >= 0) {
+            size_t l = (size_t)site->level;
             const aow_map_level_t *lvl = &sim->map.levels[l];
-            for (int32_t dy = -2; dy <= 2; ++dy) {
-                int32_t ny = site->y + dy;
-                if (ny < 0 || (uint32_t)ny >= ui->map.height || (uint32_t)ny >= lvl->height) continue;
-                for (int32_t dx = -2; dx <= 2; ++dx) {
-                    int32_t nx = site->x + dx;
-                    if (nx < 0 || (uint32_t)nx >= ui->map.width || (uint32_t)nx >= lvl->width) continue;
-                    if (dx == 0 && dy == 0) continue;
-                    if (aow_hex_distance((aow_hex_t){site->x, site->y}, (aow_hex_t){nx, ny}) > 2u) continue;
-                    size_t nidx = (size_t)ny * ui->map.width + (size_t)nx;
-                    aow_hex_render_cell_t *ndst = &ui->map.layers[l][nidx];
-                    if (ndst->owner == UINT32_MAX) {
-                        ndst->owner = (uint32_t)site->owner;
-                        (void)strategic_stamp_push(ui, l, nidx);
+            if (lvl->hexes && (uint32_t)site->x < ui->map.width && (uint32_t)site->y < ui->map.height &&
+                (uint32_t)site->x < lvl->width && (uint32_t)site->y < lvl->height) {
+                size_t idx = (size_t)site->y * lvl->width + (size_t)site->x;
+                stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)lvl->hexes[idx].owner_id);
+                if (site->kind == AOW_STRUCTURE_CITY && !site->razed && site->owner >= 0) {
+                    for (size_t n = 0; n < 18; ++n) {
+                        int32_t nx = site->x + city_r2_offsets[(unsigned)site->x & 1u][n][0];
+                        int32_t ny = site->y + city_r2_offsets[(unsigned)site->x & 1u][n][1];
+                        if (nx < 0 || ny < 0 || (uint32_t)nx >= ui->map.width ||
+                            (uint32_t)ny >= ui->map.height || (uint32_t)nx >= lvl->width ||
+                            (uint32_t)ny >= lvl->height) continue;
+                        size_t nidx = (size_t)ny * lvl->width + (size_t)nx;
+                        stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)lvl->hexes[nidx].owner_id);
                     }
                 }
             }
@@ -722,30 +697,165 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             const aow_map_event_t *ev = &sim->map.events[i];
             if (ev->type != AOW_EVENT_SIGN && ev->type != AOW_EVENT_MESSAGE && ev->type != AOW_EVENT_TUTORIAL)
                 continue;
-            if (ev->type != AOW_EVENT_SIGN && sim->event_fired.bits && i < sim->event_fired.bit_count &&
-                (sim->event_fired.bits[i / 8u] & (1u << (i % 8u))))
-                continue;
-            if (ev->level >= layer_count || ev->x >= ui->map.width || ev->y >= ui->map.height ||
-                ev->x >= sim->map.levels[ev->level].width || ev->y >= sim->map.levels[ev->level].height)
-                continue;
-            size_t idx = (size_t)ev->y * ui->map.width + (size_t)ev->x;
-            ui->map.layers[ev->level][idx].flags |= AOW_CELL_FLAG_EVENT_SIGN;
-            (void)strategic_stamp_push(ui, ev->level, idx);
+            uint32_t fired = (ev->type != AOW_EVENT_SIGN && sim->event_fired.bits &&
+                i < sim->event_fired.bit_count && (sim->event_fired.bits[i / 8u] & (1u << (i % 8u)))) ? 1u : 0u;
+            stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)ev->type);
+            stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)ev->x);
+            stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)ev->y);
+            stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)ev->level);
+            stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, fired);
+            if (!fired && ev->level < layer_count && sim->map.levels[ev->level].hexes &&
+                ev->x < sim->map.levels[ev->level].width && ev->y < sim->map.levels[ev->level].height) {
+                const aow_map_level_t *lvl = &sim->map.levels[ev->level];
+                size_t idx = (size_t)ev->y * lvl->width + (size_t)ev->x;
+                stamp_hash = aow_fnv1a64_update_u32_le(stamp_hash, (uint32_t)lvl->hexes[idx].owner_id);
+            }
         }
+    }
+    if (need_bake || !ui->stamp_cache_valid || ui->stamp_hash != stamp_hash) {
+        ui->stamp_cache_valid = false;
+        if (sim->city_count > ui->stamped_cap) {
+            if (sim->city_count > SIZE_MAX / sizeof *ui->stamped_cells) return false;
+            uint32_t *indices = aow_malloc(sim->city_count * sizeof *indices);
+            uint8_t *layers = aow_malloc(sim->city_count * sizeof *layers);
+            if (!indices || !layers) { aow_free(indices); aow_free(layers); return false; }
+            if (ui->stamped_count) {
+                memcpy(indices, ui->stamped_cells, ui->stamped_count * sizeof *indices);
+                memcpy(layers, ui->stamped_layers, ui->stamped_count * sizeof *layers);
+            }
+            aow_free(ui->stamped_cells); aow_free(ui->stamped_layers);
+            ui->stamped_cells = indices; ui->stamped_layers = layers;
+            ui->stamped_cap = sim->city_count;
+        }
+        for (size_t i = 0; i < ui->stamped_count; ++i) {
+            size_t l = ui->stamped_layers[i], idx = ui->stamped_cells[i];
+            aow_hex_render_cell_t *dst = &ui->map.layers[l][idx];
+            dst->feature = ui->static_features[l][idx];
+            dst->flags = ui->static_flags[l][idx];
+            dst->structure_sprite_key = NULL;
+            dst->enchanted = false;
+            const aow_map_level_t *lvl = &sim->map.levels[l];
+            size_t sx = ui->map.width ? idx % ui->map.width : 0;
+            size_t sy = ui->map.width ? idx / ui->map.width : 0;
+            if (lvl->hexes && sx < lvl->width && sy < lvl->height) {
+                const aow_map_hex_t *src = &lvl->hexes[sy * lvl->width + sx];
+                dst->owner = src->owner_id < 0 ? UINT32_MAX : (uint32_t)src->owner_id;
+            } else {
+                dst->owner = UINT32_MAX;
+            }
+        }
+        ui->stamped_count = 0;
+        for (size_t c = 0; c < sim->city_count; ++c) {
+            aow_sim_city_t *site = &sim->cities[c];
+            if (site->level < 0 || (size_t)site->level >= layer_count || site->x < 0 || site->y < 0 ||
+                (uint32_t)site->x >= ui->map.width || (uint32_t)site->y >= ui->map.height ||
+                (uint32_t)site->x >= sim->map.levels[site->level].width ||
+                (uint32_t)site->y >= sim->map.levels[site->level].height) continue;
+            size_t l = (size_t)site->level, idx = (size_t)site->y * ui->map.width + (size_t)site->x;
+            if (idx > UINT32_MAX) return false;
+            aow_hex_render_cell_t *dst = &ui->map.layers[l][idx];
+            dst->enchanted = site->kind == AOW_STRUCTURE_CITY && (site->enchantments != 0 || site->named_enchantments != 0);
+            if (site->kind == AOW_STRUCTURE_CITY && !dst->enchanted &&
+                site->active_spells.bits && site->active_spells.bit_count > 0) {
+                size_t full_bytes = site->active_spells.bit_count / 8u;
+                for (size_t b = 0; b < full_bytes; ++b)
+                    if (site->active_spells.bits[b] != 0) dst->enchanted = true;
+                unsigned remaining = site->active_spells.bit_count % 8u;
+                if (remaining && (site->active_spells.bits[full_bytes] & ((1u << remaining) - 1u)))
+                    dst->enchanted = true;
+            }
+            if (!strategic_stamp_push(ui, l, idx)) return false;
+            int32_t res_id = site->structure_index < sim->map.structure_count ?
+                sim->map.structures[site->structure_index].resource_id : -1;
+            const aow_terrain_def_t *structure = structure_by_id(sim->rules, res_id);
+            if (site->kind == AOW_STRUCTURE_CITY) {
+                uint32_t base = site->level > 0 ? 40u : 0u;
+                uint32_t slot = site->razed ? base + 6u : site->walls == AOW_WALL_STONE ? base + 3u :
+                    site->walls == AOW_WALL_WOOD ? base + 2u : base;
+                if (structure) dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", slot);
+                else {
+                    static const char *const cities[] = {"Images/City1.ILB", "Images/City2.ILB", "Images/City3.ILB", "Images/City4.ILB"};
+                    int32_t tier = site->city_size < 0 ? 0 : site->city_size > 3 ? 3 : site->city_size;
+                    dst->structure_sprite_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, cities[tier], slot);
+                }
+                dst->feature = site->razed ? AOW_FEATURE_RUINS : AOW_FEATURE_CITY;
+            }
+            else {
+                if (!structure) structure = terrain_by_id(sim->rules, res_id);
+                dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", UINT32_MAX);
+            }
+            if (site->kind == AOW_STRUCTURE_CAVE || site->kind == AOW_STRUCTURE_TELEPORT) {
+                dst->feature = AOW_FEATURE_GATEWAY;
+                if (site->level > 0) dst->flags |= AOW_CELL_FLAG_GATEWAY_UP;
+                if (site->level + 1 < sim->map.level_count) dst->flags |= AOW_CELL_FLAG_GATEWAY_DOWN;
+            } else if (site->kind == AOW_STRUCTURE_EXPLORATION || site->kind == AOW_STRUCTURE_DUNGEON)
+                dst->feature = AOW_FEATURE_RUINS;
+            if (site->owner >= 0) dst->owner = (uint32_t)site->owner;
+            if (site->kind == AOW_STRUCTURE_CITY && !site->razed && site->owner >= 0) {
+                const aow_map_level_t *lvl = &sim->map.levels[l];
+                for (size_t n = 0; n < 18; ++n) {
+                    int32_t ny = site->y + city_r2_offsets[(unsigned)site->x & 1u][n][1];
+                    if (ny < 0 || (uint32_t)ny >= ui->map.height || (uint32_t)ny >= lvl->height) continue;
+                    int32_t nx = site->x + city_r2_offsets[(unsigned)site->x & 1u][n][0];
+                    if (nx < 0 || (uint32_t)nx >= ui->map.width || (uint32_t)nx >= lvl->width) continue;
+                    size_t nidx = (size_t)ny * ui->map.width + (size_t)nx;
+                    aow_hex_render_cell_t *ndst = &ui->map.layers[l][nidx];
+                    if (ndst->owner == UINT32_MAX) {
+                        if (!strategic_stamp_push(ui, l, nidx)) return false;
+                        ndst->owner = (uint32_t)site->owner;
+                    }
+                }
+            }
+        }
+        if (sim->map.events) {
+            for (size_t i = 0; i < sim->map.event_count; ++i) {
+                const aow_map_event_t *ev = &sim->map.events[i];
+                if (ev->type != AOW_EVENT_SIGN && ev->type != AOW_EVENT_MESSAGE && ev->type != AOW_EVENT_TUTORIAL)
+                    continue;
+                if (ev->type != AOW_EVENT_SIGN && sim->event_fired.bits && i < sim->event_fired.bit_count &&
+                    (sim->event_fired.bits[i / 8u] & (1u << (i % 8u))))
+                    continue;
+                if (ev->level >= layer_count || ev->x >= ui->map.width || ev->y >= ui->map.height ||
+                    ev->x >= sim->map.levels[ev->level].width || ev->y >= sim->map.levels[ev->level].height)
+                    continue;
+                size_t idx = (size_t)ev->y * ui->map.width + (size_t)ev->x;
+                if (!strategic_stamp_push(ui, ev->level, idx)) return false;
+                ui->map.layers[ev->level][idx].flags |= AOW_CELL_FLAG_EVENT_SIGN;
+            }
+        }
+        ui->stamp_hash = stamp_hash;
+        ui->stamp_cache_valid = true;
     }
     size_t fog_offset = 0;
     for (size_t l = 0; l < layer_count; ++l) {
         const aow_map_level_t *level = &sim->map.levels[l];
-        for (uint32_t y = 0; y < level->height && y < ui->map.height; ++y) {
-            for (uint32_t x = 0; x < level->width && x < ui->map.width; ++x) {
-                aow_hex_render_cell_t *dst = &ui->map.layers[l][(size_t)y * ui->map.width + x];
-                size_t fi = fog_offset + (size_t)y * level->width + x;
-                dst->terraform_overlay = sim->hex_overlays && fi < sim->hex_count ? sim->hex_overlays[fi] : 0;
-                dst->fog = AOW_FOG_EXPLORED;
-                if (player && fi < player->shroud.bit_count && player->shroud.bits &&
-                    (player->shroud.bits[fi >> 3] & (uint8_t)(1u << (fi & 7)))) dst->fog = AOW_FOG_SHROUD;
-                else if (player && player->fog && fi < sim->hex_count)
-                    dst->fog = player->fog[fi] ? AOW_FOG_VISIBLE : AOW_FOG_EXPLORED;
+        size_t lw = level->width, lh = level->height, n = lw * lh;
+        if ((lh == 0 || n / lh == lw) && fog_offset <= SIZE_MAX - n &&
+            lw == ui->map.width && lh <= ui->map.height && fog_offset + n <= sim->hex_count &&
+            player && player->fog && player->shroud.bits && fog_offset + n <= player->shroud.bit_count) {
+            aow_hex_render_cell_t *layer_cells = ui->map.layers[l];
+            const uint8_t *overlays = sim->hex_overlays;
+            const uint8_t *shroud_bits = player->shroud.bits;
+            const uint32_t *fog_arr = player->fog;
+            for (size_t i = 0; i < n; ++i) {
+                size_t fi = fog_offset + i;
+                aow_hex_render_cell_t *dst = &layer_cells[i];
+                dst->terraform_overlay = overlays ? overlays[fi] : 0;
+                dst->fog = (shroud_bits[fi >> 3] & (uint8_t)(1u << (fi & 7u)))
+                    ? AOW_FOG_SHROUD : (fog_arr[fi] ? AOW_FOG_VISIBLE : AOW_FOG_EXPLORED);
+            }
+        } else {
+            for (uint32_t y = 0; y < level->height && y < ui->map.height; ++y) {
+                for (uint32_t x = 0; x < level->width && x < ui->map.width; ++x) {
+                    aow_hex_render_cell_t *dst = &ui->map.layers[l][(size_t)y * ui->map.width + x];
+                    size_t fi = fog_offset + (size_t)y * level->width + x;
+                    dst->terraform_overlay = sim->hex_overlays && fi < sim->hex_count ? sim->hex_overlays[fi] : 0;
+                    dst->fog = AOW_FOG_EXPLORED;
+                    if (player && fi < player->shroud.bit_count && player->shroud.bits &&
+                        (player->shroud.bits[fi >> 3] & (uint8_t)(1u << (fi & 7)))) dst->fog = AOW_FOG_SHROUD;
+                    else if (player && player->fog && fi < sim->hex_count)
+                        dst->fog = player->fog[fi] ? AOW_FOG_VISIBLE : AOW_FOG_EXPLORED;
+                }
             }
         }
         fog_offset += (size_t)level->width * level->height;

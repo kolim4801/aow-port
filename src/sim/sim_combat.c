@@ -85,6 +85,28 @@ static bool ability(const aow_sim_t *s, const aow_sim_unit_t *u, const char *nam
 {
     return ability_matching(s, u, name, NULL);
 }
+static bool melee_status_ability(const aow_sim_t *s, const aow_sim_unit_t *u, const char *name)
+{
+    if (!s->rules) return false;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        const char *desc = a->description;
+        if (a->id < 0 || !contains_name(desc, name) ||
+            contains_name(desc, "immunity") || contains_name(desc, "protection") ||
+            contains_name(desc, "weakness") || contains_name(desc, "resistance") ||
+            contains_name(desc, "vulnerab") || contains_name(desc, "arrow") ||
+            contains_name(desc, "dart") || contains_name(desc, "bolt") ||
+            contains_name(desc, "breath") || contains_name(desc, "cloud") ||
+            contains_name(desc, "ranged") || contains_name(desc, "throw") ||
+            contains_name(desc, "shoot") || contains_name(desc, "ray") ||
+            contains_name(desc, "ball") || contains_name(desc, "sling") ||
+            contains_name(desc, "hurl")) continue;
+        size_t id = (size_t)a->id;
+        if ((u->abilities.bits && id < u->abilities.bit_count && (u->abilities.bits[id / 8] & (1u << (id % 8)))) ||
+            (id < 64 && (u->enchantments & (UINT64_C(1) << id)))) return true;
+    }
+    return false;
+}
 static bool ranged_ability_enabled(const aow_unit_def_t *def, const aow_sim_unit_t *u,
                                    const aow_ability_def_t *ab)
 {
@@ -112,6 +134,8 @@ static bool ranged_ability(const aow_sim_t *s, const aow_sim_unit_t *u, uint64_t
              contains_name(ab->description, "dart") || contains_name(ab->description, "ray") ||
              contains_name(ab->description, "fireball") || contains_name(ab->description, "ice shard") ||
              contains_name(ab->description, "thunder") || contains_name(ab->description, "poison arrow") ||
+             contains_name(ab->description, "flaming arrow") || contains_name(ab->description, "fire cannon") ||
+             contains_name(ab->description, "fire musket") ||
              contains_name(ab->description, "sun beam"))) {
             has_ranged = true;
             int32_t limit = aow_combat_ranged_limit(ab->value);
@@ -128,9 +152,10 @@ static uint32_t breath_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
     if (ability(s, a, "cold breath") || ability(s, a, "frost breath") || ability(s, a, "ice breath"))
         types |= AOW_DAMAGE_COLD;
     if (ability(s, a, "black breath") || ability(s, a, "death breath")) types |= AOW_DAMAGE_DEATH;
-    if (ability(s, a, "poison breath") || ability(s, a, "acid breath")) types |= AOW_DAMAGE_POISON;
+    if (ability(s, a, "poison breath") || ability(s, a, "acid breath") || ability(s, a, "gas breath"))
+        types |= AOW_DAMAGE_POISON;
     if (ability(s, a, "lightning breath")) types |= AOW_DAMAGE_LIGHTNING;
-    if (ability(s, a, "holy breath")) types |= AOW_DAMAGE_HOLY;
+    if (ability(s, a, "holy breath") || ability(s, a, "divine breath")) types |= AOW_DAMAGE_HOLY;
     return types ? types : (fallback ? fallback : AOW_DAMAGE_PHYSICAL);
 }
 static uint32_t ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
@@ -147,7 +172,10 @@ static uint32_t ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
         if (limit > 0 && distance > (uint64_t)limit) continue;
 
         const char *desc = ab->description;
-        if (contains_name(desc, "fire bolt") || contains_name(desc, "fireball") || contains_name(desc, "throw fire"))
+        if (contains_name(desc, "fire bolt") || contains_name(desc, "fireball") ||
+            contains_name(desc, "throw fire") || contains_name(desc, "flaming arrow") ||
+            contains_name(desc, "flame throwing") || contains_name(desc, "fire cannon") ||
+            contains_name(desc, "fire musket") || contains_name(desc, "hurl fire skull"))
             types |= AOW_DAMAGE_FIRE;
         if (contains_name(desc, "cold bolt") || contains_name(desc, "frost bolt") || contains_name(desc, "ice shard"))
             types |= AOW_DAMAGE_COLD;
@@ -155,7 +183,8 @@ static uint32_t ranged_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a,
             types |= AOW_DAMAGE_LIGHTNING;
         if (contains_name(desc, "poison dart") || contains_name(desc, "poison arrow"))
             types |= AOW_DAMAGE_POISON;
-        if (contains_name(desc, "death ray") || contains_name(desc, "death bolt"))
+        if (contains_name(desc, "death ray") || contains_name(desc, "death bolt") ||
+            contains_name(desc, "black bolt"))
             types |= AOW_DAMAGE_DEATH;
         if (contains_name(desc, "holy bolt") || contains_name(desc, "sun bolt") ||
             contains_name(desc, "sun beam") || contains_name(desc, "sun ray"))
@@ -242,7 +271,7 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
     aow_combatant_t c = {0};
     c.stats = u->stats; c.stats.hp = u->hp; c.stats.mp = u->mp;
     int morale_mod = 0;
-    bool is_undead = ability(s, u, "undead");
+    bool is_undead = aow_sim_unit_is_undead(s, u);
     const aow_sim_player_t *owner_p = NULL;
     for (size_t pi = 0; pi < s->player_count; ++pi)
         if (s->players[pi].id == u->owner) { owner_p = &s->players[pi]; break; }
@@ -281,7 +310,7 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
         if (found_u) {
             bool has_leadership = false, has_fear = false;
             bool fear_immune = is_undead || ability(s, u, "fearless") ||
-                               ability(s, u, "machine") || ability(s, u, "mind immunity");
+                               aow_sim_unit_is_machine(s, u) || ability(s, u, "mind immunity");
             for (unsigned sd = 0; sd < 2; ++sd) {
                 const aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX + 1];
                 unsigned rc = sd ? bt->defender_reinforcement_count : bt->attacker_reinforcement_count;
@@ -354,7 +383,7 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
     c.unholy_champion = ability(s,u,"unholy champion");
     c.life_steal = ability(s,u,"life steal");
     c.is_dragon = ability_matching(s,u,"dragon","slaying");
-    c.is_machine = ability(s,u,"machine");
+    c.is_machine = aow_sim_unit_is_machine(s, u);
     if (u->def_index >= 0 && s->rules && (size_t)u->def_index < s->rules->unit_count) {
         int32_t align = s->rules->units[u->def_index].alignment;
         c.is_good = align == AOW_ALIGN_PURE_GOOD || align == AOW_ALIGN_GOOD;
@@ -1466,12 +1495,15 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             aow_sim_city_t *bc=city_at(s,stack(s,b->defender.stack_id));
             if(bc && as==0 && a->hp>0) {
                 uint32_t ench=bc->named_enchantments | (uint32_t)bc->enchantments;
+                aow_combatant_t ac = build_combatant(s, a, a->guarding, false);
                 if(ench & AOW_CITY_WALL_OF_FIRE) {
-                    int fhit=aow_combat_roll_damage(&s->rng,2,5,a->stats.defense,AOW_DAMAGE_FIRE,a->immunities,a->protections,a->weaknesses);
+                    int fhit = aow_combat_roll_damage(&s->rng, 2, 5, ac.stats.defense, AOW_DAMAGE_FIRE,
+                                                      ac.immunities, ac.protections, ac.weaknesses);
                     if(fhit>0) (void)aow_combat_apply_damage(&a->hp,fhit);
                 }
                 if((ench & AOW_CITY_WALL_OF_THORNS) && a->hp>0) {
-                    int thit=aow_combat_roll_damage(&s->rng,2,5,a->stats.defense,AOW_DAMAGE_PHYSICAL,a->immunities,a->protections,a->weaknesses);
+                    int thit = aow_combat_roll_damage(&s->rng, 2, 5, ac.stats.defense, AOW_DAMAGE_PHYSICAL,
+                                                      ac.immunities, ac.protections, ac.weaknesses);
                     if(thit>0) (void)aow_combat_apply_damage(&a->hp,thit);
                 }
             }
@@ -1493,13 +1525,17 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
                 if (r.damage_to_attacker > 0 || halo_hit > 0) award(s, d, a->hp <= 0 ? 20 : 5);
                 if(value>0 && d->hp>0) {
                     uint32_t status=0;
-                    if(ability(s,a,"poison") && !(dc.immunities & AOW_DAMAGE_POISON)) status|=AOW_TC_ST_POISONED;
-                    if(ability(s,a,"web") || ability(s,a,"entangle")) status|=AOW_TC_ST_WEBBED;
-                    if(ability(s,a,"paralyze")) status|=AOW_TC_ST_PARALYZED;
-                    if(ability(s,a,"freeze")) status|=AOW_TC_ST_FROZEN;
+                    if (melee_status_ability(s, a, "poison") && !(dc.immunities & AOW_DAMAGE_POISON))
+                        status |= AOW_TC_ST_POISONED;
+                    if (melee_status_ability(s, a, "web") || melee_status_ability(s, a, "entangle"))
+                        status |= AOW_TC_ST_WEBBED;
+                    if (melee_status_ability(s, a, "paralyze")) status |= AOW_TC_ST_PARALYZED;
+                    if (melee_status_ability(s, a, "freeze") && !(dc.immunities & AOW_DAMAGE_COLD))
+                        status |= AOW_TC_ST_FROZEN;
                     if(status && !aow_combat_spell_resisted(&s->rng,ac.stats.attack,dc.stats.resistance)) update_status(d,status,0,2);
                     if(ability(s,a,"cause fear") && !ability(s,d,"fearless") &&
-                       !ability(s,d,"undead") && !ability(s,d,"mind immunity") &&
+                       !aow_sim_unit_is_undead(s, d) && !aow_sim_unit_is_machine(s, d) &&
+                       !ability(s,d,"mind immunity") &&
                        !aow_combat_spell_resisted(&s->rng,ac.stats.attack,dc.stats.resistance)) {
                         d->morale = d->morale > 15 ? d->morale - 15 : 0;
                         update_status(d, AOW_TC_ST_PANICKED, 0, 1);
@@ -1601,7 +1637,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         } else if(mind_ctrl) {
             if(!d || d->hp<=0 || as==ds || d->is_leader ||
                ability(s,d,"mind immunity") || ability(s,d,"magic immunity") ||
-               (contains_name(name,"control undead") && !ability(s,d,"undead"))) return false;
+               (contains_name(name,"control undead") && !aow_sim_unit_is_undead(s, d))) return false;
             if(!aow_bugfix_spell_guard(&s->bugfixes,b->combat_id,cmd->combat_id,true,true,false)) return false;
         } else {
             if(!d || (revive ? (d->hp>0 || as!=ds) : d->hp<=0)) return false;
@@ -1710,7 +1746,17 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             for(size_t pass=0;pass<2;++pass) for(size_t j=0;j<n;++j) for(unsigned i=0;i<list[j]->unit_count;++i) {
                 aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]); if(!v || v->hp<=0 || (pass==0?v!=d:v==d)) continue;
                 if(pass && (!(area || chain) || aow_hex_distance(hex(center),hex(list[j]->positions[i]))>1 || (chain && hits>=3))) continue;
-                aow_combatant_t dc=build_combatant(s,v,v->guarding,false); if(!aow_combat_spell_resisted(&s->rng,spell->power,dc.stats.resistance)) { int power=clamp_int32((int64_t)spell->damage+((s->ngplus.modifiers&AOW_NGPLUS_ELEMENTAL_SURGE)?2:0)); if(chain && pass) power=clamp_int32((int64_t)power*3/4); aow_damage_type_t type=spell->sphere==3?AOW_DAMAGE_PHYSICAL:spell->sphere==4?AOW_DAMAGE_LIGHTNING:spell->sphere==5?AOW_DAMAGE_FIRE:spell->sphere==6?AOW_DAMAGE_COLD:spell->sphere==2?AOW_DAMAGE_DEATH:AOW_DAMAGE_MAGIC; int hit=aow_combat_roll_damage(&s->rng,power,spell->power,dc.stats.defense,type,dc.immunities,dc.protections,dc.weaknesses); total+=aow_combat_apply_damage(&v->hp,hit); } ++hits;
+                aow_combatant_t dc = build_combatant(s, v, v->guarding, false);
+                if (!aow_combat_spell_resisted(&s->rng, spell->power, dc.stats.resistance)) {
+                    int power = clamp_int32((int64_t)spell->damage +
+                                            ((s->ngplus.modifiers & AOW_NGPLUS_ELEMENTAL_SURGE) ? 2 : 0));
+                    if (chain && pass) power = clamp_int32((int64_t)power * 3 / 4);
+                    uint32_t type = aow_sim_spell_damage_type(spell);
+                    int hit = aow_combat_roll_damage(&s->rng, power, spell->power, dc.stats.defense, type,
+                                                     dc.immunities, dc.protections, dc.weaknesses);
+                    total += aow_combat_apply_damage(&v->hp, hit);
+                }
+                ++hits;
             }
             value=clamp_int32(total);
         }
@@ -1794,10 +1840,10 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             int64_t total=0;
             for(size_t j=0;j<n;++j) for(unsigned i=0;i<list[j]->unit_count;++i) {
                 aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]);
-                if(!v || v->hp<=0 || !ability(s,v,"undead")) continue;
+                if(!v || v->hp<=0 || !aow_sim_unit_is_undead(s, v)) continue;
                 if(aow_hex_distance(hex(*ap),hex(list[j]->positions[i]))>3u) continue;
                 aow_combatant_t vc=build_combatant(s,v,v->guarding,false);
-                int hit=aow_combat_roll_damage(&s->rng,5,a->stats.attack,vc.stats.defense,AOW_DAMAGE_MAGIC,vc.immunities,vc.protections,vc.weaknesses);
+                int hit=aow_combat_roll_damage(&s->rng,5,a->stats.attack,vc.stats.defense,AOW_DAMAGE_HOLY,vc.immunities,vc.protections,vc.weaknesses);
                 int applied=aow_combat_apply_damage(&v->hp,hit);
                 total+=applied;
                 if(v->hp>0 && !aow_combat_spell_resisted(&s->rng,a->stats.attack,vc.stats.resistance))
@@ -1808,7 +1854,7 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             break;
         }
         case 6: { /* Repair Machine */
-            if(!ability(s,a,"repair") || !d || d->hp<=0 || as!=ds || !ability(s,d,"machine")) return false;
+            if(!ability(s,a,"repair") || !d || d->hp<=0 || as!=ds || !aow_sim_unit_is_machine(s, d)) return false;
             if(aow_hex_distance(hex(*ap),hex(*dp))>1u) return false;
             value=d->max_hp-d->hp; if(value>8) value=8;
             d->hp+=value;
@@ -1833,9 +1879,9 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
         case 9: { /* Invoke Death */
             if(!ability(s,a,"invoke death") || !d || d->hp<=0 || as==ds) return false;
             if(aow_hex_distance(hex(*ap),hex(*dp))>3u) return false;
-            if(ability(s,d,"undead") || ability(s,d,"machine") ||
-               ability(s,d,"death immunity") || ability(s,d,"magic immunity")) return false;
-            aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+            aow_combatant_t dc = build_combatant(s, d, d->guarding, false);
+            if (aow_sim_unit_is_undead(s, d) || aow_sim_unit_is_machine(s, d) ||
+                (dc.immunities & (AOW_DAMAGE_DEATH | AOW_DAMAGE_MAGIC)) != 0) return false;
             if(!aow_combat_spell_resisted(&s->rng,clamp_int32((int64_t)a->stats.attack+2),dc.stats.resistance)) {
                 value=aow_combat_apply_damage(&d->hp,d->hp);
                 award(s,a,20);

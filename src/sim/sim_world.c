@@ -146,6 +146,85 @@ void aow_sim_unit_effective_elemental_flags(const aow_sim_t *s, const aow_sim_un
     if (out_weaknesses) *out_weaknesses = weak;
 }
 
+static bool unit_ability_or_enchantment_enabled(const aow_sim_unit_t *u, size_t id)
+{
+    return (u->abilities.bits && id < u->abilities.bit_count &&
+            (u->abilities.bits[id / 8] & (1u << (id % 8)))) ||
+           (id < 64 && (u->enchantments & (UINT64_C(1) << id)));
+}
+
+bool aow_sim_unit_is_undead(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    if (!s || !u || !s->rules) return false;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        const char *desc = a->description;
+        if (a->id < 0 || !desc || !unit_ability_or_enchantment_enabled(u, (size_t)a->id)) continue;
+        if (sim_contains_word_ci(desc, "undead") &&
+            !sim_contains_ci(desc, "turn") && !sim_contains_ci(desc, "control") &&
+            !sim_contains_ci(desc, "slay") && !sim_contains_ci(desc, "destroy") &&
+            !sim_contains_ci(desc, "banish") && !sim_contains_ci(desc, "command") &&
+            !sim_contains_ci(desc, "raise") && !sim_contains_ci(desc, "animate") &&
+            !sim_contains_ci(desc, "immunity") && !sim_contains_ci(desc, "protection"))
+            return true;
+    }
+    return false;
+}
+
+bool aow_sim_unit_is_machine(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    if (!s || !u || !s->rules) return false;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        const char *desc = a->description;
+        if (a->id < 0 || !desc || !unit_ability_or_enchantment_enabled(u, (size_t)a->id)) continue;
+        if (sim_contains_word_ci(desc, "machine") &&
+            !sim_contains_ci(desc, "repair") && !sim_contains_ci(desc, "build") &&
+            !sim_contains_ci(desc, "make") && !sim_contains_ci(desc, "destroy") &&
+            !sim_contains_ci(desc, "slay") && !sim_contains_ci(desc, "control"))
+            return true;
+    }
+    return false;
+}
+
+uint32_t aow_sim_spell_damage_type(const aow_spell_def_t *spell)
+{
+    if (!spell) return AOW_DAMAGE_MAGIC;
+    const char *desc = spell->description;
+    if (desc) {
+        if (sim_contains_ci(desc, "pestilence") || sim_contains_ci(desc, "poison") ||
+            sim_contains_ci(desc, "plague") || sim_contains_ci(desc, "blight"))
+            return AOW_DAMAGE_POISON;
+        if (sim_contains_ci(desc, "unholy")) return AOW_DAMAGE_DEATH;
+        if (sim_contains_word_ci(desc, "holy") || sim_contains_ci(desc, "wrath") ||
+            sim_contains_ci(desc, "divine") || sim_contains_ci(desc, "sunbeam") ||
+            sim_contains_ci(desc, "sunburst") || sim_contains_word_ci(desc, "sun"))
+            return AOW_DAMAGE_HOLY;
+        if (sim_contains_ci(desc, "fire") ||
+            sim_contains_ci(desc, "flame") || sim_contains_ci(desc, "inferno"))
+            return AOW_DAMAGE_FIRE;
+        if (sim_contains_word_ci(desc, "cold") || sim_contains_word_ci(desc, "ice") ||
+            sim_contains_ci(desc, "frost") || sim_contains_ci(desc, "hail") ||
+            sim_contains_ci(desc, "blizzard") || sim_contains_ci(desc, "icestorm") ||
+            sim_contains_ci(desc, "iceberg"))
+            return AOW_DAMAGE_COLD;
+        if (sim_contains_ci(desc, "lightning") || sim_contains_ci(desc, "thunder"))
+            return AOW_DAMAGE_LIGHTNING;
+        if (sim_contains_ci(desc, "death") || sim_contains_word_ci(desc, "rot") ||
+            sim_contains_word_ci(desc, "black") || sim_contains_ci(desc, "wither"))
+            return AOW_DAMAGE_DEATH;
+    }
+    switch (spell->sphere) {
+    case AOW_SPHERE_LIFE: return AOW_DAMAGE_HOLY;
+    case AOW_SPHERE_DEATH: return AOW_DAMAGE_DEATH;
+    case AOW_SPHERE_EARTH: return AOW_DAMAGE_PHYSICAL;
+    case AOW_SPHERE_AIR: return AOW_DAMAGE_LIGHTNING;
+    case AOW_SPHERE_FIRE: return AOW_DAMAGE_FIRE;
+    case AOW_SPHERE_WATER: return AOW_DAMAGE_COLD;
+    default: return AOW_DAMAGE_MAGIC;
+    }
+}
+
 bool aow_sim_unit_has_tunneling(const aow_sim_t *s, const aow_sim_unit_t *u)
 {
     if (!u) return false;
@@ -533,18 +612,32 @@ fail:
     aow_sim_free(&t); return false;
 }
 
-static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level, int32_t radius,
-                   const int32_t *owner_idx)
+static int64_t vision_floor_div2(int64_t n)
 {
-    size_t p, i, offset = 0; const aow_map_level_t *l;
+    return n / 2 - (n % 2 < 0);
+}
+
+static int64_t vision_ceil_div2(int64_t n)
+{
+    return n / 2 + (n % 2 > 0);
+}
+
+static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level, int32_t radius,
+                   const int32_t *owner_idx, const size_t *level_offsets)
+{
+    size_t p;
     if (radius < 0 || level < 0 || (uint32_t)level >= s->map.level_count ||
         (uint32_t)level >= AOW_MAP_MAX_LEVELS) return;
     if (owner_idx && owner >= 0 && owner < AOW_MAP_DIPLOMACY_SLOTS && owner_idx[owner] >= 0)
         p = (size_t)owner_idx[owner];
     else for (p = 0; p < s->player_count; ++p) if (s->players[p].id == owner) break;
     if (p == s->player_count || !s->players[p].fog) return;
-    for (i = 0; i < (size_t)level; ++i) offset += (size_t)s->map.levels[i].width * s->map.levels[i].height;
-    l = &s->map.levels[level];
+    size_t offset = level_offsets ? level_offsets[level] : 0;
+    if (!level_offsets) {
+        for (size_t i = 0; i < (size_t)level; ++i)
+            offset += (size_t)s->map.levels[i].width * s->map.levels[i].height;
+    }
+    const aow_map_level_t *l = &s->map.levels[level];
     int64_t x0 = (int64_t)x - radius, x1 = (int64_t)x + radius;
     int64_t y0 = (int64_t)y - radius, y1 = (int64_t)y + radius;
     if (x0 < 0) x0 = 0;
@@ -552,30 +645,42 @@ static void reveal(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t le
     if (y0 < 0) y0 = 0;
     if (y1 >= l->height) y1 = (int64_t)l->height - 1;
     if (x0 > x1 || y0 > y1) return;
-    aow_hex_t a = {x, y}; uint64_t r64 = (uint64_t)radius;
-    uint32_t *fog = s->players[p].fog; uint8_t *shroud = s->players[p].shroud.bits;
-    for (int32_t ry = (int32_t)y0; ry <= (int32_t)y1; ++ry) {
+    int64_t ax_h = vision_floor_div2((int64_t)x - 2 * (int64_t)y);
+    int64_t ax_v = (int64_t)y + vision_ceil_div2((int64_t)x);
+    int64_t r64 = (int64_t)radius;
+    uint32_t *fog = s->players[p].fog;
+    uint8_t *shroud = s->players[p].shroud.bits;
+    /* The x bounds cover h + v. Clip each row by the h and v bounds. */
+    for (int64_t ry = y0; ry <= y1; ++ry) {
+        int64_t rx0 = x0, rx1 = x1;
+        int64_t lo_h = 2 * (ax_h + ry - r64);
+        int64_t hi_h = 2 * (ax_h + ry + r64) + 1;
+        int64_t lo_v = 2 * (ax_v - ry - r64) - 1;
+        int64_t hi_v = 2 * (ax_v - ry + r64);
+        if (lo_h > rx0) rx0 = lo_h;
+        if (lo_v > rx0) rx0 = lo_v;
+        if (hi_h < rx1) rx1 = hi_h;
+        if (hi_v < rx1) rx1 = hi_v;
+        if (rx0 > rx1) continue;
         size_t row_off = offset + (size_t)(uint32_t)ry * l->width;
-        for (int32_t rx = (int32_t)x0; rx <= (int32_t)x1; ++rx) {
-            if (aow_hex_distance(a, (aow_hex_t){rx, ry}) <= r64) {
-                size_t cell = row_off + (size_t)(uint32_t)rx;
-                ++fog[cell];
-                shroud[cell >> 3] &= (uint8_t)~(1u << (cell & 7u));
-            }
+        for (int64_t rx = rx0; rx <= rx1; ++rx) {
+            size_t cell = row_off + (size_t)(uint32_t)rx;
+            ++fog[cell];
+            shroud[cell >> 3] &= (uint8_t)~(1u << (cell & 7u));
         }
     }
 }
 
 static void reveal_allied(aow_sim_t *s, int32_t owner, int32_t x, int32_t y, int32_t level,
                           int32_t radius, const int32_t *owner_idx,
-                          const uint32_t *ally_mask)
+                          const uint32_t *ally_mask, const size_t *level_offsets)
 {
-    reveal(s, owner, x, y, level, radius, owner_idx);
+    reveal(s, owner, x, y, level, radius, owner_idx, level_offsets);
     if (ally_mask && owner >= 0 && owner < AOW_MAP_DIPLOMACY_SLOTS && ally_mask[owner]) {
         uint32_t mask = ally_mask[owner];
         for (int32_t other = 0; other < AOW_MAP_DIPLOMACY_SLOTS; ++other)
             if (mask & (1u << (unsigned)other))
-                reveal(s, other, x, y, level, radius, owner_idx);
+                reveal(s, other, x, y, level, radius, owner_idx, level_offsets);
     }
 }
 
@@ -583,7 +688,12 @@ void aow_sim_update_vision(aow_sim_t *s)
 {
     size_t i; bool darkness; int32_t owner_idx[AOW_MAP_DIPLOMACY_SLOTS];
     uint32_t ally_mask[AOW_MAP_DIPLOMACY_SLOTS] = {0};
+    size_t level_offsets[AOW_MAP_MAX_LEVELS] = {0};
     if (!s) return;
+    for (i = 1; i < s->map.level_count && i < AOW_MAP_MAX_LEVELS; ++i) {
+        const aow_map_level_t *prev = &s->map.levels[i - 1];
+        level_offsets[i] = level_offsets[i - 1] + (size_t)prev->width * prev->height;
+    }
     for (i = 0; i < AOW_MAP_DIPLOMACY_SLOTS; ++i) owner_idx[i] = -1;
     for (i = 0; i < s->player_count; ++i) {
         int32_t id = s->players[i].id;
@@ -610,17 +720,18 @@ void aow_sim_update_vision(aow_sim_t *s)
         if (u->hp > 0) {
             int32_t v_lvl = u->vision > 4 ? (u->vision - 4) / 2 : 0;
             aow_vision_radius_t v = aow_unit_vision(v_lvl, u->level != 0, u->dark_vision, darkness, u->true_sight);
-            reveal_allied(s, u->owner, u->x, u->y, u->level, v.main, owner_idx, ally_mask);
+            reveal_allied(s, u->owner, u->x, u->y, u->level, v.main, owner_idx, ally_mask, level_offsets);
         }
     }
     for (i = 0; i < s->city_count; ++i) {
         const aow_sim_city_t *c = &s->cities[i];
         if (c->kind == AOW_STRUCTURE_CITY && !c->razed) {
-            reveal_allied(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness), owner_idx, ally_mask);
+            reveal_allied(s, c->owner, c->x, c->y, c->level, aow_city_vision(c->level != 0, darkness),
+                          owner_idx, ally_mask, level_offsets);
             if (((c->named_enchantments | (uint32_t)c->enchantments) & AOW_CITY_CITY_SPY) && c->spy_owner >= 0)
-                reveal_allied(s, c->spy_owner, c->x, c->y, c->level, 3, owner_idx, ally_mask);
+                reveal_allied(s, c->spy_owner, c->x, c->y, c->level, 3, owner_idx, ally_mask, level_offsets);
         } else if (!c->razed && c->kind == AOW_STRUCTURE_OTHER && c->name && strstr(c->name, "Watchtower"))
-            reveal_allied(s, c->owner, c->x, c->y, c->level, 5, owner_idx, ally_mask);
+            reveal_allied(s, c->owner, c->x, c->y, c->level, 5, owner_idx, ally_mask, level_offsets);
     }
 }
 

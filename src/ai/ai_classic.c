@@ -1393,7 +1393,7 @@ static void tactical_cast(const aow_sim_t *sim, const tactical_team_t *allies,
                 if (target->is_leader ||
                     aow_ai_ability(sim, target, "mind immunity") ||
                     aow_ai_ability(sim, target, "magic immunity") ||
-                    (undead_only && !aow_ai_ability(sim, target, "undead"))) continue;
+                    (undead_only && !aow_sim_unit_is_undead(sim, target))) continue;
                 int chance = (int)aow_combat_hit_chance(spell->power, target->stats.resistance);
                 int score = (unit_value(target) * chance) / 50 - cost / 2;
                 if (score <= *best) continue;
@@ -1521,7 +1521,7 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
     if (aow_ai_ability(sim, u, "repair")) {
         for (size_t i = 0; i < allies->count; ++i) {
             const tactical_unit_t *a = &allies->units[i];
-            if (tactical_alive(a) && aow_ai_ability(sim, a->unit, "machine") &&
+            if (tactical_alive(a) && aow_sim_unit_is_machine(sim, a->unit) &&
                 a->unit->hp < a->unit->max_hp && aow_ai_distance(actor->pos, a->pos) <= 1) {
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
@@ -1545,7 +1545,7 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
     if (aow_ai_ability(sim, u, "turn undead")) {
         for (size_t i = 0; i < enemies->count; ++i) {
             const tactical_unit_t *e = &enemies->units[i];
-            if (tactical_alive(e) && aow_ai_ability(sim, e->unit, "undead") &&
+            if (tactical_alive(e) && aow_sim_unit_is_undead(sim, e->unit) &&
                 aow_ai_distance(actor->pos, e->pos) <= 3) {
                 *out = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = u->owner,
                     .combat_id = sim->battle.combat_id, .actor_id = u->id,
@@ -1662,7 +1662,7 @@ static bool choose_tactical_ability(const aow_sim_t *sim, const tactical_unit_t 
             if (!tactical_alive(e) || aow_ai_distance(actor->pos, e->pos) > 3) continue;
             uint32_t e_imm = 0;
             aow_sim_unit_effective_elemental_flags(sim, e->unit, NULL, &e_imm, NULL, NULL);
-            if (aow_ai_ability(sim, e->unit, "undead") || aow_ai_ability(sim, e->unit, "machine") ||
+            if (aow_sim_unit_is_undead(sim, e->unit) || aow_sim_unit_is_machine(sim, e->unit) ||
                 aow_ai_ability(sim, e->unit, "death immunity") || aow_ai_ability(sim, e->unit, "magic immunity") ||
                 (e_imm & (AOW_DAMAGE_DEATH | AOW_DAMAGE_MAGIC)) != 0)
                 continue;

@@ -379,6 +379,9 @@ const char *aow_sim_alignment_attitude(aow_alignment_t a, aow_alignment_t b);
 void aow_sim_unit_effective_elemental_flags(const aow_sim_t *s, const aow_sim_unit_t *u,
     uint32_t *out_damage_types, uint32_t *out_immunities,
     uint32_t *out_protections, uint32_t *out_weaknesses);
+bool aow_sim_unit_is_undead(const aow_sim_t *s, const aow_sim_unit_t *u);
+bool aow_sim_unit_is_machine(const aow_sim_t *s, const aow_sim_unit_t *u);
+uint32_t aow_sim_spell_damage_type(const aow_spell_def_t *spell);
 aow_combatant_t aow_sim_build_combatant(const aow_sim_t *s, const aow_sim_unit_t *u,
                                        bool defending, bool has_charge);
 uint32_t aow_sim_breath_damage_types(const aow_sim_t *s, const aow_sim_unit_t *a, uint32_t fallback);

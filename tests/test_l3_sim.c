@@ -2675,9 +2675,302 @@ static void test_track14_elemental_breath_and_ranged(void)
     aow_map_free(&map);
 }
 
+static void test_track16_trait_precision_and_vision(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    aow_ability_def_t abilities[] = {
+        {.id = 0, .description = "Turn Undead"},
+        {.id = 1, .description = "Repair Machine"},
+        {.id = 2, .description = "Undead"},
+        {.id = 3, .description = "Machine"},
+        {.id = 4, .description = "Invoke Death"},
+        {.id = 5, .description = "Poison Immunity"},
+        {.id = 6, .description = "Poison Protection"},
+        {.id = 7, .description = "Fire Immunity"},
+        {.id = 8, .description = "Holy Immunity"}
+    };
+    aow_spell_def_t spells[] = {
+        {.id = 60, .description = "Control Undead", .sphere = AOW_SPHERE_DEATH,
+         .category = AOW_SPELL_COMBAT, .cast_cost = 5, .power = 20},
+        {.id = 61, .description = "Holy Word", .sphere = AOW_SPHERE_LIFE,
+         .category = AOW_SPELL_COMBAT, .cast_cost = 5, .damage = 8, .power = 20},
+        {.id = 62, .description = "Pestilence", .sphere = AOW_SPHERE_DEATH,
+         .category = AOW_SPELL_COMBAT, .cast_cost = 5, .damage = 8, .power = 20}
+    };
+    enum { PRIEST, UNDEAD, ENGINEER, MACHINE, POISON_DEFENSE, LIVING,
+           FIRE_IMMUNE, HOLY_IMMUNE, UNIT_DEF_COUNT };
+    uint8_t ability_bits[UNIT_DEF_COUNT][2] = {
+        [PRIEST] = {(1u << 0) | (1u << 1) | (1u << 4)},
+        [UNDEAD] = {1u << 2},
+        [ENGINEER] = {(1u << 0) | (1u << 1)},
+        [MACHINE] = {1u << 3},
+        [POISON_DEFENSE] = {(1u << 5) | (1u << 6)},
+        [FIRE_IMMUNE] = {1u << 7},
+        [HOLY_IMMUNE] = {0, 1u}
+    };
+    aow_unit_def_t custom_units[UNIT_DEF_COUNT] = {0};
+    for (size_t i = 0; i < UNIT_DEF_COUNT; ++i) {
+        custom_units[i].resource.id = (int32_t)i;
+        custom_units[i].stats = (aow_unit_stats_t){
+            .hp = 100, .mp = 20, .attack = 20, .defense = 1, .damage = 8
+        };
+        custom_units[i].abilities.bits = ability_bits[i];
+        custom_units[i].abilities.bit_count = 9;
+    }
+
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    aow_unit_def_t *orig_units = rules.units;
+    size_t orig_unit_count = rules.unit_count;
+    void *orig_lookup = rules.lookup;
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    aow_spell_def_t *orig_spells = rules.spells;
+    size_t orig_spell_count = rules.spell_count;
+    rules.units = custom_units;
+    rules.unit_count = UNIT_DEF_COUNT;
+    rules.lookup = NULL;
+    rules.abilities = abilities;
+    rules.ability_count = sizeof abilities / sizeof abilities[0];
+    rules.spells = spells;
+    rules.spell_count = sizeof spells / sizeof spells[0];
+
+    make_map(&map, 1);
+    map.unit_count = 4;
+    aow_free(map.units);
+    map.units = aow_calloc(map.unit_count, sizeof(*map.units));
+    CHECK(map.units);
+    for (size_t i = 0; i < map.unit_count; ++i) {
+        map.units[i] = (aow_map_unit_t){.resource_id = (int32_t)i,
+            .owner_player = i >= 2, .x = i >= 2};
+    }
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1616, false));
+    CHECK(!aow_sim_unit_is_undead(&sim, &sim.units[0]));
+    CHECK(!aow_sim_unit_is_machine(&sim, &sim.units[0]));
+    CHECK(aow_sim_unit_is_undead(&sim, &sim.units[1]) &&
+          !aow_sim_unit_is_machine(&sim, &sim.units[1]));
+    CHECK(!aow_sim_unit_is_undead(&sim, &sim.units[2]));
+    CHECK(!aow_sim_unit_is_machine(&sim, &sim.units[2]));
+    CHECK(aow_sim_unit_is_machine(&sim, &sim.units[3]));
+
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){9, 10, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    aow_sim_cmd_t cmd = {.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .combat_id = sim.battle.combat_id, .actor_id = sim.units[0].id,
+        .target_id = sim.units[2].id, .value = 5};
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    CHECK(sim.units[2].hp == sim.units[2].max_hp);
+    sim.units[0].acted = false;
+    sim.battle.active_side = 0;
+    sim.players[0].unlocked_spells.bits[0] |= 1u << 0;
+    cmd.kind = AOW_CMD_TACTICAL_CAST;
+    cmd.value = spells[0].id;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    cmd.kind = AOW_CMD_TACTICAL_ABILITY;
+    cmd.value = 9;
+    CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    sim.units[0].acted = false;
+    sim.battle.active_side = 0;
+    cmd.target_id = sim.units[3].id;
+    CHECK(!aow_sim_exec_cmd(&sim, &cmd));
+    aow_sim_free(&sim);
+
+    /* Poison defense abilities must not apply poison in melee. */
+    map.unit_count = 2;
+    map.units[0].resource_id = POISON_DEFENSE;
+    map.units[1] = (aow_map_unit_t){.resource_id = LIVING, .owner_player = 1, .x = 1};
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1616, false));
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    aow_sim_unit_t *attacker = &sim.units[0];
+    aow_sim_unit_t *defender = &sim.units[1];
+    defender->stats.resistance = 0;
+    cmd = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK, .player = 0,
+        .actor_id = attacker->id, .target_id = defender->id};
+    bool landed_hit = false;
+    for (int i = 0; i < 12; ++i) {
+        attacker->acted = false;
+        attacker->hp = attacker->max_hp;
+        sim.battle.active_side = 0;
+        defender->hp = defender->max_hp;
+        CHECK(aow_sim_exec_cmd(&sim, &cmd));
+        CHECK((defender->tactical_status & AOW_TC_ST_POISONED) == 0);
+        landed_hit |= defender->hp < defender->max_hp;
+    }
+    CHECK(landed_hit);
+    /* A ranged poison ability alone must not apply poison in melee. */
+    abilities[5].description = "Poison Arrow";
+    attacker->abilities.bits[0] = 1u << 5;
+    attacker->abilities.bits[1] = 0;
+    landed_hit = false;
+    for (int i = 0; i < 12; ++i) {
+        attacker->acted = false;
+        attacker->hp = attacker->max_hp;
+        sim.battle.active_side = 0;
+        defender->hp = defender->max_hp;
+        CHECK(aow_sim_exec_cmd(&sim, &cmd));
+        CHECK((defender->tactical_status & AOW_TC_ST_POISONED) == 0);
+        landed_hit |= defender->hp < defender->max_hp;
+    }
+    CHECK(landed_hit);
+    abilities[5].description = "Poison Immunity";
+    aow_sim_free(&sim);
+
+    map.unit_count = 3;
+    map.units[0].resource_id = FIRE_IMMUNE;
+    map.units[1].resource_id = HOLY_IMMUNE;
+    map.units[2].resource_id = LIVING;
+    map.structure_count = 1;
+    map.structures = aow_calloc(1, sizeof(*map.structures));
+    CHECK(map.structures);
+    map.structures[0] = (aow_map_structure_t){.kind = AOW_STRUCTURE_CITY,
+        .owner_player = 1, .x = 1, .y = 0, .walls = AOW_WALL_WOOD};
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1616, false));
+    sim.cities[0].wall_hp = 7;
+    sim.cities[0].named_enchantments = AOW_CITY_WALL_OF_FIRE;
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, &map));
+    attacker = &sim.units[0];
+    CHECK(attacker->immunities == 0);
+    /* Stand next to the central gate in the compact fallback layout. */
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){5, 6, 0};
+    const uint8_t gate = sim.battle.obstacle[5][5];
+    CHECK((gate & AOW_TC_OBS_GATE) && sim.battle.wall_hp_grid[5][5] == 7);
+    cmd = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK, .player = 0,
+        .actor_id = attacker->id, .target_id = AOW_SIM_NO_ID, .argument = 1};
+    for (int i = 0; i < 12; ++i) {
+        attacker->acted = false;
+        sim.battle.active_side = 0;
+        CHECK(aow_sim_exec_cmd(&sim, &cmd));
+        CHECK(attacker->hp == attacker->max_hp);
+        if (sim.battle.wall_hp_grid[5][5] == 0) {
+            sim.battle.wall_hp_grid[5][5] = 7;
+            sim.battle.obstacle[5][5] = gate;
+            sim.battle.wall_hp = 7;
+            sim.battle.wall_breached = false;
+        }
+    }
+
+    CHECK(aow_sim_spell_damage_type(&spells[1]) == AOW_DAMAGE_HOLY);
+    CHECK(aow_sim_spell_damage_type(&spells[2]) == AOW_DAMAGE_POISON);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Fireball", .sphere = AOW_SPHERE_FIRE}) == AOW_DAMAGE_FIRE);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Firestorm", .sphere = AOW_SPHERE_FIRE}) == AOW_DAMAGE_FIRE);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Death Storm", .sphere = AOW_SPHERE_DEATH}) == AOW_DAMAGE_DEATH);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Unholy Bolt", .sphere = AOW_SPHERE_DEATH}) == AOW_DAMAGE_DEATH);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Sacrifice", .sphere = AOW_SPHERE_DEATH}) == AOW_DAMAGE_DEATH);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Hailstorm", .sphere = AOW_SPHERE_WATER}) == AOW_DAMAGE_COLD);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Chain Lightning", .sphere = AOW_SPHERE_AIR}) == AOW_DAMAGE_LIGHTNING);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .description = "Wither", .sphere = AOW_SPHERE_DEATH}) == AOW_DAMAGE_DEATH);
+    CHECK(aow_sim_spell_damage_type(&(aow_spell_def_t){
+        .sphere = AOW_SPHERE_LIFE}) == AOW_DAMAGE_HOLY);
+    CHECK(aow_sim_spell_damage_type(NULL) == AOW_DAMAGE_MAGIC);
+
+    /* Separate the defenders so Holy Word only hits its chosen target. */
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){6, 6, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){8, 8, 0};
+    aow_sim_unit_t *immune = &sim.units[1];
+    defender = &sim.units[2];
+    CHECK(immune->immunities == 0);
+    sim.players[0].unlocked_spells.bits[0] |= 1u << 1;
+    cmd = (aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_CAST, .player = 0,
+        .combat_id = sim.battle.combat_id, .actor_id = attacker->id,
+        .target_id = immune->id, .value = spells[1].id};
+    for (int i = 0; i < 6; ++i) {
+        attacker->acted = false;
+        sim.battle.active_side = 0;
+        sim.players[0].mana = 100;
+        sim.players[0].casting_points = 100;
+        CHECK(aow_sim_exec_cmd(&sim, &cmd));
+        CHECK(immune->hp == immune->max_hp);
+    }
+    cmd.target_id = defender->id;
+    for (int i = 0; i < 16 && defender->hp == defender->max_hp; ++i) {
+        attacker->acted = false;
+        sim.battle.active_side = 0;
+        sim.players[0].mana = 100;
+        sim.players[0].casting_points = 100;
+        CHECK(aow_sim_exec_cmd(&sim, &cmd));
+    }
+    CHECK(defender->hp < defender->max_hp);
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+
+    enum { VISION_SIZE = 16, VISION_CELLS = VISION_SIZE * VISION_SIZE };
+    static const aow_hex_t origins[] = {
+        {0, 0}, {1, 0}, {0, 1}, {15, 0}, {14, 15}, {15, 15}, {6, 7}, {7, 6}, {8, 8}
+    };
+    make_map(&map, 1);
+    map.map_width = map.map_height = VISION_SIZE;
+    map.levels[0].width = map.levels[0].height = VISION_SIZE;
+    aow_free(map.levels[0].hexes);
+    map.levels[0].hexes = aow_calloc(VISION_CELLS, sizeof(*map.levels[0].hexes));
+    CHECK(map.levels[0].hexes);
+    for (size_t i = 0; i < VISION_CELLS; ++i) {
+        map.levels[0].hexes[i] = (aow_map_hex_t){.terrain_id = 1, .overlay_id = -1,
+            .road_id = -1, .structure_index = -1, .owner_id = -1};
+    }
+    map.unit_count = 1;
+    map.units[0] = (aow_map_unit_t){.resource_id = LIVING, .owner_player = 0};
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1616, false));
+    CHECK(sim.city_count == 0);
+    aow_sim_unit_t *u = &sim.units[0];
+    u->dark_vision = true;
+    u->true_sight = false;
+    uint32_t *fog = sim.players[0].fog;
+    uint8_t *shroud = sim.players[0].shroud.bits;
+    for (size_t i = 0; i < sizeof origins / sizeof origins[0]; ++i) {
+        u->x = origins[i].x;
+        u->y = origins[i].y;
+        for (int dark = 0; dark < 2; ++dark) {
+            sim.ngplus.modifiers = dark ? AOW_NGPLUS_ETERNAL_NIGHT : 0;
+            for (int v_lvl = 0; v_lvl <= (dark ? 4 : 2); ++v_lvl) {
+                u->vision = 4 + 2 * v_lvl;
+                int32_t radius = aow_unit_vision(v_lvl, u->level != 0, u->dark_vision,
+                                                 dark != 0, u->true_sight).main;
+                memset(fog, 0, VISION_CELLS * sizeof(*fog));
+                memset(shroud, 0xff, VISION_CELLS / 8u);
+                aow_sim_update_vision(&sim);
+                for (int ry = 0; ry < VISION_SIZE; ++ry) {
+                    for (int rx = 0; rx < VISION_SIZE; ++rx) {
+                        size_t idx = (size_t)ry * VISION_SIZE + (size_t)rx;
+                        bool expected = aow_hex_distance(origins[i], (aow_hex_t){rx, ry}) <= (uint64_t)radius &&
+                                        abs(rx - u->x) <= radius && abs(ry - u->y) <= radius;
+                        CHECK(fog[idx] == (expected ? 1u : 0u));
+                        CHECK(((shroud[idx >> 3] >> (idx & 7u)) & 1u) == (expected ? 0u : 1u));
+                    }
+                }
+            }
+        }
+    }
+    sim.ngplus.modifiers = 0;
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+    rules.units = orig_units;
+    rules.unit_count = orig_unit_count;
+    rules.lookup = orig_lookup;
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    rules.spells = orig_spells;
+    rules.spell_count = orig_spell_count;
+    aow_ruleset_free(&rules);
+}
+
 int main(void)
 
 {
+    test_track16_trait_precision_and_vision();
     test_track14_elemental_breath_and_ranged();
     test_track13_elemental_ability_sync();
     test_track12_combat_auras_and_abilities();

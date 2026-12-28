@@ -210,6 +210,8 @@ typedef struct {
     size_t stamped_count, stamped_cap;
     uint64_t baked_map_hash;
     uint64_t baked_city_hash;
+    uint64_t stamp_hash;
+    bool stamp_cache_valid;
     uint32_t baked_w, baked_h, baked_layers;
     const aow_ruleset_t *baked_rules;
     bool terrain_baked;

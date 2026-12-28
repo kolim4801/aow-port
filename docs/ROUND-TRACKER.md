@@ -714,7 +714,7 @@ rss_mb=86.676
 | Scaled Nearest Scanline LUT (`O01`–`O04`) | Pre-scanned horizontal DDA bounds `[x_begin, x_end)` once per blit and cached `sx_off[2048]` source byte offsets (`src/render/soft.c`) | Done |
 | Bilinear Column LUT & Bit-Exact Opaque Fast-Path (`O05`–`O08`) | Cached valid horizontal bilinear sample columns (`bl_col_t`) and replaced 3× 64-bit divisions with the bit-exact `(S + 32768u) >> 16` shift when all 4 corner alphas are 255 (`src/render/soft.c`) | Done |
 | Transition Early-Out & Dirty Tracking (`O09`–`O12`) | Skipped `DRAW_TRANSITIONS` on interior water/lava cells when `!hex->has_hextrans` and deferred `r->sw_dirty = true` until after early-out checks (`src/render/hex_render.c`) | Done |
-| Bit-Exact Equivalence Tests & Verification (`O13`–`O20`) | Added `test_soft_blit_fastpaths()` covering nearest and bilinear white, tinted, clipped, opaque, and mixed-alpha cases (`tests/test_l2_render.c`); verified Debug, Release, and quiet `aow-bench`; ASan+UBSan pending commit verification | In progress |
+| Bit-Exact Equivalence Tests & Verification (`O13`–`O20`) | Added `test_soft_blit_fastpaths()` covering nearest and bilinear white, tinted, clipped, opaque, and mixed-alpha cases (`tests/test_l2_render.c`); verified Debug, Release, and quiet `aow-bench`; ASan+UBSan verified | Done |
 
 ### Verification Matrix (`Track 15`)
 
@@ -736,3 +736,34 @@ rss_mb=86.664
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`11.04s`). All existing framebuffer hashes identical (100% bit-exact).
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`9.36s`).
 - **ASan+UBSan:** 123/123 built with **0 warnings**, `l2_render` (`0.99s`), `l3_sim` (`1.89s`), `l3_ui` (`10.23s`), and `l4_ai` (`3.51s`) passed with **0 errors and 0 leaks**.
+
+## Track 16 — Trait/Spell Parity Precision & Vision/Sync Fast Paths (`P01`–`P20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Trait & Spell Type Helpers (`P01`–`P04`) | Added pure `aow_sim_unit_is_undead()`, `aow_sim_unit_is_machine()`, and `aow_sim_spell_damage_type()` (`src/sim/aow_sim.h`, `src/sim/sim_world.c`), preventing `"Turn Undead"` / `"Repair Machine"` false positives and mapping Life-sphere / Pestilence / elemental keywords accurately | Done |
+| Combat, Status & Retaliation Parity (`P05`–`P10`) | Added `offensive_status_ability()` so `"Poison Immunity"` / `"Poison Protection"` never inflict Poison; gated melee Freeze on Cold Immunity; wired retail ranged/breath strings (`Flaming Arrow`, `Fire Cannon`, `Fire Musket`, `Hurl Fire Skull`, `Black Bolt`, `Gas Breath`, `Divine Breath`); routed `Wall of Fire`/`Wall of Thorns` retaliation, `Invoke Death`, `Turn Undead` (`AOW_DAMAGE_HOLY`), tactical spells, and strategic `AOW_SPELL_COMBAT` through `aow_sim_build_combatant()` / `aow_sim_spell_damage_type()` (`src/sim/sim_combat.c`, `src/sim/sim_turn.c`, `src/ai/ai_classic.c`, `src/ui/ui_tactical.c`) | Done |
+| Analytical Row-Major Vision (`P11`–`P13`) | Precomputed `level_offsets[AOW_MAP_MAX_LEVELS]` once per `aow_sim_update_vision()` and replaced per-cell `aow_hex_distance()` in `reveal()` with exact axial row bounds (`src/sim/sim_world.c`) | Done |
+| Strategic Sync Stamp Cache & Fast Fog Copy (`P14`–`P17`) | Added FNV-1a `stamp_hash` / `stamp_cache_valid` skip for unchanged cities/structures/event signs, exact 18-offset radius-2 city territory tables, and a tight single-index fog/shroud/overlay copy fast path (`src/ui/aow_ui.h`, `src/ui/ui_strategic.c`) | Done |
+| Regression Tests & Verification (`P18`–`P20`) | Added `test_track16_trait_precision_and_vision()` covering Priest/Engineer false positives, Poison Immunity, Wall of Fire + Fire Immunity, elemental spell damage types, and cell-for-cell analytical vision exactness across even/odd coordinates, edges, and Eternal Night radii (`tests/test_l3_sim.c`) | Done |
+
+### Verification Matrix (`Track 16`)
+
+```text
+soft_blit_1to1_mpix_s=508.494
+soft_blit_scaled_mpix_s=280.618
+soft_blit_bilinear_mpix_s=59.140
+soft_fill_opaque_mpix_s=17474.075
+soft_fill_alpha_mpix_s=535.380
+workload=scenario
+soft_text_ilb_us=2.326
+strategic_sync_us=42.008            (Track 15: 387.663, -89.2%, 9.2x faster)
+strategic_frame_us=5481.000         (Track 15: 5634.391, -2.7%, ~182.4 FPS)
+pathfind_us=4.101
+vision_us=12.411                    (Track 15: 61.757, -79.9%, 5.0x faster)
+rss_mb=86.707
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.71s`). All existing framebuffer hashes identical.
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`4.52s`).
+- **ASan+UBSan (`-O1`):** `l2_render` (`0.41s`), `l3_sim` (`0.34s`), `l3_ui` (`3.91s`), and `l4_ai` (`0.84s`) passed with **0 errors and 0 leaks**.
