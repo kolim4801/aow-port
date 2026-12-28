@@ -68,7 +68,9 @@ typedef enum {
 
 typedef enum {
     AOW_CURSOR_DEFAULT = 0, AOW_CURSOR_MOVE, AOW_CURSOR_ATTACK,
-    AOW_CURSOR_INSPECT, AOW_CURSOR_BLOCKED
+    AOW_CURSOR_INSPECT, AOW_CURSOR_BLOCKED, AOW_CURSOR_RANGED,
+    AOW_CURSOR_SPELL, AOW_CURSOR_MOVE_WATER, AOW_CURSOR_MOVE_FLY,
+    AOW_CURSOR_BLOCKED_WATER, AOW_CURSOR_BLOCKED_FLY
 } aow_ui_cursor_t;
 
 typedef struct {
@@ -372,6 +374,7 @@ struct aow_ui_session {
     char screenshot_path[512];
     aow_music_cue_t music_cue;
     bool has_music_cue;
+    const char *music_stem;
     char status[256], modal_message[256];
     uint64_t status_until_ms;
     struct { bool confirm_quit; } title;

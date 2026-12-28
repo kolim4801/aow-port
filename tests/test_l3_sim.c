@@ -2354,9 +2354,125 @@ static void test_track9_parity_closure(void)
     aow_sim_free(&sim); aow_ruleset_free(&rules); aow_map_free(&map);
 }
 
+static void test_track12_combat_auras_and_abilities(void)
+{
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    make_map(&map, 1);
+    map.unit_count = 4;
+    aow_free(map.units);
+    map.units = aow_calloc(4, sizeof(*map.units));
+    CHECK(map.units);
+    map.units[0] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 20, .mp = 20, .is_leader = true};
+    map.units[1] = (aow_map_unit_t){.owner_player = 0, .x = 0, .y = 0, .hp = 20, .mp = 20};
+    map.units[2] = (aow_map_unit_t){.owner_player = 1, .x = 1, .y = 0, .hp = 20, .mp = 20};
+    map.units[3] = (aow_map_unit_t){.owner_player = 1, .x = 1, .y = 0, .hp = 20, .mp = 20};
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    static const char *const ab_names[6] = {
+        "Leadership", "Cause Fear", "Invoke Death", "Self Destruct", "Undead", "Machine"
+    };
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    aow_ability_def_t custom_ab[6] = {0};
+    for (int i = 0; i < 6; ++i) { custom_ab[i].id = i; custom_ab[i].description = ab_names[i]; }
+    rules.abilities = custom_ab;
+    rules.ability_count = 6;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 99, false));
+    for (int i = 0; i < 4; ++i) {
+        aow_free(sim.units[i].abilities.bits);
+        sim.units[i].abilities.bits = aow_calloc(1, 1);
+        CHECK(sim.units[i].abilities.bits != NULL);
+        sim.units[i].abilities.bit_count = 8;
+        sim.units[i].max_hp = 20;
+        sim.units[i].hp = 20;
+        sim.units[i].stats = (aow_unit_stats_t){20, 20, 12, 5, 6, 0};
+    }
+    /* u0 has Leadership + Invoke Death + Self Destruct; u2 is living; u3 is Undead */
+    sim.units[0].abilities.bits[0] = (1u << 0) | (1u << 2) | (1u << 3);
+    sim.units[2].abilities.bits[0] = (1u << 1); /* Cause Fear */
+    sim.units[3].abilities.bits[0] = (1u << 4); /* Undead */
+    /* Test Leadership +10 / Cause Fear -20 morale aura shifts around 35 */
+    CHECK(aow_sim_combat_begin(&sim, 0, 1, NULL));
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){10, 11, 0};
+    sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){11, 11, 0};
+    /* Invoke Death must reject Undead target */
+    sim.battle.active_side = 0;
+    sim.units[0].acted = false;
+    CHECK(!aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = sim.units[3].id, .value = 9}));
+    /* Invoke Death kills low-resistance living enemy (bounded retry for 10% natural resist) */
+    for (int t = 0; t < 16 && sim.units[2].hp > 0; ++t) {
+        sim.battle.active_side = 0;
+        sim.units[0].acted = false;
+        CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+            .actor_id = sim.units[0].id, .target_id = sim.units[2].id, .value = 9}));
+    }
+    CHECK(sim.units[2].hp <= 0);
+    /* Self Destruct sets caster hp=0 and damages adjacent unit */
+    sim.battle.active_side = 0;
+    sim.units[0].acted = false;
+    sim.units[0].hp = 20;
+    sim.units[3].hp = 20;
+    sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+    sim.battle.attacker.positions[1] = (aow_sim_pos_t){9, 10, 0};
+    sim.battle.defender.positions[1] = (aow_sim_pos_t){11, 10, 0};
+    CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ABILITY, .player = 0,
+        .actor_id = sim.units[0].id, .target_id = AOW_SIM_NO_ID, .value = 10}));
+    CHECK(sim.units[0].hp == 0);
+    CHECK(sim.units[3].hp < 20);
+    /* Verify real build_combatant() aura detection, adjacency, and Undead fear immunity
+     * via deterministic 40-strike melee damage totals on identical RNG seeds. */
+    int32_t aura_totals[4] = {0};
+    for (int mode = 0; mode < 4; ++mode) {
+        /* 0: no adjacent aura (morale 35 -> def-1)
+         * 1: adjacent Leadership ally (morale 45 -> def)
+         * 2: adjacent Cause Fear enemy (morale 15 -> def-2)
+         * 3: Undead target + adjacent Cause Fear enemy (immune -> morale 35 -> def-1) */
+        sim.units[0].abilities.bits[0] = (mode == 2 || mode == 3) ? (1u << 1) : 0; /* Cause Fear on attacker */
+        sim.units[1].abilities.bits[0] = 0;
+        sim.units[2].abilities.bits[0] = (mode == 3) ? (1u << 4) : 0; /* Undead on target */
+        sim.units[3].abilities.bits[0] = (1u << 0); /* Leadership on target's ally */
+        sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0}; /* u0 */
+        sim.battle.attacker.positions[1] = (aow_sim_pos_t){3, 3, 0};   /* u1 out of range */
+        sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0}; /* u2 target */
+        /* Put u3 adjacent to u2 (11,11) only in mode 1; distant (15,15) otherwise */
+        sim.battle.defender.positions[1] = (mode == 1) ? (aow_sim_pos_t){11, 11, 0} : (aow_sim_pos_t){15, 15, 0};
+        sim.units[0].stats = (aow_unit_stats_t){100, 20, 5, 5, 8, 0};
+        sim.units[2].stats = (aow_unit_stats_t){100, 20, 5, 5, 8, 0};
+        sim.units[0].morale = 50;
+        sim.units[2].morale = 35; /* Poor threshold */
+        for (int trial = 0; trial < 40; ++trial) {
+            aow_rng_seed(&sim.rng, 4242u + (uint32_t)trial * 7919u);
+            sim.units[0].max_hp = 100; sim.units[0].hp = 100; sim.units[0].acted = false; sim.units[0].moved = false; sim.units[0].morale = 50; sim.units[0].tactical_status = 0; sim.units[0].xp = 0; sim.units[0].rank = 0;
+            sim.units[1].max_hp = 100; sim.units[1].hp = 100; sim.units[1].tactical_status = 0; sim.units[1].xp = 0; sim.units[1].rank = 0;
+            sim.units[2].max_hp = 100; sim.units[2].hp = 100; sim.units[2].acted = false; sim.units[2].guarding = false; sim.units[2].morale = 35; sim.units[2].tactical_status = 0; sim.units[2].xp = 0; sim.units[2].rank = 0;
+            sim.units[3].max_hp = 100; sim.units[3].hp = 100; sim.units[3].tactical_status = 0; sim.units[3].xp = 0; sim.units[3].rank = 0;
+            sim.battle.active_side = 0;
+            sim.battle.attacker.positions[0] = (aow_sim_pos_t){10, 10, 0};
+            sim.battle.defender.positions[0] = (aow_sim_pos_t){11, 10, 0};
+            CHECK(aow_sim_exec_cmd(&sim, &(aow_sim_cmd_t){.kind = AOW_CMD_TACTICAL_ATTACK, .player = 0,
+                .actor_id = sim.units[0].id, .target_id = sim.units[2].id}));
+            aura_totals[mode] += (100 - sim.units[2].hp);
+        }
+    }
+    CHECK(aura_totals[1] < aura_totals[0]); /* Leadership raises defense -> less damage taken */
+    CHECK(aura_totals[2] > aura_totals[0]); /* Cause Fear lowers defense -> more damage taken */
+    CHECK(aura_totals[3] == aura_totals[0]); /* Undead is immune to Cause Fear aura */
+    /* Restore rules and free */
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    aow_sim_free(&sim);
+    aow_ruleset_free(&rules);
+    aow_map_free(&map);
+}
+
 int main(void)
 
 {
+    test_track12_combat_auras_and_abilities();
     test_track9_parity_closure();
     test_retail_economy_upkeep_parity();
     test_simultaneous_turn_intercept();

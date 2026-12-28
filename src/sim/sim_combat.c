@@ -201,6 +201,63 @@ static aow_combatant_t build_combatant(const aow_sim_t *s, const aow_sim_unit_t 
         if (aow_sim_player_has_named_spell(s, &s->players[pi], "death mastery")) enemy_death_mastery = true;
     }
     if (enemy_life_mastery && is_undead) morale_mod -= 15;
+    if (s->battle.active) {
+        const aow_tactical_battle_t *bt = &s->battle;
+        unsigned u_side = 2;
+        aow_sim_pos_t u_pos = {0};
+        bool found_u = false;
+        for (unsigned sd = 0; sd < 2 && !found_u; ++sd) {
+            const aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX + 1];
+            unsigned rc = sd ? bt->defender_reinforcement_count : bt->attacker_reinforcement_count;
+            size_t tn = 0;
+            list[tn++] = sd ? &bt->defender : &bt->attacker;
+            for (unsigned ri = 0; ri < rc && ri < AOW_SIM_REINFORCEMENTS_MAX; ++ri)
+                list[tn++] = sd ? &bt->defender_reinforcements[ri] : &bt->attacker_reinforcements[ri];
+            for (size_t j = 0; j < tn && !found_u; ++j) {
+                for (unsigned i = 0; i < list[j]->unit_count; ++i) {
+                    if (list[j]->unit_ids[i] == u->id) {
+                        u_side = sd;
+                        u_pos = list[j]->positions[i];
+                        found_u = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (found_u) {
+            bool has_leadership = false, has_fear = false;
+            bool fear_immune = is_undead || ability(s, u, "fearless") ||
+                               ability(s, u, "machine") || ability(s, u, "mind immunity");
+            for (unsigned sd = 0; sd < 2; ++sd) {
+                const aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX + 1];
+                unsigned rc = sd ? bt->defender_reinforcement_count : bt->attacker_reinforcement_count;
+                size_t tn = 0;
+                list[tn++] = sd ? &bt->defender : &bt->attacker;
+                for (unsigned ri = 0; ri < rc && ri < AOW_SIM_REINFORCEMENTS_MAX; ++ri)
+                    list[tn++] = sd ? &bt->defender_reinforcements[ri] : &bt->attacker_reinforcements[ri];
+                for (size_t j = 0; j < tn; ++j) {
+                    for (unsigned i = 0; i < list[j]->unit_count; ++i) {
+                        uint32_t oid = list[j]->unit_ids[i];
+                        if (oid == u->id) continue;
+                        if (aow_hex_distance((aow_hex_t){u_pos.x, u_pos.y},
+                                             (aow_hex_t){list[j]->positions[i].x, list[j]->positions[i].y}) != 1u) continue;
+                        const aow_sim_unit_t *ov = NULL;
+                        for (size_t ui = 0; ui < s->unit_count; ++ui)
+                            if (s->units[ui].id == oid) { ov = &s->units[ui]; break; }
+                        if (!ov || ov->hp <= 0) continue;
+                        if (sd == u_side && !has_leadership &&
+                            (ability(s, ov, "leadership") || ability(s, ov, "command")))
+                            has_leadership = true;
+                        else if (sd != u_side && !fear_immune && !has_fear &&
+                                 ability(s, ov, "cause fear"))
+                            has_fear = true;
+                    }
+                }
+            }
+            if (has_leadership) morale_mod += 10;
+            if (has_fear) morale_mod -= 20;
+        }
+    }
     int morale = aow_unit_morale(u->morale, morale_mod, 0, false);
     int mod = morale <= 20 ? -2 : morale <= 40 ? -1 : 0;
     aow_unit_stats_t rb = aow_combat_rank_bonuses((int32_t)u->rank);
@@ -1692,6 +1749,57 @@ bool aow_sim_combat_step(aow_sim_t *s, const aow_sim_cmd_t *cmd)
             if(!ability(s,a,"breath") || !d || d->hp<=0 || as==ds) return false;
             aow_combatant_t ac=build_combatant(s,a,a->guarding,a->moved);
             if(!run_breath_cone(s,b,a,ds,&ac,*ap,*dp,&value)) return false;
+            break;
+        }
+        case 9: { /* Invoke Death */
+            if(!ability(s,a,"invoke death") || !d || d->hp<=0 || as==ds) return false;
+            if(aow_hex_distance(hex(*ap),hex(*dp))>3u) return false;
+            if(ability(s,d,"undead") || ability(s,d,"machine") ||
+               ability(s,d,"death immunity") || ability(s,d,"magic immunity")) return false;
+            aow_combatant_t dc=build_combatant(s,d,d->guarding,false);
+            if(!aow_combat_spell_resisted(&s->rng,clamp_int32((int64_t)a->stats.attack+2),dc.stats.resistance)) {
+                value=aow_combat_apply_damage(&d->hp,d->hp);
+                award(s,a,20);
+            } else value=0;
+            break;
+        }
+        case 10: { /* Self Destruct */
+            if(!ability(s,a,"self destruct")) return false;
+            int64_t total=0;
+            int32_t dmg=clamp_int32((int64_t)a->stats.damage+6);
+            int32_t atk=clamp_int32((int64_t)a->stats.attack+2);
+            /* Snapshot all adjacent victims before applying damage so blast order
+             * cannot remove Leadership/Cause Fear auras from later victims. */
+            aow_sim_unit_t *victims[16];
+            aow_combatant_t vcomb[16];
+            unsigned vsides[16];
+            size_t vn=0;
+            for(unsigned sd=0;sd<2;++sd) {
+                aow_tactical_stack_t *list[AOW_SIM_REINFORCEMENTS_MAX+1];
+                size_t tn=team(b,sd,list);
+                for(size_t j=0;j<tn;++j) for(unsigned i=0;i<list[j]->unit_count;++i) {
+                    aow_sim_unit_t *v=unit(s,list[j]->unit_ids[i]);
+                    if(!v || v==a || v->hp<=0) continue;
+                    if(aow_hex_distance(hex(*ap),hex(list[j]->positions[i]))>1u) continue;
+                    if(vn<sizeof(victims)/sizeof(victims[0])) {
+                        victims[vn]=v;
+                        vcomb[vn]=build_combatant(s,v,v->guarding,false);
+                        vsides[vn]=sd;
+                        ++vn;
+                    }
+                }
+            }
+            for(size_t vi=0;vi<vn;++vi) {
+                aow_sim_unit_t *v=victims[vi];
+                const aow_combatant_t *vc=&vcomb[vi];
+                int hit=aow_combat_roll_damage(&s->rng,dmg,atk,vc->stats.defense,AOW_DAMAGE_FIRE,
+                                               vc->immunities,vc->protections,vc->weaknesses);
+                int applied=aow_combat_apply_damage(&v->hp,hit);
+                total+=applied;
+                if(vsides[vi]!=as && applied>0) award(s,a,v->hp<=0?20:5);
+            }
+            a->hp=0;
+            value=clamp_int32(total);
             break;
         }
         default: return false;

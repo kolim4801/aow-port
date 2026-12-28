@@ -256,7 +256,8 @@ bool aow_ui_draw_asset_slot(aow_ui_ctx_t *ctx, aow_ui_asset_t *asset, uint32_t s
 
 bool aow_ui_draw_cursor(aow_ui_ctx_t *ctx, aow_ui_asset_t *cursors, aow_ui_cursor_t cursor)
 {
-    static const uint32_t slots[] = {0, 34, 41, 57, 62};
+    /* Retail Images/Cursors.ilb slots (49x49/56x55 centered hotspot) */
+    static const uint32_t slots[] = {0, 64, 50, 62, 65, 80, 52, 66, 68, 67, 69};
     if (!paint(ctx) || !ctx->mouse_valid || !cursors || !cursors->loaded) return false;
     uint32_t index = (unsigned)cursor < sizeof slots / sizeof slots[0] ? slots[cursor] : 0;
     char prefix[80];
@@ -268,8 +269,8 @@ bool aow_ui_draw_cursor(aow_ui_ctx_t *ctx, aow_ui_asset_t *cursors, aow_ui_curso
     }
     if (!sp) return false;
     const aow_ilb_slot_t *slot = aow_ilb_resolve_slot(&cursors->library, index);
-    int x = index ? (int)sp->surface.width / 2 : 8;
-    int y = index ? (int)sp->surface.height / 2 : 8;
+    int x = (int)sp->surface.width / 2;
+    int y = (int)sp->surface.height / 2;
     if (slot && (slot->image.shift_x || slot->image.shift_y)) {
         x = slot->image.shift_x;
         y = slot->image.shift_y;

@@ -1044,8 +1044,30 @@ static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint
             ui->move_anim_active = true;
         }
         if (kind==AOW_CMD_END_TURN) aow_ui_session_play_ui_sfx(s,"Sfx/Events/NEWTURN.WAV");
-        else if (kind==AOW_CMD_MOVE_STACK || kind==AOW_CMD_ENTER_CAVE)
-            aow_ui_session_play_ui_sfx(s,"Sfx/Moves/FStep1.wav");
+        else if (kind==AOW_CMD_MOVE_STACK || kind==AOW_CMD_ENTER_CAVE) {
+            const char *msfx="Sfx/Moves/FStep1.wav";
+            aow_ui_strategic_state_t *st_ui=&s->strategic;
+            const aow_sim_stack_t *moved_st=strategic_stack(s,st_ui->stack_id);
+            if (moved_st) {
+                uint8_t caps=aow_sim_stack_capabilities(&s->sim,moved_st);
+                const aow_sim_unit_t *lead=strategic_lead(s,moved_st);
+                const aow_unit_def_t *ldef=lead && s->has_rules?strategic_unit_def(&s->rules,lead):NULL;
+                const char *lname=ldef && ldef->name?ldef->name:"";
+                bool on_water=false;
+                if ((unsigned)moved_st->level<AOW_LAYER_COUNT && st_ui->map.layers[moved_st->level] &&
+                    moved_st->x>=0 && moved_st->y>=0 &&
+                    (uint32_t)moved_st->x<st_ui->map.width && (uint32_t)moved_st->y<st_ui->map.height) {
+                    on_water=st_ui->map.layers[moved_st->level][(size_t)moved_st->y*st_ui->map.width+(size_t)moved_st->x].terrain==AOW_TERRAIN_WATER;
+                }
+                if (caps & AOW_MOVE_FLY) msfx="Sfx/Moves/Wing1.WAV";
+                else if (on_water && (caps & AOW_MOVE_SWIM)) msfx="Sfx/Moves/M_Swim1.WAV";
+                else if (strstr(lname,"Horse") || strstr(lname,"Cavalry") || strstr(lname,"Knight") ||
+                         strstr(lname,"Rider") || strstr(lname,"Centaur") || strstr(lname,"Unicorn"))
+                    msfx="Sfx/Moves/Horse1.WAV";
+            }
+            if (s->vfs && !aow_vfs_exists(s->vfs,msfx)) msfx="Sfx/Moves/FStep1.wav";
+            aow_ui_session_play_ui_sfx(s,msfx);
+        }
     }
 }
 
@@ -2591,10 +2613,14 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
                 else if (friendly) cursor = AOW_CURSOR_INSPECT;
                 else {
                     uint8_t caps = selected ? aow_sim_stack_capabilities(&s->sim, stack) : 0;
-                    if (selected && cell->terrain == AOW_TERRAIN_WATER &&
-                        !(caps & (AOW_MOVE_SWIM | AOW_MOVE_FLY))) cursor = AOW_CURSOR_BLOCKED;
-                    else if (selected) cursor = AOW_CURSOR_MOVE;
-            }
+                    if (selected && cell->terrain == AOW_TERRAIN_WATER) {
+                        if (caps & AOW_MOVE_FLY) cursor = AOW_CURSOR_MOVE_FLY;
+                        else if (caps & AOW_MOVE_SWIM) cursor = AOW_CURSOR_MOVE_WATER;
+                        else cursor = AOW_CURSOR_BLOCKED_WATER;
+                    } else if (selected) {
+                        cursor = (caps & AOW_MOVE_FLY) ? AOW_CURSOR_MOVE_FLY : AOW_CURSOR_MOVE;
+                    }
+                }
             }
         }
         (void)aow_ui_draw_cursor(u, &s->assets[AOW_UI_ASSET_CURSORS], cursor);
@@ -2658,8 +2684,35 @@ static bool detail_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_
     if (kind==AOW_CMD_CAST_STRATEGIC_SPELL && !strategic_stack(s,s->strategic.stack_id))
         cmd.destination.level=-1;
     bool ok=aow_sim_exec_cmd(&s->sim,&cmd);
-    if (ok && kind==AOW_CMD_CAST_STRATEGIC_SPELL) aow_ui_session_play_ui_sfx(s,"Sfx/Attack/Magic01.WAV");
-    else if (ok && (kind==AOW_CMD_CITY_UPGRADE || kind==AOW_CMD_CITY_SET_PRODUCTION))
+    if (ok && kind==AOW_CMD_CAST_STRATEGIC_SPELL) {
+        const char *sfx="Sfx/Attack/Magic01.WAV";
+        if (argument==2 || argument>=100) {
+            sfx="Sfx/Attack/SpellWard.wav";
+        } else if (s->has_rules) {
+            const aow_spell_def_t *sp=aow_ruleset_find_spell(&s->rules,value);
+            if (sp) {
+                const char *sn=sp->description?sp->description:"";
+                if (strstr(sn,"Anarchy") || strstr(sn,"anarchy") || strstr(sn,"Chaos")) sfx="Sfx/Attack/MAnarchy.WAV";
+                else if (strstr(sn,"Decay") || strstr(sn,"decay")) sfx="Sfx/Attack/MDecay.wav";
+                else if (strstr(sn,"Summon") || strstr(sn,"summon") || strstr(sn,"Call")) sfx="Sfx/Attack/CallHero.wav";
+                else switch (sp->sphere) {
+                case 0: sfx="Sfx/Attack/EnchP01.WAV"; break;
+                case 1: case 4: sfx="Sfx/Attack/m_Air.wav"; break;
+                case 2: sfx="Sfx/Attack/m_Death.wav"; break;
+                case 3: sfx="Sfx/Attack/m_Earth.wav"; break;
+                case 5: sfx="Sfx/Attack/m_Fire.wav"; break;
+                case 6: sfx="Sfx/Attack/m_Water.WAV"; break;
+                default: break;
+                }
+            }
+        }
+        if (s->vfs && !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Attack/Magic01.WAV";
+        aow_ui_session_play_ui_sfx(s,sfx);
+    } else if (ok && kind==AOW_CMD_SET_RESEARCH) {
+        const char *sfx="Sfx/Events/Mana.WAV";
+        if (s->vfs && !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Int/Pagef1.WAV";
+        aow_ui_session_play_ui_sfx(s,sfx);
+    } else if (ok && (kind==AOW_CMD_CITY_UPGRADE || kind==AOW_CMD_CITY_SET_PRODUCTION))
         aow_ui_session_play_ui_sfx(s,"Sfx/Events/Gold.WAV");
     return ok;
 }

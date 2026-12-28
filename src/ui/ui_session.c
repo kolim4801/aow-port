@@ -279,6 +279,45 @@ done:
     return ok;
 }
 
+static bool race_name_has_ci(const char *name, const char *needle)
+{
+    if (!name || !needle || !*needle) return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = name; *p; ++p) {
+        size_t i = 0;
+        while (i < nlen && p[i] && SDL_tolower((unsigned char)p[i]) == SDL_tolower((unsigned char)needle[i])) ++i;
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static const char *pick_strategic_music_stem(const aow_ui_session_t *s, aow_music_cue_t cue)
+{
+    if (!s || !s->has_sim || !s->has_rules) return NULL;
+    if (cue != AOW_MUSIC_CUE_STRATEGIC_PEACE && cue != AOW_MUSIC_CUE_STRATEGIC_TENSION) return NULL;
+    const aow_sim_player_t *p = NULL;
+    for (size_t i = 0; i < s->sim.player_count; ++i)
+        if (s->sim.players[i].id == s->sim.active_player) { p = &s->sim.players[i]; break; }
+    if (!p) return NULL;
+    const char *rname = NULL;
+    for (size_t i = 0; i < s->rules.race_count; ++i)
+        if (s->rules.races[i].resource.id == p->race_id) { rname = s->rules.races[i].name; break; }
+    if (!rname) return NULL;
+    if (cue == AOW_MUSIC_CUE_STRATEGIC_TENSION) {
+        if (race_name_has_ci(rname, "undead")) return "MACABRE";
+        if (race_name_has_ci(rname, "dwarf")) return "MOUNTAIN";
+        return NULL;
+    }
+    if (race_name_has_ci(rname, "elf")) return "HEARTWOO";
+    if (race_name_has_ci(rname, "dwarf")) return "CARVED";
+    if (race_name_has_ci(rname, "halfling")) return "REMARCH";
+    if (race_name_has_ci(rname, "highmen") || race_name_has_ci(rname, "high men")) return "HIGHMEN";
+    if (race_name_has_ci(rname, "frostling")) return "SNOWSCAP";
+    if (race_name_has_ci(rname, "azrac") || race_name_has_ci(rname, "desert")) return "MIRAGES";
+    if (race_name_has_ci(rname, "undead")) return "MACABRE";
+    return NULL;
+}
+
 void aow_ui_session_sync_music_cue(aow_ui_session_t *s)
 {
     if (!s || s->intro_active) return;
@@ -288,9 +327,14 @@ void aow_ui_session_sync_music_cue(aow_ui_session_t *s)
         s->intro_music_pending = false;
     }
     aow_music_cue_t cue = screen_music_cue(s, s->screen);
-    if (s->audio && (!s->has_music_cue || s->music_cue != cue)) {
-        (void)aow_audio_play_music_cue(s->audio, cue, 0, 0.5f);
+    const char *stem = pick_strategic_music_stem(s, cue);
+    bool stem_changed = ((s->music_stem == NULL) != (stem == NULL)) ||
+                        (stem && s->music_stem && strcmp(s->music_stem, stem) != 0);
+    if (s->audio && (!s->has_music_cue || s->music_cue != cue || stem_changed)) {
+        if (!stem || !aow_audio_play_music_track(s->audio, stem, 0.5f, true))
+            (void)aow_audio_play_music_cue(s->audio, cue, 0, 0.5f);
         s->music_cue = cue;
+        s->music_stem = stem;
         s->has_music_cue = true;
     }
 }

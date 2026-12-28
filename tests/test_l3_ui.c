@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #define _POSIX_C_SOURCE 200809L
 #include "ui/aow_ui.h"
+#include "ui/ui_video.h"
 #include "platform/aow_platform.h"
 #include <SDL.h>
 #include <math.h>
@@ -829,6 +830,51 @@ static bool test_gapfix_ui_and_economy(aow_ui_session_t *s)
     CHECK(aow_ui_session_render(s));
     aow_ui_session_set_screen(s, AOW_SCREEN_HERO);
     CHECK(aow_ui_session_render(s));
+    /* Track 12: verify new retail cursor enum values render cleanly */
+    aow_ui_ctx_begin(&s->ui, &s->renderer, 100, NULL);
+    s->ui.drawing = true;
+    s->ui.mouse_valid = true;
+    s->ui.mouse_x = 120;
+    s->ui.mouse_y = 120;
+    CHECK(aow_ui_draw_cursor(&s->ui, &s->assets[AOW_UI_ASSET_CURSORS], AOW_CURSOR_RANGED));
+    CHECK(aow_ui_draw_cursor(&s->ui, &s->assets[AOW_UI_ASSET_CURSORS], AOW_CURSOR_SPELL));
+    CHECK(aow_ui_draw_cursor(&s->ui, &s->assets[AOW_UI_ASSET_CURSORS], AOW_CURSOR_MOVE_WATER));
+    CHECK(aow_ui_draw_cursor(&s->ui, &s->assets[AOW_UI_ASSET_CURSORS], AOW_CURSOR_MOVE_FLY));
+    /* Track 12: verify retail Images/Scenes/Intro.avi decode (memory kept alive until close) */
+    if (s->vfs && aow_ui_video_available() && aow_vfs_exists(s->vfs, "Images/Scenes/Intro.avi")) {
+        uint8_t *avi = NULL;
+        size_t avi_sz = 0;
+        CHECK(aow_vfs_read_file(s->vfs, "Images/Scenes/Intro.avi", 128u * 1024u * 1024u, &avi, &avi_sz, NULL));
+        aow_ui_video_t *vid = aow_ui_video_open_memory_ex(avi, avi_sz, false);
+        CHECK(vid != NULL);
+        aow_surface_t fb = {0};
+        CHECK(aow_soft_create(&fb, 320, 240));
+        aow_soft_clear(&fb, (aow_color_t){0, 0, 0, 255});
+        int frames_ok = 0;
+        uint32_t distinct_frames = 0;
+        uint64_t prev_hash = 0;
+        for (int f = 0; f < 5; ++f) {
+            if (aow_ui_video_step(vid, 1.0 / 15.0, &fb)) {
+                ++frames_ok;
+                uint64_t h = 1469598103934665603ULL;
+                for (size_t pi = 0; pi < (size_t)fb.width * (size_t)fb.height * 4u; ++pi)
+                    h = (h ^ fb.rgba[pi]) * 1099511628211ULL;
+                if (f == 0 || h != prev_hash) ++distinct_frames;
+                prev_hash = h;
+            }
+        }
+        CHECK(!aow_ui_video_failed(vid));
+        CHECK(frames_ok == 5);
+        CHECK(distinct_frames >= 2);
+        uint32_t non_black = 0;
+        for (size_t pi = 0; pi < (size_t)fb.width * (size_t)fb.height; ++pi)
+            if ((fb.rgba[pi * 4] | fb.rgba[pi * 4 + 1] | fb.rgba[pi * 4 + 2]) != 0) ++non_black;
+        CHECK(non_black > 0);
+        aow_ui_video_drop_audio(vid);
+        aow_ui_video_close(vid);
+        aow_soft_destroy(&fb);
+        aow_free(avi);
+    }
     return true;
 }
 

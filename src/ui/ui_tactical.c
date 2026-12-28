@@ -297,6 +297,82 @@ static void spawn_fx(aow_ui_tactical_state_t *t, aow_ui_tc_fx_kind_t kind,
     t->fx[slot]=(aow_ui_tactical_fx_t){col,row,fc,fr,val,0,max_frames,kind,true};
 }
 
+static bool actor_has_ability_ci(const aow_ui_session_t *s, const aow_sim_unit_t *u, const char *needle);
+
+static const char *pick_sfx_vfs(const aow_ui_session_t *s, const char *path, const char *fallback)
+{
+    if (s && s->vfs && path && aow_vfs_exists(s->vfs, path)) return path;
+    return fallback;
+}
+
+static const char *pick_unit_move_sfx(const aow_ui_session_t *s, const aow_sim_unit_t *u)
+{
+    const aow_unit_def_t *def = s && s->has_rules && u ? unit_def(&s->rules, u) : NULL;
+    const char *n = def && def->name ? def->name : "";
+    if ((u && actor_has_ability_ci(s, u, "machine")) || text_contains_ci(n, "catapult") ||
+        text_contains_ci(n, "ballista") || text_contains_ci(n, "cannon") || text_contains_ci(n, "battering ram") ||
+        text_contains_ci(n, "wagon") || text_contains_ci(n, "chariot"))
+        return pick_sfx_vfs(s, "Sfx/Moves/HvyWh1.WAV", "Sfx/Moves/FStep1.wav");
+    if (text_contains_ci(n, "fairy") || text_contains_ci(n, "sprite") || text_contains_ci(n, "pixie"))
+        return pick_sfx_vfs(s, "Sfx/Moves/Flutter.WAV",
+                            pick_sfx_vfs(s, "Sfx/Moves/Wing1.WAV", "Sfx/Moves/FStep1.wav"));
+    if ((u && actor_has_ability_ci(s, u, "fly")) || text_contains_ci(n, "winged") ||
+        text_contains_ci(n, "dragon") || text_contains_ci(n, "bird") || text_contains_ci(n, "wyvern") ||
+        text_contains_ci(n, "giant bat") || text_contains_ci(n, "vampire bat") ||
+        text_contains_ci(n, "eagle") || text_contains_ci(n, "griffin") || text_contains_ci(n, "air "))
+        return pick_sfx_vfs(s, "Sfx/Moves/Wing1.WAV", "Sfx/Moves/FStep1.wav");
+    if ((u && actor_has_ability_ci(s, u, "swim")) || text_contains_ci(n, "ship") ||
+        text_contains_ci(n, "merman") || text_contains_ci(n, "kraken") || text_contains_ci(n, "octopus") ||
+        text_contains_ci(n, "water"))
+        return pick_sfx_vfs(s, "Sfx/Moves/M_Swim1.WAV", "Sfx/Moves/FStep1.wav");
+    if (text_contains_ci(n, "horse") || text_contains_ci(n, "cavalry") || text_contains_ci(n, "knight") ||
+        text_contains_ci(n, "centaur") || text_contains_ci(n, "unicorn") || text_contains_ci(n, "rider"))
+        return pick_sfx_vfs(s, "Sfx/Moves/Horse1.WAV", "Sfx/Moves/FStep1.wav");
+    if (text_contains_ci(n, "spider") || text_contains_ci(n, "insect") || text_contains_ci(n, "scarab") ||
+        text_contains_ci(n, "beetle"))
+        return pick_sfx_vfs(s, "Sfx/Moves/Insect1.WAV", "Sfx/Moves/FStep1.wav");
+    if (text_contains_ci(n, "slime") || text_contains_ci(n, "ooze") || text_contains_ci(n, "blob"))
+        return pick_sfx_vfs(s, "Sfx/Moves/SlimeS1.WAV", "Sfx/Moves/FStep1.wav");
+    if (text_contains_ci(n, "crawl") || text_contains_ci(n, "snake") || text_contains_ci(n, "worm"))
+        return pick_sfx_vfs(s, "Sfx/Moves/Crawl1.WAV", "Sfx/Moves/FStep1.wav");
+    return "Sfx/Moves/FStep1.wav";
+}
+
+static const char *pick_unit_hit_death_sfx(const aow_ui_session_t *s, const aow_sim_unit_t *u, bool died)
+{
+    const aow_unit_def_t *def = s && s->has_rules && u ? unit_def(&s->rules, u) : NULL;
+    const char *n = def && def->name ? def->name : "";
+    if ((u && actor_has_ability_ci(s, u, "undead")) || text_contains_ci(n, "undead") ||
+        text_contains_ci(n, "skeleton") || text_contains_ci(n, "zombie") || text_contains_ci(n, "wraith") ||
+        text_contains_ci(n, "lich") || text_contains_ci(n, "vampire") || text_contains_ci(n, "ghost"))
+        return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/D_Undead.WAV" : "Sfx/Hit_Death/H_Undead.WAV",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    if (text_contains_ci(n, "horse") || text_contains_ci(n, "cavalry") || text_contains_ci(n, "knight") ||
+        text_contains_ci(n, "centaur") || text_contains_ci(n, "unicorn"))
+        return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/HorseDie.WAV" : "Sfx/Hit_Death/HorseHit.WAV",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    if (text_contains_ci(n, "elephant") || text_contains_ci(n, "mammoth"))
+        return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/ElepDie.WAV" : "Sfx/Hit_Death/ElepHit.WAV",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    if (text_contains_ci(n, "bird") || text_contains_ci(n, "eagle") || text_contains_ci(n, "hawk") ||
+        text_contains_ci(n, "griffin") || text_contains_ci(n, "harpy") || text_contains_ci(n, "dragon") ||
+        text_contains_ci(n, "wyvern"))
+        return pick_sfx_vfs(s, "Sfx/Hit_Death/BirdScr.WAV",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    if (text_contains_ci(n, "wolf") || text_contains_ci(n, "hound") || text_contains_ci(n, "warg"))
+        return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/D_Wolf.WAV" : "Sfx/Hit_Death/H_Wolf.WAV",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    if ((u && actor_has_ability_ci(s, u, "machine")) || text_contains_ci(n, "catapult") ||
+        text_contains_ci(n, "ballista") || text_contains_ci(n, "cannon") || text_contains_ci(n, "ram") ||
+        text_contains_ci(n, "golem"))
+        return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/D_WoodLG.WAV" : "Sfx/Hit_Death/H_ping.wav",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    if (text_contains_ci(n, "slime") || text_contains_ci(n, "ooze"))
+        return pick_sfx_vfs(s, died ? "Sfx/Hit_Death/Splat.wav" : "Sfx/Hit_Death/H_Slijm.WAV",
+                            died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV");
+    return died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV";
+}
+
 static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b,
                       const field_t *field)
 {
@@ -392,7 +468,11 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
                 t->dying[dslot].frames=18;
             }
             if (!heal && (e->value>0 || e->event==AOW_CMD_TACTICAL_ATTACK) && !later_hit)
-                aow_ui_session_play_ui_sfx(s,"Sfx/Hit_Death/D_Norm1.WAV");
+                aow_ui_session_play_ui_sfx(s,pick_unit_hit_death_sfx(s,d->unit,true));
+        } else if (d && !heal && e->value>0) {
+            aow_ui_session_play_ui_sfx(s,pick_unit_hit_death_sfx(s,d->unit,false));
+        } else if (!heal && e->event==AOW_CMD_TACTICAL_ATTACK && e->value==0) {
+            aow_ui_session_play_ui_sfx(s,pick_sfx_vfs(s,"Sfx/Attack/A_Miss1.WAV","Sfx/Attack/A_Sword1.WAV"));
         }
     }
     t->last_log_count=b->log_count;
@@ -720,24 +800,61 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
             aow_camera_hex_to_world(&s->renderer.camera,pos.x,pos.y,
                                     &s->tactical.move_to_x,&s->tactical.move_to_y);
             s->tactical.move_t=0.0f; s->tactical.move_active=true;
-            aow_ui_session_play_ui_sfx(s,"Sfx/Moves/FStep1.wav");
+            aow_ui_session_play_ui_sfx(s,pick_unit_move_sfx(s,actor));
         }
         else if (kind==AOW_CMD_TACTICAL_ATTACK) {
-            if (!argument) for (int i=0;i<field->count;i++) if (field->roster[i].unit->id==target && distance_to(field->actor,field->roster[i].pos.x,field->roster[i].pos.y)==1) {
-                double x,y,tx,ty;
-                aow_camera_hex_to_world(&s->renderer.camera,field->actor->pos.x,field->actor->pos.y,&x,&y);
-                aow_camera_hex_to_world(&s->renderer.camera,field->roster[i].pos.x,field->roster[i].pos.y,&tx,&ty);
-                double length=sqrt((tx-x)*(tx-x)+(ty-y)*(ty-y));
-                if (length>0) { s->tactical.lunge_unit_id=actor->id; s->tactical.lunge_dx=(float)((tx-x)/length*0.35*s->renderer.camera.hex_w); s->tactical.lunge_dy=(float)((ty-y)/length*0.35*s->renderer.camera.hex_w); s->tactical.lunge_frames=8; }
+            bool is_ranged=(argument==1);
+            if (!argument) for (int i=0;i<field->count;i++) if (field->roster[i].unit->id==target) {
+                int dist=distance_to(field->actor,field->roster[i].pos.x,field->roster[i].pos.y);
+                if (dist>1) is_ranged=true;
+                else {
+                    double x,y,tx,ty;
+                    aow_camera_hex_to_world(&s->renderer.camera,field->actor->pos.x,field->actor->pos.y,&x,&y);
+                    aow_camera_hex_to_world(&s->renderer.camera,field->roster[i].pos.x,field->roster[i].pos.y,&tx,&ty);
+                    double length=sqrt((tx-x)*(tx-x)+(ty-y)*(ty-y));
+                    if (length>0) { s->tactical.lunge_unit_id=actor->id; s->tactical.lunge_dx=(float)((tx-x)/length*0.35*s->renderer.camera.hex_w); s->tactical.lunge_dy=(float)((ty-y)/length*0.35*s->renderer.camera.hex_w); s->tactical.lunge_frames=8; }
+                }
                 break;
             }
-            const char *sfx=argument ? "Sfx/Attack/Arrow01.WAV" : "Sfx/Attack/A_Sword1.WAV";
-            if (argument==1 || argument==3) {
-                if (s->vfs && aow_vfs_exists(s->vfs,"Sfx/Attack/Catapult.WAV")) sfx="Sfx/Attack/Catapult.WAV";
+            const aow_unit_def_t *adef=s->has_rules?unit_def(&s->rules,actor):NULL;
+            const char *aname=adef && adef->name?adef->name:"";
+            const char *sfx="Sfx/Attack/A_Sword1.WAV";
+            if (argument==2) {
+                sfx=pick_sfx_vfs(s,"Sfx/Attack/DBreath.WAV","Sfx/Attack/Firebs.WAV");
+            } else if (argument==1 || argument==3) {
+                if (text_contains_ci(aname,"ballista")) sfx=pick_sfx_vfs(s,"Sfx/Attack/Ballista.WAV",pick_sfx_vfs(s,"Sfx/Attack/Arrow01.WAV","Sfx/Attack/A_Sword1.WAV"));
+                else if (text_contains_ci(aname,"cannon")) sfx=pick_sfx_vfs(s,"Sfx/Attack/Cannon.WAV",pick_sfx_vfs(s,"Sfx/Attack/Catapult.WAV","Sfx/Attack/A_Sword1.WAV"));
+                else if (s->vfs && aow_vfs_exists(s->vfs,"Sfx/Attack/Catapult.WAV")) sfx="Sfx/Attack/Catapult.WAV";
                 else if (s->vfs && aow_vfs_exists(s->vfs,"Sfx/Attack/Cannon.WAV")) sfx="Sfx/Attack/Cannon.WAV";
-                else sfx="Sfx/Attack/A_Sword1.WAV";
+            } else if (is_ranged) {
+                if (text_contains_ci(aname,"musket") || text_contains_ci(aname,"gun")) sfx=pick_sfx_vfs(s,"Sfx/Attack/Musket1.WAV","Sfx/Attack/Arrow01.WAV");
+                else if (text_contains_ci(aname,"sling")) sfx=pick_sfx_vfs(s,"Sfx/Attack/Sling.WAV","Sfx/Attack/Arrow01.WAV");
+                else if (text_contains_ci(aname,"ballista")) sfx=pick_sfx_vfs(s,"Sfx/Attack/Ballista.WAV","Sfx/Attack/Arrow01.WAV");
+                else if (text_contains_ci(aname,"cannon")) sfx=pick_sfx_vfs(s,"Sfx/Attack/Cannon.WAV","Sfx/Attack/Arrow01.WAV");
+                else sfx="Sfx/Attack/Arrow01.WAV";
+            } else if (actor->moved && actor_has_ability_ci(s,actor,"charge")) {
+                sfx=pick_sfx_vfs(s,"Sfx/Attack/Charge.WAV","Sfx/Attack/A_Sword1.WAV");
+            } else if (text_contains_ci(aname,"claw") || text_contains_ci(aname,"beast") ||
+                       text_contains_ci(aname,"wolf") || text_contains_ci(aname,"bear") ||
+                       text_contains_ci(aname,"dragon") || text_contains_ci(aname,"monster")) {
+                sfx=pick_sfx_vfs(s,"Sfx/Attack/A_Claw1.WAV","Sfx/Attack/A_Sword1.WAV");
+            } else if (text_contains_ci(aname,"fist") || text_contains_ci(aname,"punch") ||
+                       text_contains_ci(aname,"monk")) {
+                sfx=pick_sfx_vfs(s,"Sfx/Attack/A_Punch1.WAV","Sfx/Attack/A_Sword1.WAV");
             }
             aow_ui_session_play_ui_sfx(s,sfx);
+        } else if (kind==AOW_CMD_TACTICAL_ABILITY) {
+            const char *sfx="Sfx/Attack/Magic01.WAV";
+            switch (argument) {
+            case 0: case 6: sfx="Sfx/Attack/EnchP01.WAV"; break;
+            case 1: sfx="Sfx/Attack/Seduce.WAV"; break;
+            case 5: sfx="Sfx/Attack/TurnUnd.WAV"; break;
+            case 8: sfx="Sfx/Attack/DBreath.WAV"; break;
+            case 9: sfx="Sfx/Attack/m_Death.wav"; break;
+            case 10: sfx="Sfx/Attack/Explod1.wav"; break;
+            default: break;
+            }
+            aow_ui_session_play_ui_sfx(s,pick_sfx_vfs(s,sfx,"Sfx/Attack/Magic01.WAV"));
         } else if (kind==AOW_CMD_TACTICAL_CAST) {
             s->tactical.pending_cast_valid=true;
             s->tactical.pending_cast_actor_id=cmd.actor_id;
@@ -750,16 +867,31 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
             if (sim->rules) for (size_t i=0;i<sim->rules->spell_count;i++)
                 if (sim->rules->spells[i].id==cmd.value) { cast_sp=&sim->rules->spells[i]; break; }
             const char *sn=cast_sp && cast_sp->description?cast_sp->description:"";
-            if (text_contains_ci(sn,"fire") || text_contains_ci(sn,"hellfire")) sfx="Sfx/Attack/Firebs.WAV";
+            if (text_contains_ci(sn,"meteor") || text_contains_ci(sn,"explod")) sfx="Sfx/Attack/Explod1.wav";
+            else if (text_contains_ci(sn,"flame")) sfx="Sfx/Attack/FlameA.WAV";
+            else if (text_contains_ci(sn,"fire") || text_contains_ci(sn,"hellfire")) sfx="Sfx/Attack/Firebs.WAV";
             else if (text_contains_ci(sn,"ice") || text_contains_ci(sn,"freeze") || text_contains_ci(sn,"hail")) sfx="Sfx/Attack/Ice.WAV";
             else if (text_contains_ci(sn,"lightning") || text_contains_ci(sn,"storm")) sfx="Sfx/Attack/Lightng.WAV";
             else if (text_contains_ci(sn,"earthquake") || text_contains_ci(sn,"stone")) sfx="Sfx/Attack/Earth.WAV";
+            else if (text_contains_ci(sn,"anarchy") || text_contains_ci(sn,"chaos")) sfx="Sfx/Attack/MAnarchy.WAV";
+            else if (text_contains_ci(sn,"decay")) sfx="Sfx/Attack/MDecay.wav";
+            else if (text_contains_ci(sn,"summon") || text_contains_ci(sn,"call ")) sfx="Sfx/Attack/CallHero.wav";
+            else if (text_contains_ci(sn,"turn undead")) sfx="Sfx/Attack/TurnUnd.WAV";
             else if (text_contains_ci(sn,"charm")) sfx="Sfx/Attack/Charm.WAV";
             else if (text_contains_ci(sn,"dominate") || text_contains_ci(sn,"possess")) sfx="Sfx/Attack/Dominate.WAV";
             else if (text_contains_ci(sn,"seduce")) sfx="Sfx/Attack/Seduce.WAV";
             else if (text_contains_ci(sn,"dispel")) sfx="Sfx/Attack/SpellWard.wav";
             else if (text_contains_ci(sn,"resurrect") || text_contains_ci(sn,"animate dead")) sfx="Sfx/Attack/Ressur.WAV";
             else if (text_contains_ci(sn,"heal") || text_contains_ci(sn,"cure") || text_contains_ci(sn,"bless") || text_contains_ci(sn,"haste")) sfx="Sfx/Attack/EnchP01.WAV";
+            else if (cast_sp) switch (cast_sp->sphere) {
+            case 0: sfx="Sfx/Attack/EnchP01.WAV"; break;
+            case 1: case 4: sfx="Sfx/Attack/m_Air.wav"; break;
+            case 2: sfx="Sfx/Attack/m_Death.wav"; break;
+            case 3: sfx="Sfx/Attack/m_Earth.wav"; break;
+            case 5: sfx="Sfx/Attack/m_Fire.wav"; break;
+            case 6: sfx="Sfx/Attack/m_Water.WAV"; break;
+            default: break;
+            }
             if (!s->vfs || !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Attack/Magic01.WAV";
             aow_ui_session_play_ui_sfx(s,sfx);
         }
@@ -1095,8 +1227,8 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     u->interactive=!draw && !blocked;
     combat_log(s,(aow_rect_t){0,top,page.w,page.h-44-top});
     aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],(aow_rect_t){0,top,page.w,page.h-44-top},false);
-    int ab_ids[9]; int ab_count=0;
-    static const char *const ab_labels[9]={"Heal","Seduce","Web","Boulder","Raise","Turn","Repair","Gaze","Breath"};
+    int ab_ids[11]; int ab_count=0;
+    static const char *const ab_labels[11]={"Heal","Seduce","Web","Boulder","Raise","Turn","Repair","Gaze","Breath","Death","Destruct"};
     if (b->active && !ai && field.actor) {
         const aow_sim_unit_t *au=field.actor->unit;
         if (actor_has_ability_ci(s,au,"heal")) ab_ids[ab_count++]=0;
@@ -1108,6 +1240,8 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
         if (actor_has_ability_ci(s,au,"repair")) ab_ids[ab_count++]=6;
         if (actor_has_ability_ci(s,au,"stone gaze") || actor_has_ability_ci(s,au,"petrify")) ab_ids[ab_count++]=7;
         if (actor_has_ability_ci(s,au,"breath")) ab_ids[ab_count++]=8;
+        if (actor_has_ability_ci(s,au,"invoke death")) ab_ids[ab_count++]=9;
+        if (actor_has_ability_ci(s,au,"self destruct")) ab_ids[ab_count++]=10;
     }
     int fired_ab=-1;
     if (ab_count>0) {
@@ -1119,7 +1253,7 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
             bool active_pill=(s->tactical.active_ability==ab_ids[i]+1);
             if (active_pill) aow_ui_draw_panel(u,pr,(aow_color_t){154,126,64,255});
             if (aow_ui_button(u,pr,ab_labels[ab_ids[i]])) {
-                if (ab_ids[i]==5) fired_ab=5;
+                if (ab_ids[i]==5 || ab_ids[i]==10) fired_ab=ab_ids[i];
                 else s->tactical.active_ability=(uint8_t)(active_pill?0:(ab_ids[i]+1));
             }
             px+=pw+4;
@@ -1140,7 +1274,31 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     u->interactive=!draw && !blocked;
     bool picker_was_open=s->tactical.spell_picker_open;
     tactical_popups(s,page,player);
-    if (draw) { overlays(s); return; }
+    if (draw) {
+        overlays(s);
+        if (u->mouse_valid) {
+            aow_ui_cursor_t cursor=AOW_CURSOR_DEFAULT;
+            if (battlefield && field.has_hover && field.actor && !blocked && !s->tactical.spell_picker_open) {
+                int hk=s->tactical.hover.y*FIELD_W+s->tactical.hover.x;
+                int hocc=field.occupied[hk];
+                const fighter_t *hf=hocc?&field.roster[hocc-1]:NULL;
+                if (s->tactical.selected_spell_id || s->tactical.active_ability) cursor=AOW_CURSOR_SPELL;
+                else if (hf && hf->unit->hp>0 && hf->side!=field.actor->side) {
+                    bool legal=s->tactical.highlights.bits && (size_t)hk<s->tactical.highlights.bit_count &&
+                               ((s->tactical.highlights.bits[hk/8]>>(hk%8))&1u)!=0;
+                    if (!legal) cursor=AOW_CURSOR_BLOCKED;
+                    else cursor=distance_to(field.actor,hf->pos.x,hf->pos.y)>1?AOW_CURSOR_RANGED:AOW_CURSOR_ATTACK;
+                }
+                else if (hf && hf->unit->hp>0) cursor=AOW_CURSOR_INSPECT;
+                else if (wall_at(b,s->tactical.hover.x,s->tactical.hover.y)) cursor=AOW_CURSOR_ATTACK;
+                else if (s->tactical.hover_path_valid)
+                    cursor=actor_has_ability_ci(s,field.actor->unit,"fly")?AOW_CURSOR_MOVE_FLY:AOW_CURSOR_MOVE;
+                else cursor=AOW_CURSOR_BLOCKED;
+            }
+            (void)aow_ui_draw_cursor(u,&s->assets[AOW_UI_ASSET_CURSORS],cursor);
+        }
+        return;
+    }
     if (u->cancel) { s->tactical.spell_picker_open=false; s->tactical.selected_spell_id=0; s->tactical.active_ability=0; s->tactical.inspect_open=false; return; }
     if (picker_was_open) return;
     if (blocked) return;

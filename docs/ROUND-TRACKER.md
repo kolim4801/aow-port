@@ -614,3 +614,34 @@ rss_mb=85.660
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`19.19s` under parallel build).
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with 0 warnings, **14/14** CTests passed (`19.07s` under parallel build).
 - **ASan+UBSan:** 123/123 built with **0 warnings**, `l3_sim` (`2.51s`), `l3_ui` (`13.39s`), and `l4_ai` (`4.21s`) passed with **0 errors and 0 leaks**.
+
+## Track 12 — Authentic Retail Cursors, Rich SFX, Race/Terrain Music, Combat Depth & `Intro.avi` Decode (`L01`–`L20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Retail Context Cursors (`L01`–`L04`) | Visually inspected `Images/Cursors.ilb` contact sheet and replaced mis-mapped slots `{0,34,41,57,62}` with verified retail slots `{0,64,50,62,65,80,52,66,68,67,69}`, centered fallback hotspots, extended `aow_ui_cursor_t` (`RANGED`, `SPELL`, `MOVE_WATER`, `MOVE_FLY`, `BLOCKED_WATER`, `BLOCKED_FLY`), and wired strategic water/fly + tactical context cursors (`src/ui/aow_ui.h`, `src/ui/ui_widgets.c`, `src/ui/ui_strategic.c`, `src/ui/ui_tactical.c`) | Done |
+| Rich Retail SFX (`L05`–`L09`) | Added VFS-gated unit-specific movement SFX (`Wing1`, `Flutter`, `M_Swim1`, `Horse1`, `HvyWh1`, `Insect1`, `SlimeS1`, `Crawl1`, `FStep1`), hit/death SFX (`D_Undead`/`H_Undead`, `HorseDie`/`HorseHit`, `ElepDie`/`ElepHit`, `BirdScr`, `D_Wolf`/`H_Wolf`, `D_WoodLG`/`H_ping`, `Splat`/`H_Slijm`), miss (`A_Miss1`), ranged/charge/claw/punch attack SFX, ability SFX, and per-sphere/named magic SFX (`m_Air`, `m_Fire`, `m_Water`, `m_Earth`, `m_Death`, `MAnarchy`, `MDecay`, `CallHero`, `Explod1`, `FlameA`, `TurnUnd`, `SpellWard`, `Mana`) (`src/ui/ui_tactical.c`, `src/ui/ui_strategic.c`) | Done |
+| Race/Terrain Strategic Music (`L10`–`L11`) | Added `pick_strategic_music_stem()` mapping active player race (`elf`/`dwarf`/`halfling`/`highmen`/`frostling`/`azrac`/`undead`) to authentic `.IT` stems while preserving `s->music_cue` enum values and falling back to `aow_audio_play_music_cue()` (`src/ui/ui_session.c`) | Done |
+| Tactical Combat Depth (`L12`–`L15`) | Added adjacent `Leadership`/`Command` (+10 morale) and `Cause Fear` (-20 morale with Undead/Fearless/Machine/Mind Immunity checks) auras in `build_combatant()`, plus `Invoke Death` (ability case 9) and `Self Destruct` (ability case 10) exposed as `Death`/`Destruct` pills (`src/sim/sim_combat.c`, `src/ui/ui_tactical.c`) | Done |
+| Tests & `Intro.avi` Decode (`L16`–`L20`) | Added `test_track12_combat_auras_and_abilities()` (`tests/test_l3_sim.c`), new cursor enum render checks, and live retail 91 MB `Images/Scenes/Intro.avi` multi-frame decode verification (`128 MiB` cap, non-black RGBA check, clean audio drop/close) (`tests/test_l3_ui.c`); verified Debug/Release/ASan+UBSan and quiet `aow-bench` | Done |
+
+### Verification Matrix (`Track 12`)
+
+```text
+soft_blit_1to1_mpix_s=613.758
+soft_blit_scaled_mpix_s=223.049
+soft_blit_bilinear_mpix_s=40.583
+soft_fill_opaque_mpix_s=16862.294
+soft_fill_alpha_mpix_s=591.451
+workload=scenario
+soft_text_ilb_us=2.034
+strategic_sync_us=497.923
+strategic_frame_us=7336.914
+pathfind_us=4.127
+vision_us=59.331
+rss_mb=86.793
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), `l3_ui` passed (`1.87s`, full 14/14 verified by `aio-git-gate`).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`10.28s`).
+- **ASan+UBSan:** 123/123 built with **0 warnings**, `l1_audio` (`2.04s`), `l3_sim` (`2.01s`), `l3_ui` (`11.12s`, including 91 MB `Intro.avi` FFmpeg decode), and `l4_ai` (`3.39s`) passed with **0 errors and 0 leaks**.
