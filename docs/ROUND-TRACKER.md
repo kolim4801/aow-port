@@ -537,3 +537,47 @@ Honest remaining items:
 - **Visual polish (minor, deferred):** SW mountains in `Reign of Chaos` and N/SW ridges in `Keepers` render as green hills (retail overlay class/label mapping for those mountain ridges not yet specialized); `Elric` on `Keepers` renders facing away without the mounted golden-banner frame.
 - **Hardware-blocked live VM:** `claw` remains offline (`aio-rs` has no `/dev/kvm`/Windows VM and Wine 10.0 fails on retail executables; `mac` has QEMU/Lima Linux VMs only). Comparison used archived 1999 retail `AoWCompat.exe` captures.
 - **Retail `.asg` write:** Intentionally read-only; native saves use versioned `AOWSIM01` **v8** `.sav` (which imports `v1/v4/v5/v6/v7/v8`).
+
+## Track 10 — Strategic Map, Sprites, Mountains, Coastlines & Portraits 1:1 Parity (`J01`–`J20`)
+
+Used pure-C11 read-only asset/map probes (`aow_inspect` + `ffmpeg` contact sheets + retail ruleset/map dumps) to fix every strategic-map visual mismatch from the `v8-i20` comparison:
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Mountain Classification (`J01`, `J05`–`J06`) | Identified why SW `Reign of Chaos` and N/SW `Keepers` ridges rendered as hills: retail maps store `overlay_class_id = 0x20168` for both hills and mountains while the ruleset distinguishes them via `overlay->resource.class_id` (`0x20167` Hills, `0x20169` Mountain). Upgrading `0x20169` to `AOW_FEATURE_MOUNTAIN` + `elevation = 2` in `src/ui/ui_strategic.c` renders the exact towering `MOUNTAIN.ILB` rocky peaks | Done |
+| 6-Directional Unit Animations (`J02`, `J07`–`J09`) | Probed `elvld.ILB`, `hlfld.ILB`, and `hlfhe.ILB` to verify retail `TUnitGraphics` slot layout (`g[0..5]` idle `409,309,209,109,609,509`, `6..11` walk, `12..17` attack, `18..23` cast, `30` death). Updated `aow_hex_renderer_resolve_unit_anim()` in `src/render/hex_render.c` and removed redundant SW/NW `flip_x` in `src/ui/ui_strategic.c` and `src/ui/ui_tactical.c` | Done |
+| Authentic Leader & Hero Portraits (`J04`, `J10`) | Discovered retail `face_index = race * 30 + offset`: when `face_index % 30 == 0` (Ariod = `120`), retail renders `R_Faces.ILB[race]`; when `!= 0` (Elric = `121`), retail renders `H_Faces.ILB[face_index]`. Wired `resolve_portrait_key()` (`H_Faces.ILB` → `L_Faces.ILB` → `R_Faces.ILB`) into Events card, Diplomacy rival card, and Hero screen | Done |
+| Leader Crown Badge (`J10`) | Added a crisp golden crown atop `ShieldsM.ILB` stack shields for `u->is_leader` in `src/render/hex_render.c` | Done |
+| Coastline `HEXTRANS.ILB` Bounds (`J03`, `J11`–`J12`) | Confirmed `Images/HEXTRANS.ILB` has 129 slots (`0..128`); replaced out-of-bounds `base_index = 144` (lava) and `160` (underground) with `96` (verified cliff/cave water edges) in `src/render/hex_render.c` | Done |
+| Tests & Verification (`J16`–`J20`) | Added assertions in `tests/test_l3_ui.c` for `mountain_cells > 20` on `Reign of Chaos`, `cached_portrait_race == 4` (Ariod `R_Faces[4]`), `cached_portrait_race == 1121` (Elric `H_Faces[121]`), and preserved `175 +1 / 15 +7` & `250 +0 / 10 +5` Day-1 economy parity | Done |
+
+### Verification Matrix (`v9-j20`)
+
+```text
+soft_blit_1to1_mpix_s=658.225
+soft_blit_scaled_mpix_s=224.612
+soft_blit_bilinear_mpix_s=39.740
+soft_fill_opaque_mpix_s=15262.777
+soft_fill_alpha_mpix_s=629.434
+workload=scenario
+soft_text_ilb_us=5.437
+strategic_sync_us=469.259
+strategic_frame_us=6313.431
+pathfind_us=3.527
+vision_us=57.708
+rss_mb=88.852
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`11.06s`).
+- **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with 0 warnings, **14/14** CTests passed (`10.78s`).
+- **ASan+UBSan:** 123/123 built with **0 warnings**, `l2_render` (`1.11s`), `l3_sim` (`1.94s`), `l3_ui` (`11.49s`), `l4_ai` (`3.19s`) passed with **0 errors and 0 leaks**.
+- **Headless frame rate:** **~158.4 FPS** (`strategic_frame_us=6313.431`), `pathfind_us=3.527`, `vision_us=57.708`, `rss_mb=88.852`.
+
+### Side-by-Side Visual Verification (`v9-j20`)
+
+All 6 PNGs uploaded to `pcloud:AI Archive/aow-port-comparison/`:
+https://u.pcloud.link/publink/show?code=kZEtueJZVN0KpUyD8GzpDpsiJ3WdOSwT6upvFhn4jlLuagwgBQQF
+
+- `port-01-title-v9-j20.png` (hash `945addfe00435677`) / `01-title-comparison-v9-j20.png`
+- `port-02-roc-v9-j20.png` (hash `4165e1eed4b2e0a2`) / `02-roc-comparison-v9-j20.png` — towering SW rocky mountains, exact Ariod `R_Faces.ILB[4]` portrait, **`175 +1` / `15 +7`**, `12:00` clock, Event History row dividers.
+- `port-03-keepers-v9-j20.png` (hash `2381741da42498cd`) / `03-keepers-comparison-v9-j20.png` — towering N/SW rocky mountains, exact Elric `H_Faces.ILB[121]` portrait, camera-facing unit with golden crown badge, **`250 +0` / `10 +5`**, `12:00` clock.

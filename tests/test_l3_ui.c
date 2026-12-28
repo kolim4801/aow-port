@@ -805,6 +805,21 @@ static bool test_gapfix_ui_and_economy(aow_ui_session_t *s)
         if (s->rules.hero_resources[i].resource.id == leader->resource_id) { matched_hero_res = true; break; }
     CHECK(matched_hero_res);
     CHECK(aow_ui_session_render(s));
+    CHECK(s->strategic.cached_portrait_race == 4);
+    /* Track 10: verify real 0x20169 mountains are classified as AOW_FEATURE_MOUNTAIN */
+    size_t mountain_cells = 0;
+    size_t l0_n = (size_t)s->strategic.map.width * s->strategic.map.height;
+    for (size_t ci = 0; ci < l0_n && s->strategic.map.layers[0]; ++ci)
+        if (s->strategic.map.layers[0][ci].feature == AOW_FEATURE_MOUNTAIN) ++mountain_cells;
+    CHECK(mountain_cells > 20);
+    /* Verify Keepers loads Elric portrait (H_Faces slot 121) & preserves 250 +0 / 10 +5 */
+    CHECK(aow_ui_session_start_campaign(s, "keepers"));
+    CHECK(aow_ui_session_render(s));
+    CHECK(s->strategic.cached_portrait_race == 1121);
+    const aow_sim_player_t *ep = NULL;
+    for (size_t i = 0; i < s->sim.player_count; ++i)
+        if (s->sim.players[i].id == s->sim.active_player) { ep = &s->sim.players[i]; break; }
+    CHECK(ep && ep->gold == 250 && ep->gold_income == 0 && ep->mana == 10 && ep->mana_income == 5);
     return true;
 }
 

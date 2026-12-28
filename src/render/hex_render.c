@@ -220,7 +220,6 @@ const char *aow_hex_renderer_resolve_unit_anim(aow_hex_renderer_t *hex,
     aow_unit_anim_state_t anim, uint32_t anim_tick)
 {
     size_t i;
-    (void)facing;
     if (!hex || !rules) return NULL;
     if (gfx) {
         size_t valid_count = 0;
@@ -230,13 +229,29 @@ const char *aow_hex_renderer_resolve_unit_anim(aow_hex_renderer_t *hex,
             if (seq && seq->library && *seq->library) ++valid_count;
         }
         if (valid_count > 0) {
-            size_t target_ord = (size_t)anim % valid_count;
-            size_t ord = 0;
-            for (i = 0; i < gfx->images.count; ++i) {
-                const aow_image_sequence_t *seq = gfx->images.slots[i];
-                if (!seq || !seq->library || !*seq->library) continue;
-                if (ord == target_ord) { preferred_slot = i; break; }
-                ++ord;
+            if (gfx->images.count >= 24) {
+                size_t dir = (size_t)(facing >= 0 ? facing : 2) % 6u;
+                switch (anim) {
+                case AOW_UNIT_ANIM_IDLE:   preferred_slot = dir; break;
+                case AOW_UNIT_ANIM_WALK:   preferred_slot = 6u + dir; break;
+                case AOW_UNIT_ANIM_ATTACK: preferred_slot = 12u + dir; break;
+                case AOW_UNIT_ANIM_CAST:   preferred_slot = 18u + dir; break;
+                case AOW_UNIT_ANIM_DEATH:
+                    preferred_slot = gfx->images.count >= 31 ? 30u :
+                                     (gfx->images.count == 25 ? 24u : 18u + dir);
+                    break;
+                default: preferred_slot = dir; break;
+                }
+                if (preferred_slot >= gfx->images.count) preferred_slot = dir;
+            } else {
+                size_t target_ord = (size_t)anim % valid_count;
+                size_t ord = 0;
+                for (i = 0; i < gfx->images.count; ++i) {
+                    const aow_image_sequence_t *seq = gfx->images.slots[i];
+                    if (!seq || !seq->library || !*seq->library) continue;
+                    if (ord == target_ord) { preferred_slot = i; break; }
+                    ++ord;
+                }
             }
             for (size_t pass = 0; pass < gfx->images.count; ++pass) {
                 size_t idx = (preferred_slot + pass) % gfx->images.count;
@@ -492,8 +507,8 @@ static void draw_cell(aow_hex_renderer_t *hex, const aow_hex_render_map_t *map,
                 aow_render_hex_neighbor(col, row, d, &nx, &ny);
                 const aow_hex_render_cell_t *n = cell_at(map, nx, ny);
                 if (!n || shrouded(map, n) || n->terrain == AOW_TERRAIN_WATER || n->terrain == AOW_TERRAIN_LAVA) continue;
-                if (c->terrain == AOW_TERRAIN_LAVA) base_index = 144;
-                else if (map->active_layer != AOW_LAYER_SURFACE) base_index = 160;
+                if (c->terrain == AOW_TERRAIN_LAVA) base_index = 96;
+                else if (map->active_layer != AOW_LAYER_SURFACE) base_index = 96;
                 else switch (n->terrain) {
                     case AOW_TERRAIN_GRASS: base_index = 16; break;
                     case AOW_TERRAIN_DESERT: base_index = 32; break;
@@ -858,6 +873,19 @@ bool aow_hex_renderer_draw(aow_hex_renderer_t *hex, const aow_hex_render_map_t *
         if (shield_sp) {
             double shield_x = x - w * 0.36, shield_y = y - h * 0.62;
             sprite_center(hex->renderer, shield_sp, shield_x, shield_y, 16.0 * camera->zoom, 19.0 * camera->zoom, (aow_color_t){255,255,255,255});
+            if (u->is_leader) {
+                int32_t cx = clamp_i32(round(shield_x - 5.0 * camera->zoom));
+                int32_t cy = clamp_i32(round(shield_y - 12.0 * camera->zoom));
+                int32_t cw = clamp_i32(fmax(7, round(10.0 * camera->zoom)));
+                int32_t ch = clamp_i32(fmax(3, round(4.0 * camera->zoom)));
+                aow_color_t c_edge = {64, 42, 8, 255};
+                aow_color_t c_gold = {246, 210, 68, 255};
+                aow_soft_fill_rect(s, (aow_rect_t){cx, cy + ch - 2, cw, 2}, c_edge);
+                aow_soft_fill_rect(s, (aow_rect_t){cx + 1, cy + ch - 2, cw - 2, 1}, c_gold);
+                aow_soft_fill_rect(s, (aow_rect_t){cx, cy, 2, ch}, c_gold);
+                aow_soft_fill_rect(s, (aow_rect_t){cx + cw / 2 - 1, cy, 2, ch}, c_gold);
+                aow_soft_fill_rect(s, (aow_rect_t){cx + cw - 2, cy, 2, ch}, c_gold);
+            }
             if (u->stack_count > 1 || u->is_leader) {
                 snprintf(count, sizeof(count), "%u", (unsigned int)u->stack_count);
                 /* Built-in digits occupy five pixels in an eight-pixel cell. */

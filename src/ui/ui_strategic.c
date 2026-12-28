@@ -333,6 +333,31 @@ static int32_t strategic_owner_race(const aow_sim_t *sim, int32_t owner)
     return -1;
 }
 
+static const char *resolve_portrait_key(aow_ui_session_t *s, const aow_sim_player_t *p,
+                                        const aow_sim_unit_t *u, int32_t *face_out)
+{
+    int32_t face = -1;
+    if (!u && p && p->leader_unit_id != AOW_SIM_NO_ID) {
+        for (size_t i = 0; i < s->sim.unit_count; ++i)
+            if (s->sim.units[i].id == p->leader_unit_id) { u = &s->sim.units[i]; break; }
+    }
+    if (u && u->map_unit_index >= 0 && (size_t)u->map_unit_index < s->sim.map.unit_count) {
+        int32_t mf = s->sim.map.units[u->map_unit_index].face_index;
+        if (mf >= 0) face = mf;
+    }
+    if (face_out) *face_out = face;
+    if (face > 0 && (face % 30) != 0) {
+        const char *pk = aow_hex_renderer_ensure_sprite(&s->hex_renderer, "Images/Faces/H_Faces.ILB", (uint32_t)face);
+        if (pk) return pk;
+        pk = aow_hex_renderer_ensure_sprite(&s->hex_renderer, "Images/Faces/L_Faces.ILB", (uint32_t)face);
+        if (pk) return pk;
+    }
+    int32_t race = p ? p->race_id : (u ? strategic_owner_race(&s->sim, u->owner) : 0);
+    int32_t pr = race >= 0 ? race % 12 : 0;
+    const char *pk = aow_hex_renderer_ensure_sprite(&s->hex_renderer, "Images/Faces/R_Faces.ILB", (uint32_t)pr);
+    return pk ? pk : aow_hex_renderer_ensure_sprite(&s->hex_renderer, "Images/Faces/R_Faces.ILB", UINT32_MAX);
+}
+
 static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
                                                 aow_unit_anim_state_t anim, uint32_t anim_tick)
 {
@@ -569,7 +594,10 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                         }
                     }
                     const aow_image_sequence_t *mountain_seq = first_mountain_sequence(overlay);
-                    if (overlay && dst->feature == AOW_FEATURE_NONE) {
+                    if (overlay && overlay->resource.class_id == 0x20169u) {
+                        dst->feature = AOW_FEATURE_MOUNTAIN;
+                        dst->elevation = 2;
+                    } else if (overlay && dst->feature == AOW_FEATURE_NONE) {
                         const char *label = overlay->label;
                         if (overlay->category == 3 || (label &&
                             (strstr(label, "mount") || strstr(label, "Mount"))))
@@ -764,7 +792,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key_anim(s, lead, anim, (uint32_t)s->frame_count),
             .race_id=(uint8_t)(race < 0 ? 0 : race > UINT8_MAX ? UINT8_MAX : race),
             .is_leader=lead && lead->is_leader,
-            .flip_x=lead && (lead->facing == AOW_HEX_SW || lead->facing == AOW_HEX_NW)};
+            .flip_x=false};
         if (ui->move_anim_active && st->id == ui->move_anim_stack_id) {
             float u = 1.0f - ui->move_anim_t;
             double inv = (double)(u * u * u);
@@ -1405,11 +1433,19 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
         aow_rect_t face={ev_rect.x+11,cy+3,54,62};
         strategic_recess(u,face,(aow_color_t){56,65,48,255},dark,light);
         int32_t pr=(p && p->race_id>=0)?p->race_id%12:0;
-        if (!st->cached_portrait_key || st->cached_portrait_race!=pr) {
-            const char *pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)pr);
-            if (!pk) pk=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
-            st->cached_portrait_race=pr;
-            st->cached_portrait_key=pk;
+        int32_t lface=-1;
+        if (p && p->leader_unit_id!=AOW_SIM_NO_ID) {
+            for (size_t li=0;li<s->sim.unit_count;++li)
+                if (s->sim.units[li].id==p->leader_unit_id) {
+                    int32_t mui=s->sim.units[li].map_unit_index;
+                    if (mui>=0 && (size_t)mui<s->sim.map.unit_count) lface=s->sim.map.units[mui].face_index;
+                    break;
+                }
+        }
+        int32_t cache_tag = (lface>0 && (lface%30)!=0) ? (1000+lface) : pr;
+        if (!st->cached_portrait_key || st->cached_portrait_race!=cache_tag) {
+            st->cached_portrait_race=cache_tag;
+            st->cached_portrait_key=resolve_portrait_key(s,p,NULL,NULL);
         }
         const char *pk=st->cached_portrait_key;
         aow_sprite_t *portrait=pk?aow_sprite_cache_get(&s->renderer.cache,pk):NULL;
@@ -2949,7 +2985,7 @@ static void do_diplomacy(aow_ui_session_t *s, bool draw)
         aow_ui_draw_stone_frame(page.ui,&s->assets[AOW_UI_ASSET_GENERICF],card,false);
         aow_rect_t portrait={card.x+12,card.y+12,102,118};
         if (draw) {
-            const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",(uint32_t)(race%12));
+            const char *key=resolve_portrait_key(s,rival,NULL,NULL);
             aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
             if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,portrait,(aow_color_t){255,255,255,255});
         }
@@ -3117,9 +3153,7 @@ static void do_hero(aow_ui_session_t *s, bool draw)
     (void)aow_ui_draw_asset_slot(u,&s->assets[AOW_UI_ASSET_UNITWIN],46,portrait);
     int32_t race=strategic_owner_race(&s->sim,unit->owner);
     if (draw) {
-        const char *key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",
-                                                        (uint32_t)(race>=0?race%12:0));
-        if (!key) key=aow_hex_renderer_ensure_sprite(&s->hex_renderer,"Images/Faces/R_Faces.ILB",UINT32_MAX);
+        const char *key=resolve_portrait_key(s,NULL,unit,NULL);
         aow_sprite_t *sprite=key?aow_sprite_cache_get(&s->renderer.cache,key):NULL;
         if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,
             (aow_rect_t){portrait.x+4,portrait.y+4,portrait.w-8,portrait.h-8},(aow_color_t){255,255,255,255});
