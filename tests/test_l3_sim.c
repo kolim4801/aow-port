@@ -3057,9 +3057,214 @@ static void test_track17_combat_preview(void)
     aow_map_free(&map);
 }
 
+static void test_track19_world_overlays_and_movement(void)
+{
+    enum { SWIMMING, POISON_IMMUNITY, UNDEAD, REGENERATION,
+           FLY_OVER, TRAVEL_ACROSS_WATER, TRAVEL_UNSEEN_IN_WATER, BURROW };
+    aow_ability_def_t abilities[] = {
+        {.id = SWIMMING, .description = "Swimming"},
+        {.id = POISON_IMMUNITY, .description = "Poison Immunity"},
+        {.id = UNDEAD, .description = "Undead"},
+        {.id = REGENERATION, .description = "Regeneration"},
+        {.id = FLY_OVER, .description = "Permits the unit to fly over and across terrain, "
+                                        "unreachable by the melee attacks of ground-based units."},
+        {.id = TRAVEL_ACROSS_WATER, .description = "Allows the unit to travel across water."},
+        {.id = TRAVEL_UNSEEN_IN_WATER, .description = "Allows the unit to travel unseen in water."},
+        {.id = BURROW, .description = "Allows the unit to burrow a passageway through subterranean earth."}
+    };
+    uint8_t ability_bits[] = {0, 1u << POISON_IMMUNITY, 1u << UNDEAD,
+                              0, 1u << UNDEAD, 1u << REGENERATION};
+    aow_unit_def_t custom_units[sizeof ability_bits] = {0};
+    const size_t unit_count = sizeof custom_units / sizeof custom_units[0];
+    aow_map_t map;
+    aow_ruleset_t rules = {0};
+    aow_sim_t sim = {0};
+    aow_sim_path_t path = {0};
+
+    CHECK(aow_ruleset_init_synthetic(&rules, false));
+    aow_unit_def_t *orig_units = rules.units;
+    size_t orig_unit_count = rules.unit_count;
+    struct aow_ruleset_lookup *orig_lookup = rules.lookup;
+    aow_ability_def_t *orig_abilities = rules.abilities;
+    size_t orig_ability_count = rules.ability_count;
+    rules.units = custom_units;
+    rules.unit_count = unit_count;
+    rules.lookup = NULL;
+    rules.abilities = abilities;
+    rules.ability_count = sizeof abilities / sizeof abilities[0];
+
+    make_map(&map, 1);
+    map.player_count = 1;
+    aow_free(map.units);
+    map.units = aow_calloc(unit_count, sizeof(*map.units));
+    CHECK(map.units);
+    for (size_t i = 0; i < unit_count; ++i) {
+        custom_units[i].resource.id = (int32_t)i;
+        custom_units[i].alignment = i == 3 ? AOW_ALIGN_GOOD : AOW_ALIGN_NEUTRAL;
+        custom_units[i].stats.hp = 20;
+        custom_units[i].movement_flags = AOW_MOVE_WALK;
+        custom_units[i].abilities.bits = &ability_bits[i];
+        custom_units[i].abilities.bit_count = 8;
+        map.units[i] = (aow_map_unit_t){.resource_id = (int32_t)i,
+                                      .x = (uint8_t)i, .hp = 10};
+    }
+
+    map.map_width = map.levels[0].width = 4;
+    map.map_height = map.levels[0].height = 2;
+    map.levels[0].hexes[1].terrain_id = 0;
+    map.levels[0].hexes[5].terrain_id = 0;
+    map.unit_count = 1;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1919, false));
+    const aow_sim_pos_t goal = {2, 0, 0};
+    CHECK(!aow_sim_find_path(&sim, &sim.stacks[0], goal, &path));
+    sim.hex_overlays[1] = AOW_HEX_OV_ICE;
+    CHECK(aow_sim_find_path(&sim, &sim.stacks[0], goal, &path));
+    aow_free(path.steps);
+    path = (aow_sim_path_t){0};
+
+    sim.hex_overlays[1] = AOW_HEX_OV_NONE;
+    CHECK(!(aow_sim_unit_effective_movement(&sim, &sim.units[0]) & AOW_MOVE_SWIM));
+    CHECK(!aow_sim_find_path(&sim, &sim.stacks[0], goal, &path));
+    sim.units[0].abilities.bits[0] |= 1u << SWIMMING;
+    CHECK((aow_sim_unit_effective_movement(&sim, &sim.units[0]) & AOW_MOVE_SWIM) != 0);
+    CHECK(aow_sim_find_path(&sim, &sim.stacks[0], goal, &path));
+    aow_free(path.steps);
+
+    const aow_sim_t uncached = {.rules = &rules};
+    const struct { unsigned id; uint8_t caps; } retail_movement[] = {
+        {FLY_OVER, AOW_MOVE_FLY},
+        {TRAVEL_ACROSS_WATER, AOW_MOVE_SWIM},
+        {TRAVEL_UNSEEN_IN_WATER, 0},
+        {BURROW, AOW_MOVE_TUNNEL}
+    };
+    CHECK(sim.ability_move_ready);
+    sim.units[0].abilities.bits[0] = 1u << POISON_IMMUNITY;
+    const char *original_description = abilities[POISON_IMMUNITY].description;
+    abilities[POISON_IMMUNITY].description = "Cannot fly over mountains.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    abilities[POISON_IMMUNITY].description = "Damaging flying units.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    abilities[POISON_IMMUNITY].description = "Attacks against swimming units.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    abilities[POISON_IMMUNITY].description = "Digging";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_has_tunneling(&sim, &sim.units[0]));
+    abilities[POISON_IMMUNITY].description = "Can dig through rock.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    CHECK(aow_sim_unit_has_tunneling(&sim, &sim.units[0]));
+    abilities[POISON_IMMUNITY].description = "Can tunnel.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    CHECK(aow_sim_unit_has_tunneling(&sim, &sim.units[0]));
+    abilities[POISON_IMMUNITY].description = "Prevents tunneling.";
+    aow_sim_sync_rules_cache(&sim);
+    sim.units[0].abilities.bits[0] = 0;
+    sim.units[0].enchantments = UINT64_C(1) << POISON_IMMUNITY;
+    CHECK(!aow_sim_unit_has_tunneling(&sim, &sim.units[0]));
+    sim.units[0].enchantments = 0;
+    sim.units[0].abilities.bits[0] = 1u << POISON_IMMUNITY;
+    abilities[POISON_IMMUNITY].description = "Grants flying units +1 defense.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    abilities[POISON_IMMUNITY].description = "Disables the effect that allows the unit to fly.";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == AOW_MOVE_WALK);
+    abilities[POISON_IMMUNITY].description = "Flying";
+    aow_sim_sync_rules_cache(&sim);
+    CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) & AOW_MOVE_FLY);
+    aow_ruleset_t alternate_rules = rules;
+    abilities[POISON_IMMUNITY].description = "Digging";
+    sim.rules = &alternate_rules;
+    CHECK(aow_sim_unit_has_tunneling(&sim, &sim.units[0]));
+    CHECK(!(aow_sim_unit_effective_movement(&sim, &sim.units[0]) & AOW_MOVE_FLY));
+    sim.rules = &rules;
+    abilities[POISON_IMMUNITY].description = original_description;
+    aow_sim_sync_rules_cache(&sim);
+    for (size_t i = 0; i < sizeof retail_movement / sizeof retail_movement[0]; ++i) {
+        sim.units[0].abilities.bits[0] = 1u << retail_movement[i].id;
+        uint8_t expected = AOW_MOVE_WALK | retail_movement[i].caps;
+        CHECK(aow_sim_unit_effective_movement(&sim, &sim.units[0]) == expected);
+        CHECK(aow_sim_unit_effective_movement(&uncached, &sim.units[0]) == expected);
+        CHECK(aow_sim_unit_has_tunneling(&sim, &sim.units[0]) == (retail_movement[i].id == BURROW));
+        CHECK(aow_sim_unit_has_tunneling(&uncached, &sim.units[0]) == (retail_movement[i].id == BURROW));
+    }
+    aow_sim_free(&sim);
+
+    map.map_width = map.levels[0].width = 8;
+    map.levels[0].hexes[1].terrain_id = 1;
+    map.levels[0].hexes[5].terrain_id = 1;
+    map.unit_count = unit_count;
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1919, false));
+    sim.hex_overlays[0] = AOW_HEX_OV_POISON;
+    sim.hex_overlays[1] = AOW_HEX_OV_POISON;
+    sim.hex_overlays[2] = AOW_HEX_OV_HOLY;
+    sim.hex_overlays[3] = AOW_HEX_OV_UNHOLY;
+    sim.hex_overlays[4] = AOW_HEX_OV_UNHOLY;
+    sim.hex_overlays[5] = AOW_HEX_OV_NONE;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.units[0].hp == 8);
+    CHECK(sim.units[1].hp == 11);
+    CHECK(sim.units[2].hp == 8);
+    CHECK(sim.units[3].hp == 8);
+    CHECK(sim.units[4].hp == 12);
+    CHECK(sim.units[5].hp == 13);
+    abilities[REGENERATION].description = "Prevents regeneration";
+    sim.units[5].hp = 10;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.units[5].hp == 11);
+    abilities[REGENERATION].description = "Regeneration";
+    sim.units[5].hp = 10;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.units[5].hp == 13);
+    abilities[REGENERATION].description = "Gives the unit an increased rate of healing.";
+    sim.units[5].hp = 10;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.units[5].hp == 13);
+    abilities[REGENERATION].description = "Regeneration";
+    aow_sim_free(&sim);
+
+    map.unit_count = 1;
+    map.units[0].x = 2;
+    map.structure_count = 3;
+    map.structures = aow_calloc(map.structure_count, sizeof(*map.structures));
+    CHECK(map.structures);
+    for (size_t i = 0; i < map.structure_count; ++i) {
+        map.structures[i] = (aow_map_structure_t){.kind = AOW_STRUCTURE_CITY,
+            .owner_player = 0, .x = (uint8_t)(2 * i), .city_size = 1, .population = 100};
+    }
+    CHECK(aow_sim_init_from_map(&sim, &map, &rules, 1919, false));
+    for (size_t i = 0; i < sim.city_count; ++i) {
+        sim.cities[i].crops = 2;
+        sim.cities[i].morale = 50;
+        sim.cities[i].civil_status = AOW_CIVIL_STABLE;
+    }
+    sim.hex_overlays[0] = AOW_HEX_OV_FERTILE;
+    sim.hex_overlays[2] = AOW_HEX_OV_NONE;
+    sim.hex_overlays[4] = AOW_HEX_OV_BARREN;
+    sim.cities[1].named_enchantments = AOW_CITY_FOUNTAIN_OF_LIFE;
+    CHECK(aow_sim_end_round(&sim));
+    CHECK(sim.cities[0].population > sim.cities[1].population &&
+          sim.cities[1].population > sim.cities[2].population);
+    CHECK(sim.units[0].hp == 14);
+
+    aow_sim_free(&sim);
+    aow_map_free(&map);
+    rules.units = orig_units;
+    rules.unit_count = orig_unit_count;
+    rules.lookup = orig_lookup;
+    rules.abilities = orig_abilities;
+    rules.ability_count = orig_ability_count;
+    aow_ruleset_free(&rules);
+}
+
 int main(void)
 
 {
+    test_track19_world_overlays_and_movement();
     test_track17_combat_preview();
     test_track16_trait_precision_and_vision();
     test_track14_elemental_breath_and_ranged();

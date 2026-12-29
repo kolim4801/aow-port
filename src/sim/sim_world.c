@@ -225,10 +225,90 @@ uint32_t aow_sim_spell_damage_type(const aow_spell_def_t *spell)
     }
 }
 
+static bool eq_desc_ci(const char *text, const char *expected)
+{
+    if (!text || !expected) return false;
+    while (*text && (unsigned char)*text <= ' ') ++text;
+    const char *end = text + strlen(text);
+    while (end > text && (unsigned char)end[-1] <= ' ') --end;
+    if (end > text && end[-1] == '.') {
+        --end;
+        while (end > text && (unsigned char)end[-1] <= ' ') --end;
+    }
+    size_t len = (size_t)(end - text);
+    for (size_t i = 0; i < len; ++i) {
+        if (!expected[i]) return false;
+        unsigned char a = (unsigned char)text[i];
+        unsigned char b = (unsigned char)expected[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b) return false;
+    }
+    return expected[len] == '\0';
+}
+
+static uint8_t ability_desc_move_caps(const char *desc)
+{
+    /* Exact matches avoid false positives from negated or target-referencing text. */
+    static const struct { const char *text; uint8_t caps; } k_move_descs[] = {
+        {"flying", AOW_MOVE_FLY},
+        {"floating", AOW_MOVE_FLY},
+        {"wind walking", AOW_MOVE_FLY},
+        {"permits the unit to fly over and across terrain, unreachable by the melee attacks of ground-based units", AOW_MOVE_FLY},
+        {"allows the unit to move across terrain on a cushion of air", AOW_MOVE_FLY},
+        {"allows the unit to walk upon the wind, including walking over obstacles", AOW_MOVE_FLY},
+        {"swimming", AOW_MOVE_SWIM},
+        {"amphibious", AOW_MOVE_SWIM},
+        {"water walking", AOW_MOVE_SWIM},
+        {"allows the unit to travel across water", AOW_MOVE_SWIM},
+        {"allows any land-based unit to traverse water", AOW_MOVE_SWIM},
+        {"enables the unit to walk upon the surface of the water", AOW_MOVE_SWIM},
+        {"forestry", AOW_MOVE_FORESTRY},
+        {"allows the unit less restricted movement through forests", AOW_MOVE_FORESTRY},
+        {"cave crawling", AOW_MOVE_CAVE},
+        {"allows the unit less restricted movement through caverns", AOW_MOVE_CAVE},
+        {"mountaineering", AOW_MOVE_MOUNTAIN},
+        {"enables the unit to travel over mountains", AOW_MOVE_MOUNTAIN},
+        {"pathfinding", AOW_MOVE_FORESTRY | AOW_MOVE_CAVE | AOW_MOVE_MOUNTAIN},
+        {"allows the unit to travel across mountains, caverns, and forests with greater ease", AOW_MOVE_FORESTRY | AOW_MOVE_CAVE | AOW_MOVE_MOUNTAIN},
+        {"lava walking", AOW_MOVE_LAVA},
+        {"lava crossing", AOW_MOVE_LAVA},
+        {"enchantment gives fire immunity + lava crossing", AOW_MOVE_LAVA},
+        {"tunnel", AOW_MOVE_TUNNEL},
+        {"tunneling", AOW_MOVE_TUNNEL},
+        {"dig", AOW_MOVE_TUNNEL},
+        {"digging", AOW_MOVE_TUNNEL},
+        {"allows the unit to burrow a passageway through subterranean earth", AOW_MOVE_TUNNEL}
+    };
+    for (size_t i = 0; i < sizeof k_move_descs / sizeof k_move_descs[0]; ++i)
+        if (eq_desc_ci(desc, k_move_descs[i].text)) return k_move_descs[i].caps;
+    return 0;
+}
+
+void aow_sim_sync_rules_cache(aow_sim_t *s)
+{
+    if (!s) return;
+    memset(s->ability_move_caps, 0, sizeof s->ability_move_caps);
+    s->ability_move_ready = false;
+    s->ability_move_count = 0;
+    s->ability_move_rules = NULL;
+    if (!s->rules) return;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0) continue;
+        if ((size_t)a->id >= 256) return;
+        if (a->description)
+            s->ability_move_caps[(size_t)a->id] |= ability_desc_move_caps(a->description);
+    }
+    s->ability_move_rules = s->rules;
+    s->ability_move_count = s->rules->ability_count;
+    s->ability_move_ready = true;
+}
+
 bool aow_sim_unit_has_tunneling(const aow_sim_t *s, const aow_sim_unit_t *u)
 {
     if (!u) return false;
-    if (u->movement & AOW_MOVE_TUNNEL) return true;
+    if (aow_sim_unit_effective_movement(s, u) & AOW_MOVE_TUNNEL) return true;
     if (!s || !s->rules || !u->abilities.bits) return false;
     for (size_t i = 0; i < s->rules->ability_count; ++i) {
         const aow_ability_def_t *a = &s->rules->abilities[i];
@@ -239,6 +319,38 @@ bool aow_sim_unit_has_tunneling(const aow_sim_t *s, const aow_sim_unit_t *u)
             return true;
     }
     return false;
+}
+
+uint8_t aow_sim_unit_effective_movement(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    uint8_t caps = u ? u->movement : 0;
+    if (!s || !u || !s->rules) return caps;
+    if (s->ability_move_ready && s->ability_move_rules == s->rules &&
+        s->ability_move_count == s->rules->ability_count) {
+        if (u->abilities.bits && u->abilities.bit_count) {
+            size_t limit = u->abilities.bit_count < 256 ? u->abilities.bit_count : 256;
+            size_t bytes = (limit + 7u) / 8u;
+            for (size_t byte_i = 0; byte_i < bytes; ++byte_i) {
+                uint8_t b = u->abilities.bits[byte_i];
+                if (!b) continue;
+                size_t base = byte_i * 8u;
+                for (unsigned bit = 0; bit < 8u && base + bit < limit; ++bit) {
+                    if (b & (1u << bit)) caps |= s->ability_move_caps[base + bit];
+                }
+            }
+        }
+        uint64_t ench = u->enchantments;
+        for (unsigned bit = 0; ench && bit < 64u; ++bit, ench >>= 1u) {
+            if (ench & 1u) caps |= s->ability_move_caps[bit];
+        }
+        return caps;
+    }
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0 || !unit_ability_or_enchantment_enabled(u, (size_t)a->id)) continue;
+        caps |= ability_desc_move_caps(a->description);
+    }
+    return caps;
 }
 
 bool aow_sim_unit_is_concealed(const aow_sim_t *s, const aow_sim_unit_t *u, int32_t viewer_player)
@@ -424,7 +536,9 @@ bool aow_sim_init_from_map(aow_sim_t *out, const aow_map_t *map,
     size_t i, j;
     if (!out || !map || map->unit_count > UINT32_MAX || map->unit_count > INT32_MAX) return false;
     if (!sim_map_clone(&t.map, map)) goto fail;
-    t.rules = rules; aow_rng_seed(&t.rng, seed);
+    t.rules = rules;
+    aow_sim_sync_rules_cache(&t);
+    aow_rng_seed(&t.rng, seed);
     t.bugfixes = aow_bugfix_flags_defaults(vanilla_rules);
     t.turn = map->day_turn ? map->day_turn : 1; t.active_player = map->active_player;
     t.simultaneous_turns = map->play_mode == 2; t.winner_player = -1; t.next_combat_id = 1;
@@ -1549,6 +1663,7 @@ bool aow_sim_snapshot_import(aow_sim_t *sim, const void *data, size_t size,
         return false;
     }
     t.rules = rules;
+    aow_sim_sync_rules_cache(&t);
     aow_sim_free(sim);
     *sim = t;
     return true;

@@ -701,8 +701,8 @@ static void do_rmg(Session *s, bool draw)
         (void)aow_ui_cycle(p.ui,area(p,0,5,6,1),"Align",&lc->alignment,aligns,6);
         for (int i = 0; i < 3; ++i) {
             int sp = (int)(lc->spheres[i] % 7);
-            char lbl[16];
-            snprintf(lbl, sizeof lbl, "Sphere %d", i + 1);
+            char lbl[24];
+            snprintf(lbl, sizeof lbl, "Sphere %u", (unsigned)(i + 1));
             if (aow_ui_cycle(p.ui,area(p,0,6+i,6,1),lbl,&sp,spheres,7))
                 lc->spheres[i] = (uint8_t)sp;
         }

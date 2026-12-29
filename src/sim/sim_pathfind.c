@@ -29,13 +29,13 @@ uint8_t aow_sim_stack_capabilities(const aow_sim_t *sim, const aow_sim_stack_t *
 {
     if (!sim || !stack) return AOW_MOVE_WALK;
     const aow_sim_unit_t *transport = transporter(sim, stack);
-    if (transport) return transport->movement;
+    if (transport) return aow_sim_unit_effective_movement(sim, transport);
     uint8_t mask = UINT8_MAX;
     bool any = false;
     for (size_t i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
         uint32_t n = stack->unit_indices[i];
         if (n >= sim->unit_count || sim->units[n].hp <= 0) continue;
-        mask &= sim->units[n].movement;
+        mask &= aow_sim_unit_effective_movement(sim, &sim->units[n]);
         any = true;
     }
     return any && mask ? mask : AOW_MOVE_WALK;
@@ -66,53 +66,85 @@ static bool connects(const aow_sim_t *sim, aow_sim_pos_t from, aow_sim_pos_t to)
     return false;
 }
 
-static aow_movement_tile_t tile(const aow_sim_t *sim, aow_sim_pos_t p)
+typedef struct {
+    bool has_transport;
+    bool transport_missing;
+    int8_t transport_tunnel;
+    bool flood_active;
+    uint8_t transport_caps;
+    const aow_sim_unit_t *transport_unit;
+    size_t unit_count;
+    const aow_sim_unit_t *units[AOW_SIM_STACK_MAX];
+    uint8_t unit_caps[AOW_SIM_STACK_MAX];
+    int8_t unit_tunnel[AOW_SIM_STACK_MAX];
+    size_t level_offsets[AOW_MAP_MAX_LEVELS];
+} move_ctx_t;
+
+static inline size_t index_of_ctx(const aow_sim_t *sim, const move_ctx_t *ctx, aow_sim_pos_t p)
+{
+    return ctx->level_offsets[p.level] + (size_t)p.y * (size_t)sim->map.levels[p.level].width + (size_t)p.x;
+}
+
+static uint8_t hex_overlay_at(const aow_sim_t *sim, const move_ctx_t *ctx, aow_sim_pos_t p)
+{
+    if (!sim || !sim->hex_overlays || !valid(sim, p)) return AOW_HEX_OV_NONE;
+    size_t idx = index_of_ctx(sim, ctx, p);
+    return idx < sim->hex_count ? sim->hex_overlays[idx] : AOW_HEX_OV_NONE;
+}
+
+static aow_movement_tile_t tile(const aow_sim_t *sim, const move_ctx_t *ctx, aow_sim_pos_t p)
 {
     const aow_map_level_t *l = &sim->map.levels[p.level];
     const aow_map_hex_t *h = &l->hexes[(size_t)p.y * l->width + (size_t)p.x];
-    return (aow_movement_tile_t){(uint8_t)(h->terrain_id & 15),
+    uint8_t terr = (uint8_t)(h->terrain_id & 15);
+    if (hex_overlay_at(sim, ctx, p) == AOW_HEX_OV_ICE && (terr == 0 || terr == 10 || terr == 14))
+        terr = 3;
+    return (aow_movement_tile_t){terr,
         (uint8_t)(h->overlay_id >= 0 ? h->overlay_id & 15 : 0), h->elevation,
         h->road_id >= 0 || h->road_mask != 0, h->river_mask != 0, h->overlay_id == 6};
 }
 
-static uint8_t move_cost_with_spells(const aow_sim_t *sim, const aow_sim_stack_t *stack,
-                                      aow_sim_pos_t from, aow_sim_pos_t to,
-                                      bool has_water_mastery, bool flood_active)
+static bool unit_can_tunnel(const aow_sim_t *sim, const aow_sim_unit_t *u, int8_t *cached)
+{
+    if (*cached < 0)
+        *cached = aow_sim_unit_has_tunneling(sim, u) ? 1 : 0;
+    return *cached > 0;
+}
+
+static uint8_t move_cost_with_ctx(const aow_sim_t *sim, const aow_sim_stack_t *stack,
+                                  move_ctx_t *ctx, aow_sim_pos_t from, aow_sim_pos_t to)
 {
     if (!stack || !valid(sim, from) || !valid(sim, to)) return AOW_MOVE_IMPASSABLE;
     if (from.level != to.level) return connects(sim, from, to) ? 2 : AOW_MOVE_IMPASSABLE;
     if (aow_hex_distance((aow_hex_t){from.x, from.y}, (aow_hex_t){to.x, to.y}) != 1)
         return AOW_MOVE_IMPASSABLE;
-    aow_movement_tile_t a = tile(sim, from), b = tile(sim, to);
+    aow_movement_tile_t a = tile(sim, ctx, from), b = tile(sim, ctx, to);
     const aow_map_level_t *tl = &sim->map.levels[to.level];
-    const aow_map_hex_t *th = &tl->hexes[(size_t)to.y * tl->width + (size_t)to.x];
-    uint8_t to_terr = (uint8_t)(th->terrain_id & 15);
-    bool tunnel_ok = to.level > 0 && to_terr != 0 && to_terr != 9 && to_terr != 10 && to_terr != 14;
-    const aow_sim_unit_t *transport = transporter(sim, stack);
-    if (stack->transporter_id != AOW_SIM_NO_ID) {
-        if (!transport) return AOW_MOVE_IMPASSABLE;
-        uint8_t tc = aow_movement_cost(transport->movement, a, b, stack->movement_modifiers);
-        if (tunnel_ok && aow_sim_unit_has_tunneling(sim, transport) && (to_terr == 11 || tc == AOW_MOVE_IMPASSABLE))
+    uint8_t raw_terr = (uint8_t)(tl->hexes[(size_t)to.y * tl->width + (size_t)to.x].terrain_id & 15);
+    uint8_t to_terr = b.terrain;
+    bool tunnel_ok = to.level > 0 && raw_terr != 0 && raw_terr != 9 && raw_terr != 10 && raw_terr != 14;
+    if (ctx->has_transport) {
+        if (ctx->transport_missing) return AOW_MOVE_IMPASSABLE;
+        uint8_t tc = aow_movement_cost(ctx->transport_caps, a, b, stack->movement_modifiers);
+        if (tunnel_ok && unit_can_tunnel(sim, ctx->transport_unit, &ctx->transport_tunnel) &&
+            (to_terr == 11 || tc == AOW_MOVE_IMPASSABLE))
             return 4;
         return tc;
     }
     uint8_t cost = 0;
     bool any = false, all_tunnel = tunnel_ok && to_terr == 11;
-    for (size_t i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
-        uint32_t n = stack->unit_indices[i];
-        if (n >= sim->unit_count || sim->units[n].hp <= 0) continue;
-        uint8_t caps = sim->units[n].movement;
-        if (has_water_mastery) caps |= AOW_MOVE_SWIM;
+    for (size_t i = 0; i < ctx->unit_count; ++i) {
+        uint8_t caps = ctx->unit_caps[i];
         uint8_t c = aow_movement_cost(caps, a, b, stack->movement_modifiers);
-        if (c != AOW_MOVE_IMPASSABLE && flood_active && to.level == 0 &&
-            !(caps & (AOW_MOVE_FLY | AOW_MOVE_SWIM)) && to_terr != 0 && to_terr != 10 && to_terr != 14) {
+        if (c != AOW_MOVE_IMPASSABLE && ctx->flood_active && to.level == 0 &&
+            !(caps & (AOW_MOVE_FLY | AOW_MOVE_SWIM)) && raw_terr != 0 && raw_terr != 10 && raw_terr != 14) {
             c = c < AOW_MOVE_IMPASSABLE - 2 ? (uint8_t)(c + 2) : (uint8_t)(AOW_MOVE_IMPASSABLE - 1);
         }
         if (c == AOW_MOVE_IMPASSABLE) {
-            if (tunnel_ok && aow_sim_unit_has_tunneling(sim, &sim->units[n])) c = 4;
+            if (tunnel_ok && unit_can_tunnel(sim, ctx->units[i], &ctx->unit_tunnel[i])) c = 4;
             else return c;
         } else if (tunnel_ok && to_terr == 11) {
-            if (aow_sim_unit_has_tunneling(sim, &sim->units[n])) c = 4;
+            if (unit_can_tunnel(sim, ctx->units[i], &ctx->unit_tunnel[i])) c = 4;
             else all_tunnel = false;
         }
         if (c > cost) cost = c;
@@ -193,14 +225,6 @@ static size_t pop(heap_t *h)
     return result;
 }
 
-static size_t index_of(const aow_sim_t *sim, aow_sim_pos_t p)
-{
-    size_t n = 0;
-    for (int32_t z = 0; z < p.level; ++z)
-        n += (size_t)sim->map.levels[z].width * sim->map.levels[z].height;
-    return n + (size_t)p.y * sim->map.levels[p.level].width + (size_t)p.x;
-}
-
 static uint64_t heuristic(aow_sim_pos_t p, aow_sim_pos_t goal)
 {
     if (p.level == goal.level)
@@ -222,24 +246,57 @@ static void stack_move_spell_flags(const aow_sim_t *sim, const aow_sim_stack_t *
     }
 }
 
+static void init_move_ctx(const aow_sim_t *sim, const aow_sim_stack_t *stack, move_ctx_t *ctx)
+{
+    memset(ctx, 0, sizeof(*ctx));
+    if (!sim) return;
+    size_t offset = 0;
+    for (size_t z = 0; z < sim->map.level_count && z < AOW_MAP_MAX_LEVELS; ++z) {
+        ctx->level_offsets[z] = offset;
+        offset += (size_t)sim->map.levels[z].width * sim->map.levels[z].height;
+    }
+    bool has_water_mastery = false;
+    stack_move_spell_flags(sim, stack, &has_water_mastery, &ctx->flood_active);
+    if (!stack) return;
+    if (stack->transporter_id != AOW_SIM_NO_ID) {
+        ctx->has_transport = true;
+        const aow_sim_unit_t *transport = transporter(sim, stack);
+        if (!transport) ctx->transport_missing = true;
+        else {
+            ctx->transport_caps = aow_sim_unit_effective_movement(sim, transport);
+            ctx->transport_unit = transport;
+            ctx->transport_tunnel = (ctx->transport_caps & AOW_MOVE_TUNNEL) ? 1 : -1;
+        }
+    } else {
+        for (size_t i = 0; i < stack->unit_count && i < AOW_SIM_STACK_MAX; ++i) {
+            uint32_t n = stack->unit_indices[i];
+            if (n >= sim->unit_count || sim->units[n].hp <= 0) continue;
+            uint8_t caps = aow_sim_unit_effective_movement(sim, &sim->units[n]);
+            ctx->units[ctx->unit_count] = &sim->units[n];
+            ctx->unit_tunnel[ctx->unit_count] = (caps & AOW_MOVE_TUNNEL) ? 1 : -1;
+            ctx->unit_caps[ctx->unit_count] = caps | (has_water_mastery ? AOW_MOVE_SWIM : 0);
+            ++ctx->unit_count;
+        }
+    }
+}
+
 uint8_t aow_sim_stack_move_cost(const aow_sim_t *sim, const aow_sim_stack_t *stack,
                                 aow_sim_pos_t from, aow_sim_pos_t to)
 {
-    bool has_water_mastery = false, flood_active = false;
-    stack_move_spell_flags(sim, stack, &has_water_mastery, &flood_active);
-    return move_cost_with_spells(sim, stack, from, to, has_water_mastery, flood_active);
+    move_ctx_t ctx;
+    init_move_ctx(sim, stack, &ctx);
+    return move_cost_with_ctx(sim, stack, &ctx, from, to);
 }
 
-static void relax(const aow_sim_t *sim, const aow_sim_stack_t *stack, aow_sim_pos_t goal,
+static void relax(const aow_sim_t *sim, const aow_sim_stack_t *stack, move_ctx_t *ctx, aow_sim_pos_t goal,
                   heap_t *heap, uint8_t *seen, const uint8_t *hostile_bits,
-                  bool has_water_mastery, bool flood_active,
                   size_t current, aow_sim_pos_t next)
 {
     node_t *a = &heap->nodes[current];
     if (!valid(sim, next)) return;
-    size_t idx = index_of(sim, next);
+    size_t idx = index_of_ctx(sim, ctx, next);
     if (!same(next, goal) && (hostile_bits[idx >> 3] & (1u << (idx & 7u)))) return;
-    uint8_t cost = move_cost_with_spells(sim, stack, a->pos, next, has_water_mastery, flood_active);
+    uint8_t cost = move_cost_with_ctx(sim, stack, ctx, a->pos, next);
     if (cost == AOW_MOVE_IMPASSABLE) return;
     node_t *b = touch(heap->nodes, seen, idx, next);
     uint64_t g = a->g + cost;
@@ -254,6 +311,8 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
     if (!sim || !stack || !out) return false;
     aow_sim_pos_t start = {stack->x, stack->y, stack->level};
     if (!valid(sim, start) || !valid(sim, goal)) return false;
+    move_ctx_t ctx;
+    init_move_ctx(sim, stack, &ctx);
     size_t count = 0;
     for (size_t z = 0; z < sim->map.level_count && z < AOW_MAP_MAX_LEVELS; ++z)
         count += (size_t)sim->map.levels[z].width * sim->map.levels[z].height;
@@ -283,7 +342,7 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
         const aow_sim_stack_t *s = &sim->stacks[i];
         aow_sim_pos_t p = {s->x, s->y, s->level};
         if (s->owner == stack->owner || !valid(sim, p)) continue;
-        size_t idx = index_of(sim, p);
+        size_t idx = index_of_ctx(sim, &ctx, p);
         uint8_t mask = (uint8_t)(1u << (idx & 7u));
         if (seen[idx >> 3] & mask) continue;
         seen[idx >> 3] |= mask;
@@ -298,14 +357,12 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
     }
     memset(seen, 0, bit_bytes);
     heap_t heap = {nodes, items, 0};
-    size_t origin = index_of(sim, start), target = index_of(sim, goal);
+    size_t origin = index_of_ctx(sim, &ctx, start), target = index_of_ctx(sim, &ctx, goal);
     node_t *initial = touch(nodes, seen, origin, start);
     initial->g = 0; initial->f = heuristic(start, goal);
     push_or_update(&heap, origin);
     size_t limit = sim->hex_count > (SIZE_MAX - 64) / 4 ? SIZE_MAX : sim->hex_count * 4 + 64;
     bool found = false;
-    bool has_water_mastery = false, flood_active = false;
-    stack_move_spell_flags(sim, stack, &has_water_mastery, &flood_active);
     for (size_t expanded = 0; heap.count && expanded < limit; ++expanded) {
         size_t n = pop(&heap);
         if (n == target) { found = true; break; }
@@ -313,16 +370,16 @@ bool aow_sim_find_path(const aow_sim_t *sim, const aow_sim_stack_t *stack,
         aow_sim_pos_t p = nodes[n].pos;
         for (int d = 0; d < 6; ++d) {
             aow_hex_t q = aow_hex_neighbor((aow_hex_t){p.x, p.y}, (aow_hex_direction_t)d);
-            relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, (aow_sim_pos_t){q.x, q.y, p.level});
+            relax(sim, stack, &ctx, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){q.x, q.y, p.level});
         }
         for (size_t i = 0; i < portal_count; ++i) {
             const aow_sim_city_t *c = &sim->cities[portal_indices[i]];
             aow_sim_pos_t cp = city_pos(c), dst = {c->dst_x, c->dst_y, c->dst_level};
-            if (c->has_link && same(cp, p) && dst.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, dst);
-            if (c->has_link && same(dst, p) && cp.level != p.level) relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, cp);
+            if (c->has_link && same(cp, p) && dst.level != p.level) relax(sim, stack, &ctx, goal, &heap, seen, hostile_bits, n, dst);
+            if (c->has_link && same(dst, p) && cp.level != p.level) relax(sim, stack, &ctx, goal, &heap, seen, hostile_bits, n, cp);
             if (same(cp, p)) {
-                relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, (aow_sim_pos_t){p.x, p.y, p.level - 1});
-                relax(sim, stack, goal, &heap, seen, hostile_bits, has_water_mastery, flood_active, n, (aow_sim_pos_t){p.x, p.y, p.level + 1});
+                relax(sim, stack, &ctx, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){p.x, p.y, p.level - 1});
+                relax(sim, stack, &ctx, goal, &heap, seen, hostile_bits, n, (aow_sim_pos_t){p.x, p.y, p.level + 1});
             }
         }
     }

@@ -64,6 +64,46 @@ static bool contains_ci(const char *text, const char *part)
     }
     return false;
 }
+static uint8_t hex_overlay_at(const aow_sim_t *s, int32_t x, int32_t y, int32_t level)
+{
+    if (!s || !s->hex_overlays || level < 0 || level >= s->map.level_count ||
+        level >= AOW_MAP_MAX_LEVELS) return AOW_HEX_OV_NONE;
+    const aow_map_level_t *l = &s->map.levels[level];
+    if (x < 0 || y < 0 || x >= l->width || y >= l->height) return AOW_HEX_OV_NONE;
+    size_t cell = (size_t)y * l->width + (size_t)x;
+    for (int32_t z = 0; z < level; ++z)
+        cell += (size_t)s->map.levels[z].width * s->map.levels[z].height;
+    return cell < s->hex_count ? s->hex_overlays[cell] : AOW_HEX_OV_NONE;
+}
+static bool eq_trimmed_ci(const char *text, const char *name)
+{
+    if (!text || !name) return false;
+    while (*text && (unsigned char)*text <= ' ') ++text;
+    const char *end = text + strlen(text);
+    while (end > text && (unsigned char)end[-1] <= ' ') --end;
+    while (text < end && *name &&
+           tolower((unsigned char)*text) == tolower((unsigned char)*name)) {
+        ++text;
+        ++name;
+    }
+    return text == end && !*name;
+}
+static bool unit_has_fast_healing(const aow_sim_t *s, const aow_sim_unit_t *u)
+{
+    if (!s || !u || !s->rules) return false;
+    for (size_t i = 0; i < s->rules->ability_count; ++i) {
+        const aow_ability_def_t *a = &s->rules->abilities[i];
+        if (a->id < 0 || !a->description) continue;
+        size_t id = (size_t)a->id;
+        if ((bit_get(&u->abilities, id) || (id < 64 && (u->enchantments & (UINT64_C(1) << id)))) &&
+            (eq_trimmed_ci(a->description, "fast healing") ||
+             eq_trimmed_ci(a->description, "regeneration") ||
+             eq_trimmed_ci(a->description, "gives the unit an increased rate of healing") ||
+             eq_trimmed_ci(a->description, "gives the unit an increased rate of healing.")))
+            return true;
+    }
+    return false;
+}
 uint64_t aow_sim_city_spell_bit(const char *name)
 {
     if (contains_ci(name,"spy")) return AOW_CITY_CITY_SPY;
@@ -568,7 +608,12 @@ static bool summon_adjacent(aow_sim_t *s, int32_t own, int32_t id, aow_sim_pos_t
         aow_sim_pos_t candidate={h.x,h.y,where->level}; bool occupied=false;
         for(size_t i=0;i<s->stack_count;i++) if(s->stacks[i].unit_count && at(s->stacks[i].x,s->stacks[i].y,s->stacks[i].level,candidate) && (s->stacks[i].owner!=own || s->stacks[i].unit_count>=AOW_SIM_STACK_MAX)) occupied=true;
         const aow_map_hex_t *hex=&level->hexes[(size_t)h.y*level->width+(size_t)h.x];
-        aow_movement_tile_t tile={(uint8_t)(hex->terrain_id&15),(uint8_t)(hex->overlay_id>=0?hex->overlay_id&15:0),hex->elevation,hex->road_id>=0 || hex->road_mask!=0,hex->river_mask!=0,hex->overlay_id==6};
+        uint8_t terr = (uint8_t)(hex->terrain_id & 15);
+        if (hex_overlay_at(s, h.x, h.y, where->level) == AOW_HEX_OV_ICE &&
+            (terr == 0 || terr == 10 || terr == 14)) terr = 3;
+        aow_movement_tile_t tile = {terr,
+            (uint8_t)(hex->overlay_id >= 0 ? hex->overlay_id & 15 : 0), hex->elevation,
+            hex->road_id >= 0 || hex->road_mask != 0, hex->river_mask != 0, hex->overlay_id == 6};
         if(!occupied && aow_movement_cost(movement,tile,tile,(aow_movement_modifiers_t){0})!=AOW_MOVE_IMPASSABLE) { *where=candidate; return true; }
     }
     return false;
@@ -1635,10 +1680,46 @@ bool aow_sim_end_round(aow_sim_t *s)
         for(size_t j=0;j<s->city_count;j++) {
             aow_sim_city_t *c=&s->cities[j];
             if(c->kind==AOW_STRUCTURE_CITY && !c->razed && c->owner==u->owner && at(u->x,u->y,u->level,(aow_sim_pos_t){c->x,c->y,c->level})) {
-                heal=(c->enchantments&AOW_CITY_FOUNTAIN_OF_LIFE)?4:2; break;
+                heal = ((c->named_enchantments | (uint32_t)c->enchantments) & AOW_CITY_FOUNTAIN_OF_LIFE) ? 4 : 2;
+                break;
             }
         }
-        if(u->hp<u->max_hp) u->hp=(int64_t)u->hp+heal>u->max_hp?u->max_hp:u->hp+heal;
+        if (unit_has_fast_healing(s, u)) heal += 2;
+        uint8_t ov = hex_overlay_at(s, u->x, u->y, u->level);
+        int32_t harm = 0;
+        if (ov == AOW_HEX_OV_POISON || ov == AOW_HEX_OV_HOLY || ov == AOW_HEX_OV_UNHOLY) {
+            bool is_undead = aow_sim_unit_is_undead(s, u);
+            bool is_machine = aow_sim_unit_is_machine(s, u);
+            uint32_t u_imm = 0;
+            aow_sim_unit_effective_elemental_flags(s, u, NULL, &u_imm, NULL, NULL);
+            const aow_sim_player_t *owner_p = player(s, u->owner);
+            int32_t align = (s->rules && u->def_index >= 0 && (size_t)u->def_index < s->rules->unit_count)
+                ? s->rules->units[u->def_index].alignment
+                : (owner_p ? (int32_t)owner_p->alignment : AOW_ALIGN_NEUTRAL);
+            bool is_good = (align == AOW_ALIGN_PURE_GOOD || align == AOW_ALIGN_GOOD);
+            bool is_evil = (align == AOW_ALIGN_EVIL || align == AOW_ALIGN_PURE_EVIL);
+            if (ov == AOW_HEX_OV_POISON) {
+                if (!is_undead && !is_machine && !(u_imm & AOW_DAMAGE_POISON)) harm = 2;
+            } else if (ov == AOW_HEX_OV_HOLY) {
+                if ((is_undead || is_evil) && !(u_imm & AOW_DAMAGE_HOLY)) harm = 2;
+                else if (!is_undead && !is_evil && !is_machine) heal += 1;
+            } else if (ov == AOW_HEX_OV_UNHOLY) {
+                if (is_good && !(u_imm & AOW_DAMAGE_DEATH)) harm = 2;
+                else if (is_undead && !is_good) heal += 1;
+            }
+        }
+        if (harm > 0) {
+            /* Hostile overlays suppress base +1 rest recovery; bonus healing (city/Fountain/Regeneration) offsets attrition. */
+            int64_t net = (int64_t)(heal > 1 ? heal - 1 : 0) - harm;
+            int64_t next_hp = (int64_t)u->hp + net;
+            if (net < 0) {
+                if (u->hp > 1) u->hp = next_hp > 1 ? (int32_t)next_hp : 1;
+            } else if (net > 0 && u->hp < u->max_hp) {
+                u->hp = next_hp > u->max_hp ? u->max_hp : (int32_t)next_hp;
+            }
+        } else if (u->hp < u->max_hp) {
+            u->hp = (int64_t)u->hp + heal > u->max_hp ? u->max_hp : u->hp + heal;
+        }
     }
     for(size_t i=0;i<s->player_count;i++) {
         size_t player_index=i;
@@ -1737,7 +1818,15 @@ bool aow_sim_end_round(aow_sim_t *s)
         }
         const aow_race_def_t *race=NULL;
         if(s->rules) for(size_t j=0;j<s->rules->race_count;j++) if(s->rules->races[j].resource.id==c->race_id) { race=&s->rules->races[j]; break; }
-        aow_city_rules_state_t cs=city_state(s,c); c->population+=aow_city_growth(&cs,race);
+        aow_city_rules_state_t cs = city_state(s, c);
+        int64_t growth = aow_city_growth(&cs, race);
+        uint8_t cov = hex_overlay_at(s, c->x, c->y, c->level);
+        if (cov == AOW_HEX_OV_FERTILE && growth > 0)
+            growth = (growth * 3 + 1) / 2;
+        else if ((cov == AOW_HEX_OV_BARREN || cov == AOW_HEX_OV_POISON) && growth > 0)
+            growth /= 2;
+        int64_t next_pop = (int64_t)c->population + growth;
+        c->population = next_pop > INT32_MAX ? INT32_MAX : (next_pop < 0 ? 0 : (int32_t)next_pop);
         if(!c->anarchy && c->action==AOW_CITY_PRODUCE) {
             int32_t production=10+c->city_size*10;
             bool warmonger=((c->named_enchantments | (uint32_t)c->enchantments) & AOW_CITY_WARMONGER)!=0;

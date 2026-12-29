@@ -831,3 +831,34 @@ rss_mb=86.699
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.26s`).
 - **Release (`-DAOW_BUILD_TESTS=ON`):** 123/123 built with **0 warnings**, **14/14** CTests passed (`4.47s`).
 - **ASan+UBSan (`-O1`):** `l3_sim` (`0.43s`), `l3_ui` (`3.60s`), and `l4_ai` (`0.85s`) passed with **0 errors and 0 leaks**.
+
+## Track 19 — World Overlays, Retail Movement Capabilities, Fast Pathfinding & Warning Cleanup (`S01`–`S20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| World Overlay Pathfinding & Summoning (`S01`–`S05`) | Added frozen-water (`AOW_HEX_OV_ICE` -> terrain `3`) pathfinding (`src/sim/sim_pathfind.c`) and ice-aware `summon_adjacent()` (`src/sim/sim_turn.c`) | Done |
+| Round-End Overlay Attrition, Healing & City Growth (`S06`–`S10`) | Added `hex_overlay_at()` and `unit_has_fast_healing()` (exact trimmed matching for `"fast healing"`, `"regeneration"`, and retail `"Gives the unit an increased rate of healing."`; +2 HP, excluding negated descriptions such as `"Prevents regeneration"`), named `AOW_CITY_FOUNTAIN_OF_LIFE` (+4 HP), non-lethal `AOW_HEX_OV_POISON`/`HOLY`/`UNHOLY` attrition/healing respecting immunities/undead/machine/alignment, and `AOW_HEX_OV_FERTILE` (+50% rounded up, 64-bit safe) / `BARREN`+`POISON` (50%) city growth modifiers (`src/sim/sim_turn.c`) | Done |
+| Per-Ability Movement Cache & Retail `Release.mld` Wording (`S11`–`S15`) | Added `aow_sim_unit_effective_movement()` and the zero-allocation `ability_move_caps[256]` cache on `aow_sim_t` (excluded from wire snapshot/hash, rebuilt by `aow_sim_sync_rules_cache()` at init and snapshot import under the immutable `s->rules` contract, with fallback if the `s->rules` pointer or `ability_count` changes or for IDs >= 256). `ability_desc_move_caps()` uses a closed exact-match lookup table (`eq_desc_ci()`) of canonical short names and verbatim retail `Dict/Release.mld` descriptions, with zero substring or negation heuristics; `aow_sim_unit_has_tunneling()` preserves legacy `"tunnel"`/`"dig"` matching plus verbatim retail burrow (`"Allows the unit to burrow a passageway through subterranean earth."`) (`src/sim/aow_sim.h`, `src/sim/sim_world.c`) | Done |
+| Hoisted `move_ctx_t` Pathfinding Fast Path (`S16`–`S17`) | Hoisted `move_ctx_t` (cached unit/transport movement caps, tunneling state, flood flag, and `level_offsets[]`) once per `aow_sim_find_path()` and `aow_sim_stack_move_cost()`, with tunneling evaluated lazily per-unit inside `move_ctx_t` only on underground tiles (`to.level > 0`), eliminating per-edge ability scans and per-tile `index_of()` loops (`src/sim/sim_pathfind.c`); `pathfind_us` fell from `753.123 us` to **`4.654 us`** (**161.8× faster**) | Done |
+| Warning Cleanup, Net Test Stability & Tests (`S18`–`S20`) | Eliminated the last GCC `-O1` `-Wformat-truncation` warning in `src/ui/ui_screens.c:705` (`char lbl[24]`, `"Sphere %u"`); added 1 ms backoff sleep in `test_lan_tcp_and_udp()` (`tests/test_l5_net.c`) eliminating the parallel CTest UDP loopback flake; added `test_track19_world_overlays_and_movement()` covering frozen water, verbatim retail `Dict/Release.mld` descriptions (cached + fallback); short names (`"Swimming"`, `"Digging"`, `"Flying"` via `aow_sim_sync_rules_cache()`); negative cases (`"Allows the unit to travel unseen in water."`, `"Cannot fly over mountains."`, `"Damaging flying units."`, `"Grants flying units +1 defense."`, `"Attacks against swimming units."`, `"Disables the effect that allows the unit to fly."`); `"Prevents regeneration"` vs `"Gives the unit an increased rate of healing."`; `aio-git-gate` regression tests, `POISON`/`HOLY`/`UNHOLY`, `Regeneration`, `"Can dig through rock."` and `"Can tunnel."` (tunneling), `Fountain of Life`, and `FERTILE`/`BARREN` city growth (`tests/test_l3_sim.c`) | Done |
+
+### Verification Matrix (`Track 19`)
+
+```text
+soft_blit_1to1_mpix_s=590.809
+soft_blit_scaled_mpix_s=273.187
+soft_blit_bilinear_mpix_s=50.645
+soft_fill_opaque_mpix_s=16823.497
+soft_fill_alpha_mpix_s=502.568
+workload=scenario
+soft_text_ilb_us=2.305
+strategic_sync_us=53.154
+strategic_frame_us=5403.525
+pathfind_us=4.654
+vision_us=13.866
+rss_mb=86.891
+```
+
+- **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.00s`).
+- **Release (`-DCMAKE_BUILD_TYPE=Release`):** **0 warnings**, **14/14** CTests passed (`3.82s`).
+- **ASan+UBSan (`-O1`):** 0 warnings, `l3_sim` (`0.20s`), `l3_ui` (`3.41s`), `l4_ai` (`0.35s`), and `l5_net` (`3.41s`) passed (**4/4**, `7.38s`) with **0 errors and 0 leaks**.

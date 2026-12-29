@@ -297,6 +297,11 @@ typedef struct {
         aow_sim_pos_t spawn_pos;
         char name[48];
     } hero_offer;
+    /* Derived from immutable s->rules at init/snapshot import (excluded from wire snapshot/hash). */
+    uint8_t ability_move_caps[256];
+    const aow_ruleset_t *ability_move_rules;
+    size_t ability_move_count;
+    bool ability_move_ready;
 } aow_sim_t;
 
 typedef enum {
@@ -369,6 +374,8 @@ bool aow_sim_take_event_audio(aow_sim_t *sim, char *song_out, size_t song_cap,
 void aow_sim_check_hex_events(aow_sim_t *sim, int32_t player_id, aow_sim_pos_t pos);
 void aow_sim_check_turn_events(aow_sim_t *sim);
 bool aow_sim_unit_has_tunneling(const aow_sim_t *sim, const aow_sim_unit_t *u);
+uint8_t aow_sim_unit_effective_movement(const aow_sim_t *s, const aow_sim_unit_t *u);
+void aow_sim_sync_rules_cache(aow_sim_t *s);
 bool aow_sim_unit_is_concealed(const aow_sim_t *sim, const aow_sim_unit_t *u, int32_t viewer_player);
 int32_t aow_sim_unit_gold_upkeep(const aow_sim_t *s, const aow_sim_unit_t *u);
 int32_t aow_sim_player_gold_upkeep(const aow_sim_t *s, const aow_sim_player_t *p);

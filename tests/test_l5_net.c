@@ -201,11 +201,22 @@ static bool test_lan_tcp_and_udp(void)
     for (unsigned i = 0; i < sizeof announcement.session_id; ++i) announcement.session_id[i] = (uint8_t)(i + 1);
     dh = aow_lan_discovery_host_open(0, "127.0.0.1", aow_lan_discovery_client_bound_port(dc), &announcement); CHECK(dh);
     CHECK(aow_lan_discovery_host_announce(dh));
-    for (unsigned i = 0; i < 1000; ++i) { CHECK(aow_lan_discovery_client_poll(dc, 100)); found = aow_lan_discovery_client_hosts(dc, &count); if (count) break; }
+    for (unsigned i = 0; i < 1000; ++i) {
+        CHECK(aow_lan_discovery_client_poll(dc, 100));
+        found = aow_lan_discovery_client_hosts(dc, &count);
+        if (count) break;
+        if (i >= 10) aow_sleep_ms(1);
+    }
     CHECK(count == 1 && found && !strcmp(found[0].announcement.game_name, "Test game") && !strcmp(found[0].announcement.map_name, "Test map"));
     CHECK(found[0].announcement.player_count == 2 && found[0].announcement.max_players == 4 && found[0].announcement.turn_mode == AOW_TURN_SIMULTANEOUS && found[0].announcement.tcp_port == 2345 && !memcmp(found[0].announcement.session_id, announcement.session_id, sizeof announcement.session_id));
     CHECK(aow_lan_discovery_client_probe(dc, "127.0.0.1", aow_lan_discovery_host_bound_port(dh)));
-    for (unsigned i = 0; i < 1000; ++i) { CHECK(aow_lan_discovery_host_poll(dh)); CHECK(aow_lan_discovery_client_poll(dc, 500)); found = aow_lan_discovery_client_hosts(dc, &count); if (count && found[0].last_seen_ms == 500) break; }
+    for (unsigned i = 0; i < 1000; ++i) {
+        CHECK(aow_lan_discovery_host_poll(dh));
+        CHECK(aow_lan_discovery_client_poll(dc, 500));
+        found = aow_lan_discovery_client_hosts(dc, &count);
+        if (count && found[0].last_seen_ms == 500) break;
+        if (i >= 10) aow_sleep_ms(1);
+    }
     CHECK(count == 1 && found[0].last_seen_ms == 500);
     CHECK(aow_lan_discovery_client_poll(dc, 1501)); (void)aow_lan_discovery_client_hosts(dc, &count); CHECK(count == 0);
     host = aow_lan_host_open(0); CHECK(host); port = aow_lan_host_bound_port(host); CHECK(port);
