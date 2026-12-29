@@ -348,7 +348,7 @@ bool aow_net_random_bytes(void *out, size_t len)
     gen_random_fn generate = (gen_random_fn)(void (*)(void))GetProcAddress(bcrypt, "BCryptGenRandom");
     if (generate) {
         while (remaining != 0) {
-            ULONG chunk = remaining > MAXULONG ? MAXULONG : (ULONG)remaining;
+            ULONG chunk = remaining > 0xFFFFFFFFUL ? 0xFFFFFFFFUL : (ULONG)remaining;
             if (generate(NULL, bytes, chunk, BCRYPT_USE_SYSTEM_PREFERRED_RNG) < 0)
                 break;
             bytes += chunk;
