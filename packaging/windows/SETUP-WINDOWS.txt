@@ -1,0 +1,6 @@
+Age of Wonders Native Port - 1-Click Setup
+
+Run Setup.bat or launch the Setup Wizard from the Start Menu. Select your
+legally owned GOG Age of Wonders game data and follow the wizard to finish
+setup. Use Play.bat to launch, or Setup.bat to change settings later.
+The port does not include the original game data.
