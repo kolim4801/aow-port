@@ -260,6 +260,12 @@ bool aow_ui_draw_cursor(aow_ui_ctx_t *ctx, aow_ui_asset_t *cursors, aow_ui_curso
     static const uint32_t slots[] = {0, 64, 50, 62, 65, 80, 52, 66, 68, 67, 69};
     if (!paint(ctx) || !ctx->mouse_valid || !cursors || !cursors->loaded) return false;
     uint32_t index = (unsigned)cursor < sizeof slots / sizeof slots[0] ? slots[cursor] : 0;
+    if (cursor == AOW_CURSOR_ATTACK)
+        index = 49u + (uint32_t)((ctx->renderer->telemetry.frame_count / 6u) % 3u);
+    else if (cursor == AOW_CURSOR_RANGED)
+        index = 80u + (uint32_t)((ctx->renderer->telemetry.frame_count / 5u) % 4u);
+    else if (cursor == AOW_CURSOR_SPELL)
+        index = 52u + (uint32_t)((ctx->renderer->telemetry.frame_count / 5u) % 4u);
     char prefix[80];
     snprintf(prefix, sizeof prefix, "ui-%s", cursors->sprite_key);
     aow_sprite_t *sp = aow_sprite_cache_load_ilb_slot(&ctx->renderer->cache, &cursors->library, prefix, index);

@@ -196,6 +196,13 @@ typedef struct {
 } aow_ui_mod_state_t;
 
 typedef struct {
+    int32_t col, row, level;
+    uint16_t frame, max_frames;
+    uint8_t effect_id; /* 0=Magic, 1=Enchant, 2=ExplBig, 3=Destr, 4=StormLgt, 5=SolarFl, 6=PoisnCld, 7=Swarm, 8=TwinkGr, 9=Smoke */
+    bool active;
+} aow_ui_strat_fx_t;
+
+typedef struct {
     aow_hex_render_map_t map;
     aow_sim_path_t path;
     aow_hex_render_unit_t *render_units;
@@ -222,6 +229,10 @@ typedef struct {
     double move_anim_from_x, move_anim_from_y, move_anim_to_x, move_anim_to_y;
     float move_anim_t;
     bool move_anim_active;
+    aow_sim_pos_t move_path[32];
+    uint8_t move_path_len, move_path_step;
+    int32_t move_facing;
+    aow_ui_strat_fx_t strat_fx[8];
     aow_sim_pos_t hover, selection;
     aow_sim_pos_t hover_path_goal;
     uint32_t hover_path_stack_id;
@@ -312,6 +323,11 @@ typedef struct {
     uint8_t attack_anim_frames;
     uint8_t active_ability; /* 0 = none, 1..9 = AOW_CMD_TACTICAL_ABILITY value+1 */
     struct { uint32_t unit_id; uint8_t frames; } dying[4];
+    aow_sim_pos_t move_path[32];
+    uint8_t move_path_len, move_path_step;
+    int32_t move_facing;
+    uint32_t hurt_unit_id;
+    uint8_t hurt_frames;
 } aow_ui_tactical_state_t;
 
 typedef struct {

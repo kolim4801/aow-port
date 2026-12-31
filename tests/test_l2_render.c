@@ -396,6 +396,66 @@ cleanup:
     aow_hex_renderer_destroy(&hex); aow_renderer_shutdown(&r); return ok;
 }
 
+static bool test_track20_animation_sequences(void)
+{
+    const char *dir = getenv("AOW_DATA_DIR");
+    const int32_t frames[] = {0, 1, 2};
+    const char *keys[4];
+    bool ok = false;
+    aow_vfs_t *vfs = NULL;
+    aow_renderer_t r = {0};
+    aow_hex_renderer_t hex = {0};
+    aow_hex_render_map_t map;
+    aow_hex_render_cell_t cells[3][32 * 24];
+    aow_image_sequence_t seq = {.library = "Images/Effects/FireSm.ILB", .mode = 1};
+    uint64_t hash;
+    if (!dir || !*dir) { puts("SKIP track20 animations (AOW_DATA_DIR unset)"); return true; }
+    vfs = aow_vfs_create();
+    CHECK_CLEAN(vfs && aow_vfs_mount_dir(vfs, 0, "owner", dir));
+    CHECK_CLEAN(init_renderer(&r, 640, 480, AOW_CRT_NONE));
+    CHECK_CLEAN(aow_hex_renderer_init(&hex, &r, vfs));
+    CHECK_CLEAN(hex.has_amshell && hex.amshell.slot_count == 25);
+    CHECK_CLEAN(hex.has_firesm && hex.firesm.slot_count > 0);
+    CHECK_CLEAN(hex.has_smoke && hex.smoke.slot_count > 0);
+    CHECK_CLEAN(hex.has_gnd_holy && hex.gnd_holy.slot_count > 0);
+    CHECK_CLEAN(hex.has_gnd_unholy && hex.gnd_unholy.slot_count > 0);
+    CHECK_CLEAN(hex.has_gnd_poison && hex.gnd_poison.slot_count > 0);
+    keys[0] = aow_hex_renderer_eval_sequence(&hex, &seq, 0, false, NULL, NULL);
+    keys[1] = aow_hex_renderer_eval_sequence(&hex, &seq, 3, false, NULL, NULL);
+    CHECK_CLEAN(keys[0] && keys[1] && strcmp(keys[0], keys[1]) != 0);
+    seq = (aow_image_sequence_t){.library = "Images/GND_HOLY.ILB", .mode = 4,
+        .frame_delay = 1, .frames = {frames, COUNT(frames)}};
+    for (size_t i = 0; i < 3; ++i)
+        keys[i] = aow_hex_renderer_eval_sequence(&hex, &seq, (uint32_t)i * 6u, false, NULL, NULL);
+    keys[3] = aow_hex_renderer_eval_sequence(&hex, &seq, 18, false, NULL, NULL);
+    CHECK_CLEAN(keys[0] && keys[1] && keys[2] && keys[3]);
+    CHECK_CLEAN(strcmp(keys[0], keys[1]) && strcmp(keys[1], keys[2]) && strcmp(keys[0], keys[2]));
+    CHECK_CLEAN(strcmp(keys[0], keys[3]) == 0);
+    keys[3] = aow_hex_renderer_eval_sequence(&hex, &seq, 18, true, NULL, NULL);
+    CHECK_CLEAN(keys[3] && strcmp(keys[2], keys[3]) == 0);
+    seq.library = "Images/GND_POIS.ILB"; seq.mode = 5; seq.frame_delay = 0;
+    for (size_t i = 0; i < 4; ++i)
+        keys[i] = aow_hex_renderer_eval_sequence(&hex, &seq, (uint32_t)i * 3u, false, NULL, NULL);
+    CHECK_CLEAN(keys[0] && keys[1] && keys[2] && keys[3]);
+    CHECK_CLEAN(strcmp(keys[0], keys[1]) && strcmp(keys[1], keys[2]) && strcmp(keys[0], keys[2]));
+    CHECK_CLEAN(strcmp(keys[1], keys[3]) == 0);
+    seq = (aow_image_sequence_t){.library = "Images/AMShell.ILB", .mode = 0, .frame_or_count = 0};
+    CHECK_CLEAN(aow_hex_renderer_eval_sequence(&hex, &seq, 0, false, NULL, NULL));
+    make_map(&map, cells, 8, 8);
+    map.show_fog = false;
+    cells[0][3 + 3 * 8].cell_fx_flags = AOW_CELL_FX_AMSHELL | AOW_CELL_FX_FIREWALL |
+        AOW_CELL_FX_SMOKE | AOW_CELL_FX_THORNS;
+    aow_camera_pan_to(&r.camera, -40, -40, true);
+    CHECK_CLEAN(draw_map(&r, &hex, &map));
+    hash = aow_renderer_framebuffer_hash(&r);
+    map.anim_tick = 18;
+    CHECK_CLEAN(draw_map(&r, &hex, &map) && aow_renderer_framebuffer_hash(&r) != hash);
+    ok = true;
+cleanup:
+    aow_hex_renderer_destroy(&hex); aow_renderer_shutdown(&r); aow_vfs_destroy(vfs);
+    return ok;
+}
+
 static bool test_owner_corpus_1080p(void)
 {
     const char *dir = getenv("AOW_DATA_DIR"); char png[1024]; bool ok = false;
@@ -438,6 +498,6 @@ int main(void)
     if (!mkdtemp(temp_dir) || atexit(cleanup) != 0) return 1;
     if (!test_camera_pan_zoom_culling() || !test_aspect_and_ui_scale() || !test_shaders_and_postfx() ||
         !test_soft_blit_fastpaths() || !test_soft_blitter_and_text() || !test_sprite_cache_lru() || !test_hex_multilayer_overlays_png() ||
-        !test_owner_corpus_1080p()) return 1;
+        !test_track20_animation_sequences() || !test_owner_corpus_1080p()) return 1;
     puts("L2 render tests passed"); return 0;
 }

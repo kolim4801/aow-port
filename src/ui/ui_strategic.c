@@ -11,8 +11,23 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <strings.h>
 #include <time.h>
+
+static bool str_has_ci(const char *text, const char *part)
+{
+    if (!text || !part) return false;
+    for (; *text; ++text) {
+        const char *a = text, *b = part;
+        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
+        if (!*b) return true;
+    }
+    return false;
+}
+
+static bool str_equal_ci(const char *text, const char *word)
+{
+    return strlen(text) == strlen(word) && str_has_ci(text, word);
+}
 
 static bool strategic_name_contains_word(const char *haystack, const char *word)
 {
@@ -226,6 +241,53 @@ static const char *ensure_map_obj_sprite(aow_hex_renderer_t *hex, const aow_terr
     return NULL;
 }
 
+static bool is_animated_seq(const aow_image_sequence_t *seq)
+{
+    return seq && seq->library && *seq->library &&
+        (seq->frames.count > 1 || seq->mode == 1 || seq->mode == 5 || seq->overlay != NULL);
+}
+
+static const aow_image_sequence_t *find_animated_map_seq(const aow_terrain_def_t *def, uint32_t slot_hint)
+{
+    if (!def) return NULL;
+    const aow_image_list_t *lists[] = {&def->secondary_images, &def->images};
+    const aow_image_sequence_t *first = NULL;
+    bool has_hint = false;
+    for (size_t n = 0; n < sizeof lists / sizeof lists[0]; ++n) {
+        const aow_image_list_t *list = lists[n];
+        if (!list->slots) continue;
+        if (slot_hint != UINT32_MAX && slot_hint < list->count) {
+            const aow_image_sequence_t *hint = list->slots[slot_hint];
+            if (is_animated_seq(hint)) return hint;
+            if (hint) has_hint = true;
+        }
+        if (!first && !has_hint) for (size_t i = 0; i < list->count; ++i) {
+            if (!is_animated_seq(list->slots[i])) continue;
+            first = list->slots[i];
+            break;
+        }
+    }
+    return has_hint ? NULL : first;
+}
+
+static bool is_volcano_overlay(const aow_terrain_def_t *def)
+{
+    if (!def) return false;
+    if (def->resource.id == 349 || def->resource.id == 350 || str_has_ci(def->label, "WL_VOLC"))
+        return true;
+    const aow_image_list_t *lists[] = {&def->secondary_images, &def->images};
+    for (size_t n = 0; n < sizeof lists / sizeof lists[0]; ++n) {
+        const aow_image_list_t *list = lists[n];
+        if (!list->slots) continue;
+        for (size_t i = 0; i < list->count; ++i) {
+            const aow_image_sequence_t *seq = list->slots[i];
+            if (seq && (str_has_ci(seq->library, "WL_VOLC") ||
+                        (seq->overlay && str_has_ci(seq->overlay->library, "WL_VOLC")))) return true;
+        }
+    }
+    return false;
+}
+
 static const aow_image_sequence_t *first_mountain_sequence(const aow_terrain_def_t *def)
 {
     if (!def) return NULL;
@@ -235,7 +297,7 @@ static const aow_image_sequence_t *first_mountain_sequence(const aow_terrain_def
         if (!seq || !seq->library || !*seq->library) continue;
         const char *name = seq->library;
         for (const char *p = name; *p; ++p) if (*p == '/' || *p == '\\') name = p + 1;
-        if (strcasecmp(name, "MOUNTAIN.ILB") == 0 || strcasecmp(name, "MOUNTAIN") == 0) return seq;
+        if (str_equal_ci(name, "MOUNTAIN.ILB") || str_equal_ci(name, "MOUNTAIN")) return seq;
     }
     return NULL;
 }
@@ -358,14 +420,17 @@ static const char *resolve_portrait_key(aow_ui_session_t *s, const aow_sim_playe
     return pk ? pk : aow_hex_renderer_ensure_sprite(&s->hex_renderer, "Images/Faces/R_Faces.ILB", UINT32_MAX);
 }
 
-static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
-                                                aow_unit_anim_state_t anim, uint32_t anim_tick)
+static bool resolve_unit_frame_anim(aow_ui_session_t *s, const aow_sim_unit_t *u, int32_t facing,
+                                    aow_unit_anim_state_t anim, uint32_t anim_tick, aow_unit_anim_frame_t *out)
 {
     const aow_unit_def_t *def = NULL;
     const aow_gfx_def_t *gfx = NULL;
     int32_t gfx_id = 0;
     bool has_gfx_id = false;
-    if (!s || !u || !s->has_rules || !s->vfs) return NULL;
+    if (!s || !u || !s->has_rules || !s->vfs) {
+        *out = (aow_unit_anim_frame_t){0};
+        return false;
+    }
     if (u->is_leader || u->hero_index >= 0) {
         int32_t race = strategic_owner_race(&s->sim, u->owner);
         for (size_t i = 0; i < s->rules.hero_resource_count; ++i)
@@ -386,8 +451,15 @@ static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_s
         if (!gfx) for (size_t i = 0; i < s->rules.unit_gfx_count; ++i)
             if (s->rules.unit_gfx[i].resource.id == gfx_id) { gfx = &s->rules.unit_gfx[i]; break; }
     }
-    return aow_hex_renderer_resolve_unit_anim(&s->hex_renderer, &s->rules, gfx, def,
-        u->facing, anim, anim_tick);
+    return aow_hex_renderer_resolve_unit_frame(&s->hex_renderer, &s->rules, gfx, def,
+        facing, anim, anim_tick, out);
+}
+
+static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
+                                                aow_unit_anim_state_t anim, uint32_t anim_tick)
+{
+    aow_unit_anim_frame_t out;
+    return resolve_unit_frame_anim(s, u, u ? u->facing : 2, anim, anim_tick, &out) ? out.sprite_key : NULL;
 }
 
 static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
@@ -419,6 +491,8 @@ void aow_ui_strategic_free(aow_ui_session_t *s)
     s->strategic.move_anim_active = false;
     s->strategic.move_anim_t = 0.0f;
     s->strategic.move_anim_stack_id = 0;
+    s->strategic.move_path_len = s->strategic.move_path_step = 0;
+    memset(s->strategic.strat_fx, 0, sizeof s->strategic.strat_fx);
     s->strategic.hover_path_valid = false;
     s->strategic.hover_path_stack_id = 0;
     s->strategic.hover_path_tick = 0;
@@ -608,7 +682,9 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                                  (strstr(label, "hill") || strstr(label, "Hill"))) || mountain_seq)
                             dst->feature = AOW_FEATURE_HILLS;
                     }
-                    if (mountain_seq && (dst->feature == AOW_FEATURE_HILLS || dst->feature == AOW_FEATURE_MOUNTAIN)) {
+                    bool mountain_slots = mountain_seq &&
+                        (dst->feature == AOW_FEATURE_HILLS || dst->feature == AOW_FEATURE_MOUNTAIN);
+                    if (mountain_slots) {
                         uint32_t slot = aow_mountain_slot(dst->terrain, dst->feature, x, y);
                         if (slot < 30u)
                             dst->overlay_sprite_key = aow_hex_renderer_ensure_sprite(&s->hex_renderer,
@@ -617,6 +693,8 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                     if (!dst->overlay_sprite_key) {
                         dst->overlay_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, overlay, "overlay", UINT32_MAX);
                     }
+                    if (!mountain_slots || is_volcano_overlay(overlay))
+                        dst->overlay_anim_seq = find_animated_map_seq(overlay, UINT32_MAX);
                     ui->static_features[l][idx] = dst->feature;
                     ui->static_flags[l][idx] = dst->flags;
                     dst->structure_sprite_key = NULL;
@@ -733,6 +811,8 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             dst->feature = ui->static_features[l][idx];
             dst->flags = ui->static_flags[l][idx];
             dst->structure_sprite_key = NULL;
+            dst->structure_anim_seq = NULL;
+            dst->cell_fx_flags = 0;
             dst->enchanted = false;
             const aow_map_level_t *lvl = &sim->map.levels[l];
             size_t sx = ui->map.width ? idx % ui->map.width : 0;
@@ -768,10 +848,20 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
             int32_t res_id = site->structure_index < sim->map.structure_count ?
                 sim->map.structures[site->structure_index].resource_id : -1;
             const aow_terrain_def_t *structure = structure_by_id(sim->rules, res_id);
+            uint32_t slot = UINT32_MAX;
+            dst->cell_fx_flags = 0;
             if (site->kind == AOW_STRUCTURE_CITY) {
                 uint32_t base = site->level > 0 ? 40u : 0u;
-                uint32_t slot = site->razed ? base + 6u : site->walls == AOW_WALL_STONE ? base + 3u :
+                slot = site->razed ? base + 6u : site->walls == AOW_WALL_STONE ? base + 3u :
                     site->walls == AOW_WALL_WOOD ? base + 2u : base;
+                if (site->razed) {
+                    dst->cell_fx_flags |= AOW_CELL_FX_SMOKE;
+                } else {
+                    uint32_t cmask = site->named_enchantments | (uint32_t)site->enchantments;
+                    if (cmask & AOW_CITY_ANTI_MAGIC_SHELL) dst->cell_fx_flags |= AOW_CELL_FX_AMSHELL;
+                    if (cmask & AOW_CITY_WALL_OF_FIRE) dst->cell_fx_flags |= AOW_CELL_FX_FIREWALL;
+                    if (cmask & AOW_CITY_WALL_OF_THORNS) dst->cell_fx_flags |= AOW_CELL_FX_THORNS;
+                }
                 if (structure) dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", slot);
                 else {
                     static const char *const cities[] = {"Images/City1.ILB", "Images/City2.ILB", "Images/City3.ILB", "Images/City4.ILB"};
@@ -784,6 +874,8 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
                 if (!structure) structure = terrain_by_id(sim->rules, res_id);
                 dst->structure_sprite_key = ensure_map_obj_sprite(&s->hex_renderer, structure, "structure", UINT32_MAX);
             }
+            dst->structure_anim_seq = (site->kind == AOW_STRUCTURE_CITY || site->razed)
+                ? NULL : find_animated_map_seq(structure, slot);
             if (site->kind == AOW_STRUCTURE_CAVE || site->kind == AOW_STRUCTURE_TELEPORT) {
                 dst->feature = AOW_FEATURE_GATEWAY;
                 if (site->level > 0) dst->flags |= AOW_CELL_FLAG_GATEWAY_UP;
@@ -894,20 +986,35 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
         const aow_unit_def_t *def = strategic_unit_def(sim->rules, lead);
         if (def) race = def->race_id;
         if (race < 0) race = strategic_owner_race(sim, lead ? lead->owner : st->owner);
-        aow_unit_anim_state_t anim = (ui->move_anim_active && st->id == ui->move_anim_stack_id) ?
-            AOW_UNIT_ANIM_WALK : AOW_UNIT_ANIM_IDLE;
+        bool walking = ui->move_anim_active && st->id == ui->move_anim_stack_id;
+        aow_unit_anim_state_t anim = walking ? AOW_UNIT_ANIM_WALK : AOW_UNIT_ANIM_IDLE;
+        int32_t facing = walking ? ui->move_facing : (lead ? lead->facing : 2);
+        aow_unit_anim_frame_t uframe;
+        (void)resolve_unit_frame_anim(s, lead, facing, anim, (uint32_t)s->frame_count, &uframe);
         ui->render_units[units++] = (aow_hex_render_unit_t){.col=st->x,.row=st->y,.layer=(aow_hex_layer_t)st->level,
             .owner=st->owner < 0 ? UINT32_MAX : (uint32_t)st->owner,.selected=st->id==ui->stack_id,
             .hp_pips=(uint8_t)(hp>8?8:hp),.hp_max=8,.mp_pips=(uint8_t)(mp>8?8:mp),.mp_max=8,
-            .stack_count=st->unit_count,.sprite_key=resolve_unit_sprite_key_anim(s, lead, anim, (uint32_t)s->frame_count),
+            .stack_count=st->unit_count,.sprite_key=uframe.sprite_key,
+            .shadow_sprite_key=uframe.shadow_key,.overlay_sprite_key=uframe.overlay_key,
+            .overlay_ox=uframe.overlay_ox,.overlay_oy=uframe.overlay_oy,
             .race_id=(uint8_t)(race < 0 ? 0 : race > UINT8_MAX ? UINT8_MAX : race),
             .is_leader=lead && lead->is_leader,
             .flip_x=false};
-        if (ui->move_anim_active && st->id == ui->move_anim_stack_id) {
-            float u = 1.0f - ui->move_anim_t;
-            double inv = (double)(u * u * u);
-            ui->render_units[units - 1].offset_x = (ui->move_anim_from_x - ui->move_anim_to_x) * inv;
-            ui->render_units[units - 1].offset_y = (ui->move_anim_from_y - ui->move_anim_to_y) * inv;
+        if (walking) {
+            double u = 1.0 - ui->move_anim_t;
+            if (ui->move_path_len > 0) {
+                double final_x, final_y;
+                aow_camera_hex_to_world(&s->renderer.camera, st->x, st->y, &final_x, &final_y);
+                double ease = 1.0 - u * u * u;
+                double cur_x = ui->move_anim_from_x + (ui->move_anim_to_x - ui->move_anim_from_x) * ease;
+                double cur_y = ui->move_anim_from_y + (ui->move_anim_to_y - ui->move_anim_from_y) * ease;
+                ui->render_units[units - 1].offset_x = cur_x - final_x;
+                ui->render_units[units - 1].offset_y = cur_y - final_y;
+            } else {
+                double inv = u * u * u;
+                ui->render_units[units - 1].offset_x = (ui->move_anim_from_x - ui->move_anim_to_x) * inv;
+                ui->render_units[units - 1].offset_y = (ui->move_anim_from_y - ui->move_anim_to_y) * inv;
+            }
         }
     }
     ui->map.units = ui->render_units;
@@ -962,6 +1069,7 @@ bool aow_ui_strategic_sync_map(aow_ui_session_t *s)
     ui->map.show_grid = ui->show_grid;
     ui->map.show_fog = true;
     ui->map.water_anim_frame = (uint32_t)(s->frame_count / 8);
+    ui->map.anim_tick = (uint32_t)s->frame_count;
     return true;
 }
 
@@ -1127,17 +1235,6 @@ static void strategic_select_arena_paths(const aow_sim_t *sim,
     paths[2] = "TCMaps/Blank000.HSM";
 }
 
-static bool str_has_ci(const char *text, const char *part)
-{
-    if (!text || !part) return false;
-    for (; *text; ++text) {
-        const char *a = text, *b = part;
-        while (*a && *b && tolower((unsigned char)*a) == tolower((unsigned char)*b)) { ++a; ++b; }
-        if (!*b) return true;
-    }
-    return false;
-}
-
 static const char *pick_place_sfx(const aow_ui_session_t *s, const aow_sim_city_t *c)
 {
     if (!s || !s->vfs || !c || c->razed || c->kind == AOW_STRUCTURE_CITY) return NULL;
@@ -1171,6 +1268,26 @@ static const char *pick_place_sfx(const aow_ui_session_t *s, const aow_sim_city_
     return (sfx && aow_vfs_exists(s->vfs, sfx)) ? sfx : NULL;
 }
 
+static int32_t strat_hex_dir(int32_t fx, int32_t fy, int32_t tx, int32_t ty)
+{
+    for (int32_t d = 0; d < 6; ++d) {
+        aow_hex_t next = aow_hex_neighbor((aow_hex_t){fx, fy}, (aow_hex_direction_t)d);
+        if (next.x == tx && next.y == ty) return d;
+    }
+    if (tx < fx) return ty < fy ? AOW_HEX_NW : AOW_HEX_SW;
+    if (tx > fx) return ty < fy ? AOW_HEX_NE : AOW_HEX_SE;
+    return ty < fy ? AOW_HEX_N : AOW_HEX_S;
+}
+
+static void set_strat_move_segment(aow_ui_strategic_state_t *ui, const aow_camera_t *cam)
+{
+    aow_sim_pos_t from = ui->move_path[ui->move_path_step];
+    aow_sim_pos_t to = ui->move_path[ui->move_path_step + 1u];
+    aow_camera_hex_to_world(cam, from.x, from.y, &ui->move_anim_from_x, &ui->move_anim_from_y);
+    aow_camera_hex_to_world(cam, to.x, to.y, &ui->move_anim_to_x, &ui->move_anim_to_y);
+    ui->move_facing = strat_hex_dir(from.x, from.y, to.x, to.y);
+}
+
 static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_t actor,
                               aow_sim_pos_t dst)
 {
@@ -1184,15 +1301,26 @@ static void strategic_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint
         stack = had_stack ? strategic_stack(s, actor) : NULL;
         if (stack && (stack->x != old_x || stack->y != old_y) && stack->level == old_level) {
             aow_ui_strategic_state_t *ui = &s->strategic;
-            if (ui->move_anim_active && ui->move_anim_stack_id == stack->id) {
-                float u = 1.0f - ui->move_anim_t;
-                double inv = (double)(u * u * u);
-                ui->move_anim_from_x = ui->move_anim_to_x + (ui->move_anim_from_x - ui->move_anim_to_x) * inv;
-                ui->move_anim_from_y = ui->move_anim_to_y + (ui->move_anim_from_y - ui->move_anim_to_y) * inv;
-            } else {
-                aow_camera_hex_to_world(&s->renderer.camera, old_x, old_y, &ui->move_anim_from_x, &ui->move_anim_from_y);
+            aow_sim_pos_t new_pos = {stack->x, stack->y, stack->level};
+            ui->move_path[0] = (aow_sim_pos_t){old_x, old_y, old_level};
+            ui->move_path_step = 0;
+            ui->move_path_len = 0;
+            for (size_t i = 0; i < ui->path.count && i + 1u < sizeof ui->move_path / sizeof ui->move_path[0]; ++i) {
+                aow_sim_pos_t prev = ui->move_path[i], next = ui->path.steps[i];
+                if (next.level != old_level ||
+                    aow_hex_distance((aow_hex_t){prev.x, prev.y}, (aow_hex_t){next.x, next.y}) != 1u)
+                    break;
+                ui->move_path[i + 1u] = next;
+                if (next.x == new_pos.x && next.y == new_pos.y) {
+                    ui->move_path_len = (uint8_t)(i + 2u);
+                    break;
+                }
             }
-            aow_camera_hex_to_world(&s->renderer.camera, stack->x, stack->y, &ui->move_anim_to_x, &ui->move_anim_to_y);
+            if (!ui->move_path_len) {
+                ui->move_path[1] = new_pos;
+                ui->move_path_len = 2;
+            }
+            set_strat_move_segment(ui, &s->renderer.camera);
             ui->move_anim_stack_id = stack->id;
             ui->move_anim_t = 0.0f;
             ui->move_anim_active = true;
@@ -1241,6 +1369,59 @@ static void pan_center_hex(aow_camera_t *cam, int32_t col, int32_t row, bool ins
     aow_camera_hex_to_world(cam, col, row, &wx, &wy);
     aow_camera_pan_to(cam, wx - cam->viewport_w / (2.0 * z),
                       wy - cam->viewport_h / (2.0 * z), instant);
+}
+
+static void spawn_strat_fx(aow_ui_strategic_state_t *ui, int32_t col, int32_t row, int32_t level,
+                           uint8_t effect_id, uint16_t max_frames)
+{
+    size_t count = sizeof ui->strat_fx / sizeof ui->strat_fx[0];
+    size_t slot = 0;
+    while (slot < count && ui->strat_fx[slot].active) ++slot;
+    if (slot == count) {
+        size_t oldest = 0;
+        for (size_t i = 1; i < count; ++i)
+            if (ui->strat_fx[i].frame > ui->strat_fx[oldest].frame) oldest = i;
+        slot = count - 1u;
+        if (oldest < slot)
+            memmove(&ui->strat_fx[oldest], &ui->strat_fx[oldest + 1u],
+                    (slot - oldest) * sizeof ui->strat_fx[0]);
+    }
+    ui->strat_fx[slot] = (aow_ui_strat_fx_t){
+        .col = col, .row = row, .level = level, .effect_id = effect_id,
+        .max_frames = max_frames, .active = max_frames != 0
+    };
+}
+
+static void draw_strat_fx(aow_ui_session_t *s)
+{
+    static const struct { const char *library; uint32_t count; } effects[] = {
+        {"Images/Effects/Magic.ILB", 132},
+        {"Images/Effects/Enchant.ILB", 77},
+        {"Images/Effects/ExplBig.ILB", 30},
+        {"Images/Effects/Destr.ILB", 18},
+        {"Images/Effects/StormLgt.ILB", 35},
+        {"Images/Effects/SolarFl.ilb", 14},
+        {"Images/Effects/PoisnCld.ILB", 10},
+        {"Images/Effects/Swarm.ILB", 22},
+        {"Images/Effects/TwinkGr.ILB", 32},
+        {"Images/SMOKE.ILB", 12}
+    };
+    const aow_ui_strategic_state_t *ui = &s->strategic;
+    const aow_camera_t *cam = &s->renderer.camera;
+    int32_t size = (int32_t)(64.0 * cam->zoom);
+    for (size_t i = 0; i < sizeof ui->strat_fx / sizeof ui->strat_fx[0]; ++i) {
+        const aow_ui_strat_fx_t *fx = &ui->strat_fx[i];
+        if (!fx->active || fx->level != (int32_t)ui->map.active_layer ||
+            fx->effect_id >= sizeof effects / sizeof effects[0]) continue;
+        uint32_t slot = (uint32_t)fx->frame * effects[fx->effect_id].count / fx->max_frames;
+        const char *key = aow_hex_renderer_ensure_sprite(&s->hex_renderer, effects[fx->effect_id].library, slot);
+        aow_sprite_t *sprite = key ? aow_sprite_cache_get(&s->renderer.cache, key) : NULL;
+        if (!sprite) continue;
+        double x, y;
+        aow_camera_hex_to_screen(cam, fx->col, fx->row, &x, &y);
+        aow_rect_t rect = {(int32_t)floor(x - size / 2.0), (int32_t)floor(y - size / 2.0), size, size};
+        aow_renderer_draw_sprite(&s->renderer, sprite, rect, (aow_color_t){255, 255, 255, 255});
+    }
 }
 
 static void strategic_tome(aow_ui_session_t *s, int w, int h)
@@ -1333,11 +1514,24 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if (s->sim.map.viewed_layer>=layers) s->sim.map.viewed_layer=0;
     if (draw && !aow_ui_strategic_sync_map(s)) return;
     aow_ui_strategic_state_t *st = &s->strategic;
-    if (!draw && st->move_anim_active) {
-        st->move_anim_t += 0.10f;
-        if (st->move_anim_t >= 1.0f) {
-            st->move_anim_active = false;
-            st->move_anim_t = 1.0f;
+    if (!draw) {
+        if (st->move_anim_active) {
+            st->move_anim_t += 0.14f;
+            if (st->move_anim_t >= 1.0f) {
+                if (st->move_path_step + 2u < st->move_path_len) {
+                    ++st->move_path_step;
+                    st->move_anim_t -= 1.0f;
+                    set_strat_move_segment(st, &s->renderer.camera);
+                } else {
+                    st->move_anim_active = false;
+                    st->move_anim_t = 1.0f;
+                    st->move_path_len = 0;
+                }
+            }
+        }
+        for (size_t i = 0; i < sizeof st->strat_fx / sizeof st->strat_fx[0]; ++i) {
+            aow_ui_strat_fx_t *fx = &st->strat_fx[i];
+            if (fx->active && ++fx->frame >= fx->max_frames) fx->active = false;
         }
     }
     aow_ui_ctx_t *u = &s->ui;
@@ -1566,6 +1760,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     if (draw) {
         s->renderer.viewport=map_inner;
         (void)aow_hex_renderer_draw(&s->hex_renderer,&st->map,&s->renderer.camera);
+        draw_strat_fx(s);
         s->renderer.viewport=saved_vp;
         aow_ui_draw_stone_frame(u,&s->assets[AOW_UI_ASSET_GENERICF],
                                 (aow_rect_t){0,0,map_pane_w,map_pane_h},true);
@@ -2075,7 +2270,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
     aow_ui_tooltip(u,turn_rect,"End Turn (Ctrl+Enter)");
     if (draw && turn->loaded) {
         aow_renderer_fill_rect(u->renderer,turn_rect,(aow_color_t){24,20,12,255});
-        (void)aow_ui_draw_asset_slot(u,turn,(uint32_t)(s->frame_count%16),
+        (void)aow_ui_draw_asset_slot(u,turn,(uint32_t)((s->frame_count/4u)%16u),
                                      (aow_rect_t){turn_rect.x+1,turn_rect.y+1,36,36});
     }
     uint8_t requests[16], req_total=0;
@@ -2518,7 +2713,7 @@ static void do_strategic(aow_ui_session_t *s, bool draw)
             const aow_dir_entry_t *e=&st->save_files.items[i];
             if (e->is_dir || !e->name) continue;
             const char *ext=strrchr(e->name,'.');
-            if (!ext || (strcasecmp(ext,".sav")!=0 && strcasecmp(ext,".asg")!=0)) continue;
+            if (!ext || (!str_equal_ci(ext,".sav") && !str_equal_ci(ext,".asg"))) continue;
             entries[entry_count++]=e->name;
         }
         if (st->save_selected>=entry_count) st->save_selected=entry_count>0?entry_count-1:0;
@@ -2839,6 +3034,40 @@ static void detail_back(aow_ui_session_t *s, detail_page_t page)
     }
 }
 
+static uint8_t strategic_spell_fx(const aow_spell_def_t *spell)
+{
+    if (!spell) return 0;
+    const char *name = spell->description;
+    if (str_has_ci(name, "fireball") || str_has_ci(name, "hellfire") || str_has_ci(name, "meteor")) return 2;
+    if (str_has_ci(name, "earthquake") || str_has_ci(name, "raz")) return 3;
+    if (str_has_ci(name, "storm") || str_has_ci(name, "lightning") || str_has_ci(name, "tempest")) return 4;
+    if (str_has_ci(name, "holy") || str_has_ci(name, "sun") || str_has_ci(name, "life")) return 5;
+    if (str_has_ci(name, "poison") || str_has_ci(name, "plague") ||
+        str_has_ci(name, "pestilence") || str_has_ci(name, "blight")) return 6;
+    if (str_has_ci(name, "swarm") || str_has_ci(name, "entangle")) return 7;
+    if (str_has_ci(name, "enchant") || str_has_ci(name, "bless") ||
+        str_has_ci(name, "haste") || str_has_ci(name, "spell")) return 1;
+    switch (spell->sphere) {
+    case AOW_SPHERE_FIRE: return 2;
+    case AOW_SPHERE_AIR: return 4;
+    case AOW_SPHERE_LIFE: return 5;
+    default: return 0;
+    }
+}
+
+static aow_sim_pos_t strategic_spell_fx_pos(const aow_sim_t *sim, uint32_t target, aow_sim_pos_t destination)
+{
+    if (target < sim->city_count && sim->cities[target].kind == AOW_STRUCTURE_CITY) {
+        const aow_sim_city_t *city = &sim->cities[target];
+        return (aow_sim_pos_t){city->x, city->y, city->level};
+    }
+    for (size_t i = 0; i < sim->unit_count; ++i) {
+        const aow_sim_unit_t *unit = &sim->units[i];
+        if (unit->id == target) return (aow_sim_pos_t){unit->x, unit->y, unit->level};
+    }
+    return destination;
+}
+
 static bool detail_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_t actor,
                            uint32_t target, int32_t value, int32_t argument)
 {
@@ -2849,12 +3078,14 @@ static bool detail_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_
         cmd.destination.level=-1;
     bool ok=aow_sim_exec_cmd(&s->sim,&cmd);
     if (ok && kind==AOW_CMD_CAST_STRATEGIC_SPELL) {
+        const aow_spell_def_t *sp = s->sim.rules ? aow_ruleset_find_spell(s->sim.rules, value) : NULL;
+        aow_sim_pos_t pos = strategic_spell_fx_pos(&s->sim, target, cmd.destination);
+        if (pos.level >= 0)
+            spawn_strat_fx(&s->strategic, pos.x, pos.y, pos.level, strategic_spell_fx(sp), 36);
         const char *sfx="Sfx/Attack/Magic01.WAV";
         if (argument==2 || argument>=100) {
             sfx="Sfx/Attack/SpellWard.wav";
-        } else if (s->has_rules) {
-            const aow_spell_def_t *sp=aow_ruleset_find_spell(&s->rules,value);
-            if (sp) {
+        } else if (sp) {
                 const char *sn=sp->description?sp->description:"";
                 if (strstr(sn,"Anarchy") || strstr(sn,"anarchy") || strstr(sn,"Chaos")) sfx="Sfx/Attack/MAnarchy.WAV";
                 else if (strstr(sn,"Decay") || strstr(sn,"decay")) sfx="Sfx/Attack/MDecay.wav";
@@ -2868,10 +3099,16 @@ static bool detail_command(aow_ui_session_t *s, aow_sim_cmd_kind_t kind, uint32_
                 case 6: sfx="Sfx/Attack/m_Water.WAV"; break;
                 default: break;
                 }
-            }
         }
         if (s->vfs && !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Attack/Magic01.WAV";
         aow_ui_session_play_ui_sfx(s,sfx);
+    } else if (ok && (kind==AOW_CMD_CITY_RAZE || kind==AOW_CMD_CITY_PILLAGE) &&
+               actor < s->sim.city_count) {
+        const aow_sim_city_t *city = &s->sim.cities[actor];
+        if (kind == AOW_CMD_CITY_RAZE)
+            spawn_strat_fx(&s->strategic, city->x, city->y, city->level, 3, 36);
+        spawn_strat_fx(&s->strategic, city->x, city->y, city->level, 9,
+                       kind == AOW_CMD_CITY_RAZE ? 48 : 36);
     } else if (ok && kind==AOW_CMD_SET_RESEARCH) {
         const char *sfx="Sfx/Events/Mana.WAV";
         if (s->vfs && !aow_vfs_exists(s->vfs,sfx)) sfx="Sfx/Int/Pagef1.WAV";

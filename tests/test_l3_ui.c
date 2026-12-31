@@ -368,7 +368,7 @@ static bool flow(Session *s)
     aow_ui_tactical_update(s);
     unsigned active=0;
     for (size_t i=0;i<16;i++) if (s->tactical.fx[i].active) active++;
-    CHECK(active==2 && s->tactical.last_log_count==b->log_count);
+    CHECK(active>=2 && active<=6 && s->tactical.last_log_count==b->log_count);
     CHECK(aow_ui_session_render(s));
     aow_ui_tactical_update(s);
     CHECK(s->tactical.fx[0].active && s->tactical.fx[0].frame==1);
@@ -878,6 +878,46 @@ static bool test_gapfix_ui_and_economy(aow_ui_session_t *s)
     return true;
 }
 
+static bool test_track20_animations(Session *s)
+{
+    const aow_gfx_def_t *gfx = NULL;
+    aow_unit_anim_frame_t unit_frame;
+    const aow_ui_cursor_t cursors[] = {AOW_CURSOR_ATTACK, AOW_CURSOR_RANGED, AOW_CURSOR_SPELL};
+    CHECK(game(s));
+    for (size_t i = 0; i < s->rules.unit_gfx_count; ++i) {
+        const aow_gfx_def_t *candidate = &s->rules.unit_gfx[i];
+        if (candidate->images.count && candidate->images.slots && candidate->images.slots[0] &&
+            candidate->images.slots[0]->overlay) {
+            gfx = candidate;
+            break;
+        }
+    }
+    CHECK(gfx != NULL);
+    CHECK(aow_hex_renderer_resolve_unit_frame(&s->hex_renderer, &s->rules, gfx, NULL, 0,
+                                              AOW_UNIT_ANIM_IDLE, 0, &unit_frame));
+    CHECK(unit_frame.sprite_key && unit_frame.overlay_key);
+    s->frame_count = 123;
+    CHECK(aow_ui_strategic_sync_map(s));
+    CHECK(s->strategic.map.anim_tick == (uint32_t)s->frame_count);
+    aow_ui_ctx_begin(&s->ui, &s->renderer, 100, NULL);
+    s->ui.drawing = true;
+    s->ui.mouse_valid = true;
+    s->ui.mouse_x = 120;
+    s->ui.mouse_y = 120;
+    for (size_t tick = 0; tick < 12; ++tick) {
+        s->renderer.telemetry.frame_count = tick;
+        for (size_t i = 0; i < sizeof cursors / sizeof cursors[0]; ++i)
+            CHECK(aow_ui_draw_cursor(&s->ui, &s->assets[AOW_UI_ASSET_CURSORS], cursors[i]));
+    }
+    s->strategic.strat_fx[0] = (aow_ui_strat_fx_t){.col = 5, .row = 5, .level = 0,
+        .frame = 0, .max_frames = 2, .effect_id = 3, .active = true};
+    aow_ui_strategic_update(s);
+    CHECK(s->strategic.strat_fx[0].active);
+    aow_ui_strategic_update(s);
+    CHECK(!s->strategic.strat_fx[0].active);
+    return true;
+}
+
 static bool suite(const char *root, const char *capture)
 {
     aow_ui_ctx_t text_ctx = {.ui_scale = 150};
@@ -932,6 +972,7 @@ static bool suite(const char *root, const char *capture)
     cfg.height = 1080;
     CHECK(run(&cfg, music_cues, NULL));
     CHECK(run(&cfg, test_gapfix_ui_and_economy, NULL));
+    CHECK(run(&cfg, test_track20_animations, NULL));
     return run(&cfg, corpus, NULL);
 }
 

@@ -69,6 +69,15 @@ static bool render(const aow_ilb_t *lib, const image_t *im, const canvas_t *dst)
     unsigned key = im->color_key & (indexed ? 255u : 65535u);
     unsigned alpha = im->class_id == AOW_ILB_CLASS_TRANSPARENT_RLE16 ||
                      im->class_id == AOW_ILB_CLASS_TRANSPARENT_PICTURE16 ? 128 : 255;
+    bool blended = im->record_version >= 3 && im->show_info[0] == 2;
+    unsigned blend_mode = blended ? im->show_info[1] : 0;
+    unsigned blend_pct = blended ? le32(im->show_info + 4) : 100;
+    if (blend_pct > 100) blend_pct = 100;
+    bool glow_blend = blended && !indexed && (blend_mode == 2 || blend_mode == 3);
+    if (blended && !glow_blend && (blend_mode == 1 || blend_mode == 5) && blend_pct < 100) {
+        unsigned ba = (blend_pct * 255u + 50u) / 100u;
+        if (ba < alpha) alpha = ba;
+    }
     const aow_ilb_palette_t *palette = im->own_palette;
     if (indexed && !palette) {
         if (im->palette_index >= lib->palette_count) return false;
@@ -133,7 +142,20 @@ static bool render(const aow_ilb_t *lib, const image_t *im, const canvas_t *dst)
                     g = six ? (g << 2) | (g >> 4) : expand5(g);
                     b = expand5(value & 31u);
                 }
-                if (indexed || alpha == 255) {
+                if (glow_blend) {
+                    unsigned peak = r > g ? r : g;
+                    if (b > peak) peak = b;
+                    unsigned ga = peak ? (peak * blend_pct + 50u) / 100u : 0;
+                    if (ga > 255u) ga = 255u;
+                    if (ga > 0) {
+                        unsigned nr = (r * 255u + peak / 2u) / peak;
+                        unsigned ng = (g * 255u + peak / 2u) / peak;
+                        unsigned nb = (b * 255u + peak / 2u) / peak;
+                        blend(dst, ox + (int64_t)x, oy + (int64_t)y, nr, ng, nb, ga);
+                    }
+                } else if (alpha == 0) {
+                    /* skip transparent pixel */
+                } else if (alpha == 255) {
                     if (dx >= 0 && dx < dst->width) {
                         uint8_t *p = dst_row + (size_t)dx * 4;
                         p[0] = (uint8_t)r; p[1] = (uint8_t)g;

@@ -70,12 +70,13 @@ static const aow_unit_def_t *unit_def(const aow_ruleset_t *rules, const aow_sim_
     return NULL;
 }
 
-static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
-                                                aow_unit_anim_state_t anim, uint32_t anim_tick)
+static const aow_gfx_def_t *resolve_unit_gfx_def(const aow_ui_session_t *s, const aow_sim_unit_t *u,
+                                                const aow_unit_def_t **out_def)
 {
     const aow_unit_def_t *def = NULL;
     const aow_gfx_def_t *gfx = NULL;
-    if (!s || !u || !s->has_rules || !s->vfs) return NULL;
+    if (out_def) *out_def = NULL;
+    if (!s || !u || !s->has_rules) return NULL;
     int32_t gfx_id=0;
     bool has_gfx=false;
     if (u->is_leader || u->hero_index>=0) {
@@ -98,8 +99,29 @@ static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_s
         if (!gfx) for (size_t i=0;i<s->rules.unit_gfx_count;++i)
             if (s->rules.unit_gfx[i].resource.id==gfx_id) { gfx=&s->rules.unit_gfx[i]; break; }
     }
-    return aow_hex_renderer_resolve_unit_anim(&s->hex_renderer, &s->rules, gfx, def,
-        u->facing, anim, anim_tick);
+    if (out_def) *out_def = def;
+    return gfx;
+}
+
+static bool resolve_unit_frame_anim(aow_ui_session_t *s, const aow_sim_unit_t *u, int32_t facing,
+                                    aow_unit_anim_state_t anim, uint32_t anim_tick,
+                                    aow_unit_anim_frame_t *out)
+{
+    if (!s || !u || !s->has_rules || !s->vfs) {
+        *out = (aow_unit_anim_frame_t){0};
+        return false;
+    }
+    const aow_unit_def_t *def;
+    const aow_gfx_def_t *gfx = resolve_unit_gfx_def(s,u,&def);
+    return aow_hex_renderer_resolve_unit_frame(&s->hex_renderer,&s->rules,gfx,def,
+                                               facing,anim,anim_tick,out);
+}
+
+static const char *resolve_unit_sprite_key_anim(aow_ui_session_t *s, const aow_sim_unit_t *u,
+                                                aow_unit_anim_state_t anim, uint32_t anim_tick)
+{
+    aow_unit_anim_frame_t out;
+    return resolve_unit_frame_anim(s,u,u?u->facing:2,anim,anim_tick,&out) ? out.sprite_key : NULL;
 }
 
 static const char *resolve_unit_sprite_key(aow_ui_session_t *s, const aow_sim_unit_t *u)
@@ -225,6 +247,29 @@ static bool wall_at(const aow_tactical_battle_t *b, int x, int y)
 
 static bool actor_has_ability_ci(const aow_ui_session_t *s, const aow_sim_unit_t *u, const char *needle);
 
+static void unit_render_offset(const aow_ui_tactical_state_t *t, const aow_camera_t *cam,
+                               const fighter_t *f, bool walking, double *dx, double *dy)
+{
+    *dx=0.0;
+    *dy=0.0;
+    if (walking) {
+        float remaining=1.0f-t->move_t;
+        float ease=1.0f-remaining*remaining*remaining;
+        double cur_x=t->move_from_x+(t->move_to_x-t->move_from_x)*ease;
+        double cur_y=t->move_from_y+(t->move_to_y-t->move_from_y)*ease;
+        double final_x,final_y;
+        aow_camera_hex_to_world(cam,f->pos.x,f->pos.y,&final_x,&final_y);
+        *dx=cur_x-final_x;
+        *dy=cur_y-final_y;
+    }
+    if (t->lunge_frames && f->unit->id==t->lunge_unit_id) {
+        float phase=(float)t->lunge_frames/8.0f;
+        float amount=phase<0.5f?phase*2.0f:(1.0f-phase)*2.0f;
+        *dx+=t->lunge_dx*amount;
+        *dy+=t->lunge_dy*amount;
+    }
+}
+
 static void sync_field(aow_ui_session_t *s, field_t *field)
 {
     static const aow_hex_terrain_t tc_id_map[16] = {
@@ -248,6 +293,7 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
     map->selected_row=a?a->pos.y:0;
     map->unit_count=0;
     map->water_anim_frame=(uint32_t)(s->frame_count/8);
+    map->anim_tick=(uint32_t)s->frame_count;
     uint64_t nearest=UINT64_MAX;
     for (int i=0;i<field->count;i++) {
         const fighter_t *f=&field->roster[i];
@@ -257,15 +303,23 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
         const aow_unit_def_t *def=s->has_rules?unit_def(&s->rules,u):NULL;
         int32_t race=def?def->race_id:owner_race(&s->sim,u->owner);
         if (race<0) race=owner_race(&s->sim,u->owner);
+        bool walking=t->move_active && u->id==t->move_unit_id;
+        int32_t facing=walking?t->move_facing:u->facing;
         aow_unit_anim_state_t anim=AOW_UNIT_ANIM_IDLE;
-        uint32_t anim_tick=(uint32_t)s->frame_count;
+        uint32_t anim_tick=map->anim_tick;
         if (dframes) {
             anim=AOW_UNIT_ANIM_DEATH;
-            anim_tick=(uint32_t)(18u - dframes);
-        } else if (t->attack_anim_frames && u->id==t->attack_anim_unit_id)
+            anim_tick=36u-dframes;
+        } else if (t->hurt_frames>0 && u->id==t->hurt_unit_id)
+            anim=AOW_UNIT_ANIM_HURT;
+        else if (t->attack_anim_frames && u->id==t->attack_anim_unit_id)
             anim=(aow_unit_anim_state_t)t->attack_anim_kind;
-        else if (t->move_active && u->id==t->move_unit_id)
+        else if (walking)
             anim=AOW_UNIT_ANIM_WALK;
+        aow_unit_anim_frame_t uframe;
+        (void)resolve_unit_frame_anim(s,u,facing,anim,anim_tick,&uframe);
+        double offset_x,offset_y;
+        unit_render_offset(t,&s->renderer.camera,f,walking,&offset_x,&offset_y);
         t->render_units[map->unit_count++]=(aow_hex_render_unit_t){
             .col=f->pos.x,.row=f->pos.y,.owner=(uint32_t)u->owner,.selected=f==a,
             .race_id=(uint8_t)(race<0?0:race>UINT8_MAX?UINT8_MAX:race),
@@ -273,19 +327,9 @@ static void sync_field(aow_ui_session_t *s, field_t *field)
             .flip_x=false,
             .hp_pips=pips(u->hp,u->max_hp),.mp_pips=pips(u->mp,u->max_mp),
             .hp_max=8,.mp_max=8,.stack_count=1,
-            .sprite_key=resolve_unit_sprite_key_anim(s, u, anim, anim_tick)};
-        if (t->move_active && u->id==t->move_unit_id) {
-            float remaining=1.0f-t->move_t;
-            double inv=(double)(remaining*remaining*remaining);
-            t->render_units[map->unit_count-1].offset_x=(t->move_from_x-t->move_to_x)*inv;
-            t->render_units[map->unit_count-1].offset_y=(t->move_from_y-t->move_to_y)*inv;
-        }
-        if (t->lunge_frames && u->id==t->lunge_unit_id) {
-            float phase=(float)t->lunge_frames/8.0f;
-            float amount=phase<0.5f?phase*2.0f:(1.0f-phase)*2.0f;
-            t->render_units[map->unit_count-1].offset_x+=t->lunge_dx*amount;
-            t->render_units[map->unit_count-1].offset_y+=t->lunge_dy*amount;
-        }
+            .sprite_key=uframe.sprite_key,.shadow_sprite_key=uframe.shadow_key,
+            .overlay_sprite_key=uframe.overlay_key,.overlay_ox=uframe.overlay_ox,.overlay_oy=uframe.overlay_oy,
+            .offset_x=offset_x,.offset_y=offset_y};
         if (a && f->side!=a->side) {
             uint64_t d=distance_to(a,f->pos.x,f->pos.y);
             if (d && d<nearest) { nearest=d; field->enemy=f; }
@@ -502,17 +546,76 @@ static const char *pick_unit_hit_death_sfx(const aow_ui_session_t *s, const aow_
     return died ? "Sfx/Hit_Death/D_Norm1.WAV" : "Sfx/Hit_Death/H_Norm1.WAV";
 }
 
-static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b,
-                      const field_t *field)
+enum {
+    FX_ARROW=0, FX_JAVELIN=10, FX_POISON_DART, FX_DEATH_JAVELIN,
+    FX_BOULDER, FX_STONES, FX_MUSKET, FX_DEATH_BOLT, FX_HOLY_BOLT, FX_COLD_BOLT,
+    FX_LIGHTNING_BOLT, FX_MAGIC_BOLT, FX_POISON_BOLT, FX_FIRE_BREATH,
+    FX_DEATH_BREATH, FX_COLD_BREATH, FX_POISON_BREATH, FX_HOLY_BREATH,
+    FX_BLOOD_SMALL=30, FX_BLOOD_MEDIUM, FX_BLOOD_BIG,
+    FX_ALT_BLOOD_SMALL, FX_ALT_BLOOD_MEDIUM, FX_ALT_BLOOD_BIG,
+    FX_FLYING_BLOOD_SMALL, FX_FLYING_BLOOD_MEDIUM, FX_FLYING_BLOOD_BIG,
+    FX_MELEE_SPARK, FX_WALL_CRUMBLE, FX_HEAL_TOUCH, FX_TURN_UNDEAD, FX_WEB,
+    FX_ENTANGLE, FX_POSSESS, FX_DAZE, FX_SEDUCE, FX_CHARM
+};
+
+static int ranged_fx(const aow_ui_session_t *s, const aow_sim_unit_t *u)
 {
-    for (size_t i=0;i<16;i++)
+    static const struct { const char *ability; int effect; } choices[]={
+        {"boulder",FX_BOULDER}, {"catapult",FX_BOULDER},
+        {"sling",FX_STONES}, {"throw stone",FX_STONES}, {"hurl stone",FX_STONES},
+        {"musket",FX_MUSKET}, {"cannon",FX_MUSKET},
+        {"death javelin",FX_DEATH_JAVELIN}, {"poison dart",FX_POISON_DART},
+        {"javelin",FX_JAVELIN},
+        {"death bolt",FX_DEATH_BOLT}, {"holy bolt",FX_HOLY_BOLT},
+        {"cold bolt",FX_COLD_BOLT}, {"ice bolt",FX_COLD_BOLT},
+        {"lightning bolt",FX_LIGHTNING_BOLT}, {"magic bolt",FX_MAGIC_BOLT},
+        {"poison bolt",FX_POISON_BOLT},
+        {"death breath",FX_DEATH_BREATH}, {"cold breath",FX_COLD_BREATH},
+        {"ice breath",FX_COLD_BREATH}, {"poison breath",FX_POISON_BREATH},
+        {"holy breath",FX_HOLY_BREATH}, {"fire breath",FX_FIRE_BREATH}
+    };
+    for (size_t i=0;i<sizeof choices/sizeof choices[0];i++)
+        if (actor_has_ability_ci(s,u,choices[i].ability)) return choices[i].effect;
+    return FX_ARROW;
+}
+
+static int ability_fx(const aow_ui_session_t *s, const aow_sim_unit_t *u,
+                      const aow_sim_cmd_t *cmd, bool heal)
+{
+    if (heal) return FX_HEAL_TOUCH;
+    if (cmd) {
+        switch (cmd->value) {
+        case 1: return FX_SEDUCE;
+        case 2: return actor_has_ability_ci(s,u,"entangle") &&
+                       !actor_has_ability_ci(s,u,"web") ? FX_ENTANGLE : FX_WEB;
+        case 5: return FX_TURN_UNDEAD;
+        default: return 0;
+        }
+    }
+    static const struct { const char *ability; int effect; } choices[]={
+        {"web",FX_WEB}, {"entangle",FX_ENTANGLE}, {"turn undead",FX_TURN_UNDEAD},
+        {"possess",FX_POSSESS}, {"seduce",FX_SEDUCE}, {"charm",FX_CHARM},
+        {"dominate",FX_CHARM}, {"daze",FX_DAZE}, {"stun",FX_DAZE}
+    };
+    for (size_t i=0;i<sizeof choices/sizeof choices[0];i++)
+        if (actor_has_ability_ci(s,u,choices[i].ability)) return choices[i].effect;
+    return 0;
+}
+
+static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow_tactical_battle_t *b,
+                      const field_t *field, const aow_sim_cmd_t *cmd)
+{
+    if (!cmd) for (size_t i=0;i<16;i++)
         if (t->fx[i].active && ++t->fx[i].frame>=t->fx[i].max_frames)
             t->fx[i].active=false;
     if (b->log_count<t->last_log_count) t->last_log_count=0;
     size_t count=b->log_count<AOW_SIM_COMBAT_LOG_MAX?b->log_count:AOW_SIM_COMBAT_LOG_MAX;
+    if (cmd && count && t->last_log_count==count) --t->last_log_count;
     for (size_t i=t->last_log_count;i<count;i++) {
         const aow_combat_log_entry_t *e=&b->log[i];
         if (e->event!=AOW_CMD_TACTICAL_ATTACK && e->event!=AOW_CMD_TACTICAL_CAST && e->event!=AOW_CMD_TACTICAL_ABILITY) continue;
+        const aow_sim_cmd_t *action=cmd && i+1==count && e->event==(uint32_t)cmd->kind &&
+            e->actor_id==cmd->actor_id && e->target_id==cmd->target_id ? cmd : NULL;
         const fighter_t *a=NULL, *d=NULL;
         for (int j=0;j<field->count;j++) {
             if (field->roster[j].unit->id==e->actor_id) a=&field->roster[j];
@@ -529,20 +632,38 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
             t->pending_cast_valid=false;
         }
         if (!a) continue;
-        if (d) target_pos=d->pos;
+        bool wall_hit=action && action->kind==AOW_CMD_TACTICAL_ATTACK && action->argument==3;
+        if (wall_hit) {
+            target_pos=action->destination;
+            d=NULL;
+        } else if (d) target_pos=d->pos;
+        else if (e->event==AOW_CMD_TACTICAL_ABILITY && e->target_id==AOW_SIM_NO_ID)
+            target_pos=action && action->value==3 ? action->destination : a->pos;
         else if (!matched_cast || e->target_id!=AOW_SIM_NO_ID) continue;
         t->attack_anim_unit_id=e->actor_id;
         t->attack_anim_kind=(uint8_t)(e->event==AOW_CMD_TACTICAL_CAST?AOW_UNIT_ANIM_CAST:AOW_UNIT_ANIM_ATTACK);
         t->attack_anim_frames=12;
-        bool heal=e->event==AOW_CMD_TACTICAL_CAST && d && a->side==d->side && e->value>0;
-        if (d && !heal && e->value>0) {
+        bool ally=d && a->side==d->side;
+        bool heal=ally && ((e->event==AOW_CMD_TACTICAL_CAST && e->value>0) ||
+            (e->event==AOW_CMD_TACTICAL_ABILITY &&
+             (action ? action->value==0 : actor_has_ability_ci(s,a->unit,"heal"))));
+        int ability_effect=e->event==AOW_CMD_TACTICAL_ABILITY ? ability_fx(s,a->unit,action,heal) : 0;
+        bool damage=d && !heal && e->value>0;
+        if (e->event==AOW_CMD_TACTICAL_ABILITY) {
+            if (action) damage=damage && (action->value==3 || action->value==8 || action->value==9);
+            else if (ability_effect>=FX_WEB) damage=false;
+        }
+        if (damage) {
             t->flash_unit_id=e->target_id;
             t->flash_frames=6;
+            t->hurt_unit_id=e->target_id;
+            t->hurt_frames=t->flash_frames;
         }
         aow_ui_tc_fx_kind_t kind=e->event==AOW_CMD_TACTICAL_CAST?
             (heal?AOW_TC_FX_HEAL:AOW_TC_FX_FIRE):
             (distance_to(a,target_pos.x,target_pos.y)>1?AOW_TC_FX_RANGED:AOW_TC_FX_MELEE);
         int effect=0;
+        uint16_t duration=30;
         if (e->event==AOW_CMD_TACTICAL_CAST && s->sim.rules && spell_id) {
             const aow_spell_def_t *spell=aow_ruleset_find_spell(s->sim.rules,spell_id);
             if (spell) {
@@ -572,11 +693,31 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
                 default: kind=AOW_TC_FX_FIRE; effect=1; break;
                 }
             }
-        } else if (e->event==AOW_CMD_TACTICAL_ATTACK && distance_to(a,target_pos.x,target_pos.y)>1 &&
-                   wall_at(b,target_pos.x,target_pos.y)) {
-            effect=9;
+        } else if (e->event==AOW_CMD_TACTICAL_ATTACK) {
+            if (wall_hit || wall_at(b,target_pos.x,target_pos.y)) {
+                effect=9;
+                spawn_fx(t,AOW_TC_FX_MELEE,target_pos.x,target_pos.y,target_pos.x,target_pos.y,FX_WALL_CRUMBLE,24);
+            } else if (kind==AOW_TC_FX_RANGED) {
+                effect=ranged_fx(s,a->unit);
+                if (effect==FX_MUSKET)
+                    spawn_fx(t,AOW_TC_FX_FIRE,target_pos.x,target_pos.y,target_pos.x,target_pos.y,9,20);
+            } else {
+                effect=FX_MELEE_SPARK;
+                duration=14;
+            }
+        } else if (ability_effect) {
+            kind=heal?AOW_TC_FX_HEAL:AOW_TC_FX_MELEE;
+            effect=ability_effect;
         }
-        spawn_fx(t,kind,a->pos.x,a->pos.y,target_pos.x,target_pos.y,effect,30);
+        spawn_fx(t,kind,a->pos.x,a->pos.y,target_pos.x,target_pos.y,effect,duration);
+        if (damage && d->unit->hp>0) {
+            const aow_gfx_def_t *dgfx=resolve_unit_gfx_def(s,d->unit,NULL);
+            bool alt_blood=dgfx && dgfx->type!=0;
+            int tier=e->value>=10?2:e->value>=5?1:0;
+            spawn_fx(t,AOW_TC_FX_MELEE,d->pos.x,d->pos.y,d->pos.x,d->pos.y,
+                     (alt_blood?FX_ALT_BLOOD_SMALL:FX_BLOOD_SMALL)+tier,20);
+            spawn_fx(t,AOW_TC_FX_MELEE,d->pos.x,d->pos.y,d->pos.x,d->pos.y,FX_FLYING_BLOOD_SMALL+tier,22);
+        }
         if (d) {
             int32_t value=e->value>0?(heal?e->value:-e->value):0;
             spawn_fx(t,AOW_TC_FX_DAMAGE_TEXT,a->pos.x,a->pos.y,target_pos.x,target_pos.y,value,30);
@@ -594,11 +735,11 @@ static void update_fx(aow_ui_session_t *s, aow_ui_tactical_state_t *t, const aow
                 size_t dslot=0;
                 for (size_t di=0;di<4;di++) if (t->dying[di].frames==0) { dslot=di; break; }
                 t->dying[dslot].unit_id=d->unit->id;
-                t->dying[dslot].frames=18;
+                t->dying[dslot].frames=36;
             }
             if (!heal && (e->value>0 || e->event==AOW_CMD_TACTICAL_ATTACK) && !later_hit)
                 aow_ui_session_play_ui_sfx(s,pick_unit_hit_death_sfx(s,d->unit,true));
-        } else if (d && !heal && e->value>0) {
+        } else if (damage) {
             aow_ui_session_play_ui_sfx(s,pick_unit_hit_death_sfx(s,d->unit,false));
         } else if (!heal && e->event==AOW_CMD_TACTICAL_ATTACK && e->value==0) {
             aow_ui_session_play_ui_sfx(s,pick_sfx_vfs(s,"Sfx/Attack/A_Miss1.WAV","Sfx/Attack/A_Sword1.WAV"));
@@ -615,6 +756,57 @@ static aow_sprite_t *tactical_sprite(aow_ui_session_t *s, const char *path, uint
 
 static void draw_fx(aow_ui_session_t *s)
 {
+    static const char arrows[]="Images/TCombat/Objects/Arrow.ILB";
+    static const char balls[]="Images/TCombat/Objects/Balls.ILB";
+    static const char bolts[]="Images/TCombat/Objects/Bolts.ILB";
+    static const char hit_small[]="Images/TCombat/Objects/BHSml1.ILB";
+    static const char hit_medium[]="Images/TCombat/Objects/BHMed1.ILB";
+    static const char hit_big[]="Images/TCombat/Objects/BHBig1.ILB";
+    static const char seffect[]="Images/TCombat/Objects/SEffect.ILB";
+    static const char combat[]="Images/Combat.ILB";
+    static const struct {
+        const char *path;
+        unsigned base, count;
+        int size;
+    } retail[]={
+        [FX_ARROW]={arrows,0,24,26},
+        [FX_JAVELIN]={arrows,100,24,26},
+        [FX_POISON_DART]={arrows,200,24,26},
+        [FX_DEATH_JAVELIN]={arrows,300,24,26},
+        [FX_BOULDER]={balls,7,8,26},
+        [FX_STONES]={balls,3,4,26},
+        [FX_MUSKET]={balls,2,1,26},
+        [FX_DEATH_BOLT]={bolts,0,10,36},
+        [FX_HOLY_BOLT]={bolts,10,10,36},
+        [FX_COLD_BOLT]={bolts,20,10,36},
+        [FX_LIGHTNING_BOLT]={bolts,30,20,36},
+        [FX_MAGIC_BOLT]={bolts,50,10,36},
+        [FX_POISON_BOLT]={bolts,60,8,36},
+        [FX_FIRE_BREATH]={bolts,70,8,36},
+        [FX_DEATH_BREATH]={bolts,80,8,36},
+        [FX_COLD_BREATH]={bolts,90,8,36},
+        [FX_POISON_BREATH]={bolts,100,8,36},
+        [FX_HOLY_BREATH]={bolts,110,8,36},
+        [FX_BLOOD_SMALL]={hit_small,0,8,42},
+        [FX_BLOOD_MEDIUM]={hit_medium,0,10,42},
+        [FX_BLOOD_BIG]={hit_big,0,16,42},
+        [FX_ALT_BLOOD_SMALL]={hit_small,20,7,42},
+        [FX_ALT_BLOOD_MEDIUM]={hit_medium,20,9,42},
+        [FX_ALT_BLOOD_BIG]={hit_big,20,8,42},
+        [FX_FLYING_BLOOD_SMALL]={"Images/TCombat/Objects/BFSml1.ILB",0,12,42},
+        [FX_FLYING_BLOOD_MEDIUM]={"Images/TCombat/Objects/BFMed1.ILB",0,12,42},
+        [FX_FLYING_BLOOD_BIG]={"Images/TCombat/Objects/BFBig1.ILB",0,12,42},
+        [FX_MELEE_SPARK]={"Images/TCombat/Misc.ILB",10,6,42},
+        [FX_WALL_CRUMBLE]={"Images/TCombat/City/C_Tile.ILB",20,9,54},
+        [FX_HEAL_TOUCH]={seffect,160,16,54},
+        [FX_TURN_UNDEAD]={seffect,140,10,54},
+        [FX_WEB]={seffect,42,4,54},
+        [FX_ENTANGLE]={seffect,80,7,54},
+        [FX_POSSESS]={seffect,90,22,54},
+        [FX_DAZE]={seffect,20,22,54},
+        [FX_SEDUCE]={combat,30,12,54},
+        [FX_CHARM]={combat,99,16,54}
+    };
     static const char *const paths[]={"Images/SMOKE.ILB",NULL,"Images/A_FIRE.ILB",
         "Images/A_ICE.ILB","Images/A_lghtn.ILB","Images/A_death.ILB","Images/A_LIFE.ILB"};
     static const unsigned counts[]={42,0,45,33,6,12,30};
@@ -643,31 +835,28 @@ static void draw_fx(aow_ui_session_t *s)
         bool ranged=fx->kind==AOW_TC_FX_RANGED;
         const char *path;
         unsigned slot;
+        int w=fx->kind==AOW_TC_FX_LIGHTNING?43:60;
+        int h=fx->kind==AOW_TC_FX_LIGHTNING?49:65;
+        int32_t value=fx->value;
+        bool directional=ranged && (value==FX_ARROW || (value>=FX_JAVELIN && value<=FX_DEATH_JAVELIN));
+        unsigned sector24=0;
         if (ranged) {
             double sx,sy, fraction=fx->max_frames?(double)fx->frame/fx->max_frames:1;
-            double x_end=x, y_end=y;
             aow_camera_hex_to_screen(cam,fx->from_col,fx->from_row,&sx,&sy);
-            x=sx+(x-sx)*fraction; y=sy+(y-sy)*fraction;
-            if (fx->value==0) {
-                double vx=x_end-sx, vy=y_end-sy;
-                unsigned dir=0;
-                if (vx!=0.0 || vy!=0.0) {
-                    double ang=atan2(vx,-vy); /* 0 = North, +PI/2 = East */
-                    int sector=(int)floor((ang*(3.0/3.14159265358979323846))+0.5);
-                    dir=(unsigned)((sector%6+6)%6);
-                }
-                path="Images/TCombat/Objects/Arrow.ILB";
-                slot=(dir*20u+fx->frame%4u)%120u;
-                aow_sprite_t *sprite=tactical_sprite(s,path,slot);
-                if (sprite) {
-                    int w=(int)(24*cam->zoom), h=(int)(24*cam->zoom);
-                    aow_renderer_draw_sprite(&s->renderer,sprite,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
-                                             (aow_color_t){255,255,255,255});
-                    continue;
-                }
-            }
+            double vx=x-sx, vy=y-sy;
+            x=sx+vx*fraction;
+            y=sy+vy*fraction;
+            if (directional && (vx!=0.0 || vy!=0.0))
+                sector24=(unsigned)(((int)floor(atan2(vx,-vy)*(12.0/3.14159265358979323846)+0.5)%24+24)%24);
         }
-        {
+        if (directional || (ranged && value>=FX_BOULDER && value<=FX_HOLY_BREATH) ||
+            (value>=FX_BLOOD_SMALL && value<=FX_CHARM)) {
+            path=retail[value].path;
+            slot=retail[value].base;
+            if (directional) slot+=sector24;
+            else if (fx->max_frames) slot+=(unsigned)fx->frame*retail[value].count/fx->max_frames;
+            w=h=retail[value].size;
+        } else {
             path=paths[fx->kind];
             unsigned fcount=counts[fx->kind];
             switch (fx->value) {
@@ -695,8 +884,8 @@ static void draw_fx(aow_ui_session_t *s)
         }
         aow_sprite_t *sprite=path?tactical_sprite(s,path,slot):NULL;
         if (sprite) {
-            int w=(int)(60*cam->zoom), h=(int)(65*cam->zoom);
-            if (fx->kind==AOW_TC_FX_LIGHTNING) { w=(int)(43*cam->zoom); h=(int)(49*cam->zoom); }
+            w=(int)(w*cam->zoom);
+            h=(int)(h*cam->zoom);
             aow_renderer_draw_sprite(&s->renderer,sprite,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
                                      (aow_color_t){255,255,255,255});
         } else {
@@ -707,17 +896,89 @@ static void draw_fx(aow_ui_session_t *s)
     }
 }
 
+static void unit_screen_position(const aow_ui_session_t *s, const fighter_t *f, double *x, double *y)
+{
+    const aow_camera_t *cam=&s->renderer.camera;
+    const aow_ui_tactical_state_t *t=&s->tactical;
+    double dx,dy;
+    aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,x,y);
+    unit_render_offset(t,cam,f,t->move_active && f->unit->id==t->move_unit_id,&dx,&dy);
+    *x+=dx*cam->zoom;
+    *y+=dy*cam->zoom;
+}
+
+static void draw_unit_status(aow_ui_session_t *s, const aow_sim_unit_t *u, double x, double y)
+{
+    static const char seffect[]="Images/TCombat/Objects/SEffect.ILB";
+    static const char twinkle[]="Images/Effects/TwinkGr.ILB";
+    static const struct {
+        uint32_t mask;
+        const char *path;
+        uint32_t base,frames;
+    } effects[]={
+        {AOW_TC_ST_POISONED,seffect,70,8},
+        {AOW_TC_ST_FROZEN,seffect,8,9},
+        {AOW_TC_ST_PARALYZED,seffect,20,22},
+        {AOW_TC_ST_PETRIFIED,seffect,86,6},
+        {AOW_TC_ST_WEBBED,seffect,44,1},
+        {AOW_TC_ST_CURSED,seffect,46,4},
+        {AOW_TC_ST_PANICKED|AOW_TC_ST_SLOWED,seffect,50,16},
+        {AOW_TC_ST_FIRE_HALO,"Images/Effects/FireSm2.ILB",0,14},
+        {AOW_TC_ST_BLESSED|AOW_TC_ST_HASTED|AOW_TC_ST_STONE_SKIN,twinkle,0,16}
+    };
+    static const aow_color_t colors[]={
+        {70,200,70,255},{90,220,240,255},{240,220,60,255},{150,150,150,255},
+        {240,240,240,255},{180,90,200,255},{235,190,50,255},{180,90,200,255},
+        {240,220,60,255},{70,120,240,255},{150,150,150,255},{255,130,40,255}
+    };
+    const aow_camera_t *cam=&s->renderer.camera;
+    aow_rect_t pip={(int)x+10,(int)y-24,6,6};
+    bool overlay_drawn=false,morale_covered=false;
+    for (size_t i=0;i<sizeof effects/sizeof effects[0];i++) {
+        if (!(u->tactical_status & effects[i].mask)) continue;
+        uint32_t slot=effects[i].base+(uint32_t)((s->frame_count/4u)%effects[i].frames);
+        aow_sprite_t *sprite=tactical_sprite(s,effects[i].path,slot);
+        if (!sprite) continue;
+        int w=(int)fmax(1.0,sprite->surface.width*cam->zoom);
+        int h=(int)fmax(1.0,sprite->surface.height*cam->zoom);
+        aow_rect_t dst={(int)x-w/2,(int)(y-cam->hex_h*cam->zoom*0.52)-h/2,w,h};
+        aow_renderer_draw_sprite(&s->renderer,sprite,dst,(aow_color_t){255,255,255,255});
+        overlay_drawn=true;
+        if (dst.x<pip.x+pip.w && pip.x<dst.x+dst.w && dst.y<pip.y+pip.h && pip.y<dst.y+dst.h)
+            morale_covered=true;
+    }
+    if (!overlay_drawn) {
+        int n=0;
+        for (size_t bit=0;bit<sizeof colors/sizeof colors[0] && n<4;bit++) {
+            if (!(u->tactical_status & (1u<<bit))) continue;
+            aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-13+n*7,(int)y-24,6,6},colors[bit]);
+            ++n;
+        }
+    }
+    if (!morale_covered && u->morale<=40) {
+        aow_color_t color=(u->tactical_status & AOW_TC_ST_PANICKED) || u->morale<=20 ?
+            (aow_color_t){230,48,48,255} : (aow_color_t){235,175,45,255};
+        aow_renderer_fill_rect(&s->renderer,pip,color);
+    }
+}
+
 static void draw_field(aow_ui_session_t *s, const field_t *field)
 {
     const aow_tactical_battle_t *b=&s->sim.battle;
     aow_camera_t *cam=&s->renderer.camera;
     (void)aow_hex_renderer_draw(&s->hex_renderer,&s->tactical.map,cam);
-    if (field->actor && s->assets[AOW_UI_ASSET_COMBAT].loaded) {
+    aow_ui_asset_t *combat=&s->assets[AOW_UI_ASSET_COMBAT];
+    if (field->actor && combat->loaded) {
         double x,y;
-        aow_camera_hex_to_screen(cam,field->actor->pos.x,field->actor->pos.y,&x,&y);
-        int w=(int)(39*cam->zoom), h=(int)(37*cam->zoom);
-        (void)aow_ui_draw_asset_slot(&s->ui,&s->assets[AOW_UI_ASSET_COMBAT],2,
-                                    (aow_rect_t){(int)x-w/2,(int)y-h/2,w,h});
+        unit_screen_position(s,field->actor,&x,&y);
+        int pulse=(int)((s->frame_count/6u)%6u);
+        if (pulse>3) pulse=6-pulse;
+        int w=(int)((39+pulse*2)*cam->zoom), h=(int)((37+pulse*2)*cam->zoom);
+        char prefix[80];
+        snprintf(prefix,sizeof prefix,"ui-%s",combat->sprite_key);
+        aow_sprite_t *ring=aow_sprite_cache_load_ilb_slot(&s->renderer.cache,&combat->library,prefix,2);
+        if (ring) aow_renderer_draw_sprite(&s->renderer,ring,(aow_rect_t){(int)x-w/2,(int)y-h/2,w,h},
+                                           (aow_color_t){255,255,255,(uint8_t)(225+pulse*10)});
     }
     aow_hex_bounds_t bounds=aow_camera_visible_hex_rect(cam,FIELD_W,FIELD_H);
     const aow_map_level_t *mlvl = (b->has_map && b->map.level_count && b->map.levels[0].hexes)
@@ -735,8 +996,9 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         int px=(int)sx, py=(int)sy;
         if (has_feat) {
             if (obs & AOW_TC_OBS_WATER) {
-                aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
-                                  (aow_color_t){40,95,155,190},(aow_color_t){30,80,140,120});
+                if (!s->hex_renderer.has_water_anim)
+                    aow_soft_draw_hex(&s->renderer.framebuffer,sx,sy,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
+                                      (aow_color_t){40,95,155,190},(aow_color_t){30,80,140,120});
             } else if (obs & AOW_TC_OBS_IMPASSABLE) {
                 if (!s->tactical.map.layers[0][k].overlay_sprite_key) {
                     aow_renderer_fill_rect(&s->renderer,(aow_rect_t){px-9,py-7,18,14},(aow_color_t){95,92,88,235});
@@ -770,9 +1032,9 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
     for (int i=0;i<field->count;i++) {
         const fighter_t *f=&field->roster[i];
         double x,y;
-        aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,&x,&y);
         if (f->unit->hp<=0) {
             if (dying_frames_for(&s->tactical,f->unit->id)) continue;
+            aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,&x,&y);
             aow_sprite_t *blood=tactical_sprite(s,"Images/TCombat/Objects/GndBlood.ILB",f->unit->id%8u);
             if (blood) {
                 int w=(int)(28*cam->zoom), h=(int)(20*cam->zoom);
@@ -785,16 +1047,8 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
             if (sprite) aow_renderer_draw_sprite(&s->renderer,sprite,(aow_rect_t){(int)x-12,(int)y-8,24,16},(aow_color_t){255,255,255,255});
             else aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-7,(int)y+4,14,3},(aow_color_t){100,72,65,255});
         } else {
-            static const aow_color_t colors[12]={{70,200,70,255},{90,220,240,255},{240,220,60,255},{150,150,150,255},{240,240,240,255},{180,90,200,255},{235,190,50,255},{180,90,200,255},{240,220,60,255},{70,120,240,255},{150,150,150,255},{255,130,40,255}};
-            unsigned n=0;
-            for (unsigned bit=0;bit<12 && n<4;bit++) if (f->unit->tactical_status&(1u<<bit)) {
-                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x-13+(int)n*7,(int)y-24,6,6},colors[bit]);
-                n++;
-            }
-            if ((f->unit->tactical_status & AOW_TC_ST_PANICKED) || f->unit->morale <= 20)
-                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x+10,(int)y-24,6,6},(aow_color_t){230,48,48,255});
-            else if (f->unit->morale <= 40)
-                aow_renderer_fill_rect(&s->renderer,(aow_rect_t){(int)x+10,(int)y-24,6,6},(aow_color_t){235,175,45,255});
+            unit_screen_position(s,f,&x,&y);
+            draw_unit_status(s,f->unit,x,y);
         }
     }
     if (field->actor && field->has_hover && s->tactical.hover_path_valid &&
@@ -863,17 +1117,11 @@ static void draw_field(aow_ui_session_t *s, const field_t *field)
         const fighter_t *f=&field->roster[i];
         if (f->unit->id!=s->tactical.flash_unit_id || f->unit->hp<=0) continue;
         double x,y;
-        aow_camera_hex_to_screen(cam,f->pos.x,f->pos.y,&x,&y);
-        if (s->tactical.move_active && f->unit->id==s->tactical.move_unit_id) {
-            float remaining=1.0f-s->tactical.move_t;
-            double inv=(double)(remaining*remaining*remaining);
-            x+=(s->tactical.move_from_x-s->tactical.move_to_x)*inv*cam->zoom;
-            y+=(s->tactical.move_from_y-s->tactical.move_to_y)*inv*cam->zoom;
-        }
+        unit_screen_position(s,f,&x,&y);
         aow_soft_draw_hex(&s->renderer.framebuffer,x,y,cam->hex_w*cam->zoom,cam->hex_h*cam->zoom,
-                          (aow_color_t){0,0,0,0},(aow_color_t){190,24,44,255});
+                          (aow_color_t){0,0,0,0},(aow_color_t){190,24,44,85});
         aow_soft_draw_hex(&s->renderer.framebuffer,x,y,cam->hex_w*cam->zoom-2,cam->hex_h*cam->zoom-2,
-                          (aow_color_t){0,0,0,0},(aow_color_t){255,205,70,255});
+                          (aow_color_t){0,0,0,0},(aow_color_t){255,205,70,70});
         break;
     }
 }
@@ -919,6 +1167,26 @@ static void combat_log(aow_ui_session_t *s, aow_rect_t area)
     }
 }
 
+static int32_t tc_hex_dir(int32_t fx, int32_t fy, int32_t tx, int32_t ty)
+{
+    for (int32_t d=0;d<6;d++) {
+        aow_hex_t next=aow_hex_neighbor((aow_hex_t){fx,fy},(aow_hex_direction_t)d);
+        if (next.x==tx && next.y==ty) return d;
+    }
+    if (tx<fx) return ty<fy?AOW_HEX_NW:AOW_HEX_SW;
+    if (tx>fx) return ty<fy?AOW_HEX_NE:AOW_HEX_SE;
+    return ty<fy?AOW_HEX_N:AOW_HEX_S;
+}
+
+static void set_tc_move_segment(aow_ui_tactical_state_t *t, const aow_camera_t *cam)
+{
+    aow_sim_pos_t from=t->move_path[t->move_path_step];
+    aow_sim_pos_t to=t->move_path[t->move_path_step+1u];
+    aow_camera_hex_to_world(cam,from.x,from.y,&t->move_from_x,&t->move_from_y);
+    aow_camera_hex_to_world(cam,to.x,to.y,&t->move_to_x,&t->move_to_y);
+    t->move_facing=tc_hex_dir(from.x,from.y,to.x,to.y);
+}
+
 static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t kind,
                 uint32_t target, aow_sim_pos_t pos, int argument)
 {
@@ -929,9 +1197,7 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
     }
     if (!field->actor) return;
     const aow_sim_unit_t *actor=field->actor->unit;
-    double from_x=0,from_y=0;
-    if (kind==AOW_CMD_TACTICAL_MOVE)
-        aow_camera_hex_to_world(&s->renderer.camera,field->actor->pos.x,field->actor->pos.y,&from_x,&from_y);
+    aow_sim_pos_t old_pos=field->actor->pos;
     aow_sim_cmd_t cmd={.kind=kind,.tick=sim->sim_tick,.combat_id=sim->battle.combat_id,
         .actor_id=actor->id,.player=actor->owner,.target_id=target,.destination=pos,.argument=argument};
     if (kind==AOW_CMD_TACTICAL_CAST) {
@@ -944,20 +1210,32 @@ static void act(aow_ui_session_t *s, const field_t *field, aow_sim_cmd_kind_t ki
     }
     /* The defending side can act during another player's strategic turn. */
     if (aow_sim_combat_step(sim,&cmd)) {
+        if ((kind==AOW_CMD_TACTICAL_ATTACK && cmd.argument==3) || kind==AOW_CMD_TACTICAL_ABILITY)
+            update_fx(s,&s->tactical,&sim->battle,field,&cmd);
         s->tactical.selected_spell_id=0;
         s->tactical.active_ability=0;
         if (kind==AOW_CMD_TACTICAL_MOVE) {
-            if (s->tactical.move_active && s->tactical.move_unit_id==actor->id) {
-                float remaining=1.0f-s->tactical.move_t;
-                double inv=(double)(remaining*remaining*remaining);
-                from_x=s->tactical.move_to_x+(s->tactical.move_from_x-s->tactical.move_to_x)*inv;
-                from_y=s->tactical.move_to_y+(s->tactical.move_from_y-s->tactical.move_to_y)*inv;
+            aow_ui_tactical_state_t *t=&s->tactical;
+            size_t n=2;
+            t->move_path[0]=old_pos;
+            if (t->hover_path_valid && t->hover_path_unit_id==actor->id &&
+                t->hover_path_origin.x==old_pos.x && t->hover_path_origin.y==old_pos.y &&
+                t->hover_path_len>0) {
+                aow_sim_pos_t last=t->hover_path[t->hover_path_len-1];
+                if (last.x==pos.x && last.y==pos.y) {
+                    size_t cap=sizeof t->move_path/sizeof t->move_path[0];
+                    size_t steps=t->hover_path_len<cap?t->hover_path_len:cap-1u;
+                    memcpy(t->move_path+1,t->hover_path,steps*sizeof t->move_path[0]);
+                    n=steps+1u;
+                }
             }
-            s->tactical.move_unit_id=actor->id;
-            s->tactical.move_from_x=from_x; s->tactical.move_from_y=from_y;
-            aow_camera_hex_to_world(&s->renderer.camera,pos.x,pos.y,
-                                    &s->tactical.move_to_x,&s->tactical.move_to_y);
-            s->tactical.move_t=0.0f; s->tactical.move_active=true;
+            t->move_path[n-1]=pos;
+            t->move_path_step=0;
+            t->move_path_len=(uint8_t)n;
+            t->move_t=0.0f;
+            t->move_active=true;
+            t->move_unit_id=actor->id;
+            set_tc_move_segment(t,&s->renderer.camera);
             aow_ui_session_play_ui_sfx(s,pick_unit_move_sfx(s,actor));
         }
         else if (kind==AOW_CMD_TACTICAL_ATTACK) {
@@ -1259,13 +1537,22 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     bool first=!s->tactical.cell_cap;
     if (!allocate_field(s)) return;
     if (!draw) {
-        if (s->tactical.move_active) {
-            s->tactical.move_t+=0.12f;
-            if (s->tactical.move_t>=1.0f) {
-                s->tactical.move_active=false;
-                s->tactical.move_t=1.0f;
+        aow_ui_tactical_state_t *t=&s->tactical;
+        if (t->move_active) {
+            t->move_t+=0.14f;
+            if (t->move_t>=1.0f) {
+                if (t->move_path_step+2u<t->move_path_len) {
+                    ++t->move_path_step;
+                    t->move_t=fminf(fmaxf(t->move_t-1.0f,0.0f),nextafterf(1.0f,0.0f));
+                    set_tc_move_segment(t,&s->renderer.camera);
+                } else {
+                    t->move_active=false;
+                    t->move_t=1.0f;
+                    t->move_path_len=0;
+                }
             }
         }
+        if (s->tactical.hurt_frames>0) --s->tactical.hurt_frames;
         if (s->tactical.flash_frames>0) --s->tactical.flash_frames;
         if (s->tactical.lunge_frames>0) --s->tactical.lunge_frames;
         if (s->tactical.attack_anim_frames>0) --s->tactical.attack_anim_frames;
@@ -1274,7 +1561,7 @@ static void do_tactical(aow_ui_session_t *s, bool draw)
     }
     field_t field={0};
     sync_field(s,&field);
-    if (!draw) update_fx(s,&s->tactical,b,&field);
+    if (!draw) update_fx(s,&s->tactical,b,&field,NULL);
     aow_camera_t *cam=&s->renderer.camera;
     if (first && cam->zoom>0) {
         double x,y;

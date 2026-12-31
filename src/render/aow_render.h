@@ -132,6 +132,12 @@ enum {
     AOW_CELL_FLAG_GATEWAY_DOWN = 1u << 4,
     AOW_CELL_FLAG_EVENT_SIGN = 1u << 7
 };
+enum {
+    AOW_CELL_FX_AMSHELL = 1u << 0,
+    AOW_CELL_FX_FIREWALL = 1u << 1,
+    AOW_CELL_FX_SMOKE = 1u << 2,
+    AOW_CELL_FX_THORNS = 1u << 3
+};
 typedef struct {
     aow_hex_terrain_t terrain;
     aow_hex_feature_t feature;
@@ -142,6 +148,9 @@ typedef struct {
     const char *road_arm_keys[6];
     uint8_t terraform_overlay; /* 0=none, 1=ice, 2=barren, 3=fertile, 4=holy, 5=unholy, 6=poison */
     bool enchanted;
+    const aow_image_sequence_t *overlay_anim_seq;
+    const aow_image_sequence_t *structure_anim_seq;
+    uint32_t cell_fx_flags;
 } aow_hex_render_cell_t;
 typedef struct {
     int32_t col, row;
@@ -152,6 +161,9 @@ typedef struct {
     bool selected, is_leader, flip_x;
     uint8_t race_id;
     uint8_t hp_pips, hp_max, mp_pips, mp_max, stack_count; /* Pips 0..8, stack 1..8. */
+    const char *shadow_sprite_key;
+    const char *overlay_sprite_key;
+    int32_t overlay_ox, overlay_oy; /* Relative to the base sprite. */
 } aow_hex_render_unit_t;
 typedef struct { int32_t col, row; aow_hex_layer_t layer; uint8_t turn_index; bool is_attack; } aow_hex_path_step_t;
 enum { AOW_MINIMAP_HIDE_CITIES = 1u, AOW_MINIMAP_HIDE_UNITS = 2u, AOW_MINIMAP_HIDE_TERRAIN = 4u };
@@ -168,6 +180,7 @@ typedef struct {
     uint32_t water_anim_frame, flags;
     uint8_t minimap_filters;
     bool has_selection, show_grid, show_fog, parchment_shroud;
+    uint32_t anim_tick; /* 60 Hz frame tick; if 0 falls back to water_anim_frame * 8u */
 } aow_hex_render_map_t;
 
 typedef struct { const char *label; uint32_t action; bool enabled; } aow_radial_item_t;
@@ -215,6 +228,8 @@ typedef struct {
     aow_ilb_t terrain[AOW_TERRAIN_LAVA + 1], features[7];
     aow_ilb_t earth, water, city, flags, font, shields, hextrans;
     aow_ilb_t water_anim, unit_shadow;
+    aow_ilb_t amshell, firesm, smoke;
+    aow_ilb_t gnd_holy, gnd_unholy, gnd_poison;
     aow_ilb_t targhex, icon_move;
     aow_ilb_t scan_obj;
     aow_ilb_t cities[4];
@@ -226,6 +241,8 @@ typedef struct {
     bool has_earth, has_water, has_city, has_flags, has_font, has_shields, has_cities[4];
     bool has_hextrans;
     bool has_water_anim, has_unit_shadow;
+    bool has_amshell, has_firesm, has_smoke;
+    bool has_gnd_holy, has_gnd_unholy, has_gnd_poison;
     bool has_targhex, has_icon_move;
     bool has_scan_obj;
     aow_surface_t minimap_cache;
@@ -314,10 +331,26 @@ typedef enum {
     AOW_UNIT_ANIM_WALK = 1,
     AOW_UNIT_ANIM_ATTACK = 2,
     AOW_UNIT_ANIM_CAST = 3,
-    AOW_UNIT_ANIM_DEATH = 4
+    AOW_UNIT_ANIM_DEATH = 4,
+    AOW_UNIT_ANIM_HURT = 5
 } aow_unit_anim_state_t;
 
+typedef struct {
+    const char *sprite_key;
+    const char *overlay_key;
+    const char *shadow_key;
+    int32_t offset_x, offset_y;
+    int32_t overlay_ox, overlay_oy; /* Relative to the base sprite. */
+} aow_unit_anim_frame_t;
+
 const char *aow_hex_renderer_ensure_sprite(aow_hex_renderer_t *hex, const char *ilb_path, uint32_t slot_index);
+const char *aow_hex_renderer_eval_sequence(aow_hex_renderer_t *hex,
+    const aow_image_sequence_t *seq, uint32_t anim_tick, bool clamp_end,
+    int32_t *out_ox, int32_t *out_oy);
+bool aow_hex_renderer_resolve_unit_frame(aow_hex_renderer_t *hex,
+    const aow_ruleset_t *rules, const aow_gfx_def_t *gfx,
+    const aow_unit_def_t *unit_def, int32_t facing,
+    aow_unit_anim_state_t anim, uint32_t anim_tick, aow_unit_anim_frame_t *out);
 const char *aow_hex_renderer_resolve_unit_anim(aow_hex_renderer_t *hex,
     const aow_ruleset_t *rules, const aow_gfx_def_t *gfx,
     const aow_unit_def_t *unit_def, int32_t facing,

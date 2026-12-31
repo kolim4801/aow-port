@@ -862,3 +862,40 @@ rss_mb=86.891
 - **Debug (`build/`):** 0 warnings (`-Werror`), **14/14** CTests passed (`4.00s`).
 - **Release (`-DCMAKE_BUILD_TYPE=Release`):** **0 warnings**, **14/14** CTests passed (`3.82s`).
 - **ASan+UBSan (`-O1`):** 0 warnings, `l3_sim` (`0.20s`), `l3_ui` (`3.41s`), `l4_ai` (`0.35s`), and `l5_net` (`3.41s`) passed (**4/4**, `7.38s`) with **0 errors and 0 leaks**.
+
+## Track 20 — Complete Original Animation Parity & ILB `show_info` Glow-Blend Fix (`T01`–`T20`)
+
+| Area | Summary | Status |
+| --- | --- | --- |
+| Animation Sequences & World Rendering | Added `aow_hex_renderer_eval_sequence()` (modes `0`, `1` full-lib, `4` frame list, `5` ping-pong, `clamp_end`, `step = (frame_delay + 1) * 3`), `aow_hex_renderer_resolve_unit_frame()` (1:1 facing, per-direction shadows `slots[24+dir]`, recursive `seq->overlay` with relative offsets for Dark Elf Shadow etc.), and `draw_anim_seq_chain()` (max depth 4); full `water_anim.slot_count` cycling (tint alpha raised to 180 after ILB glow-blend fix), animated `gnd_holy`/`gnd_unholy`/`gnd_poison` overlays, `cell_fx_flags` (`AOW_CELL_FX_SMOKE`, `FIREWALL`, `AMSHELL`, `THORNS`), and per-direction unit shadows + overlay rendering (`src/render/aow_render.h`, `src/render/hex_render.c`). `draw_objects` layers base `osp`/`ssp` sprites before `draw_anim_seq_chain()` so animated glow/banner overlays (e.g., northern watchtower) never hide their base sprite | Done |
+| ILB Glow Blending | Decoded retail `record_version >= 3` `show_info[8]` blend modes (`TShowMode=2`, `TBlendMode`: `bmAlpha`/`bmLinearAlpha`, `bmBrighten`/`bmIntensity` glow blending; `bmShadow` untouched), eliminating opaque black boxes on `Epl_dng2.ILB`, `Str_node.ILB`, `AMShell.ILB`, `WaterAnm.ILB`, `ExplBig.ILB`; `src/fmt/ilb.c` also routes indexed sprites with partial `show_info` alpha through `blend()`, resolving the `aio-git-gate` advisory finding | Done |
+| Strategic & Tactical Animation | Verified animated `Cursors.ilb` ranges (`49..51`, `80..83`, `52..55`), multi-hex strategic & tactical `move_path[32]` + `move_facing`, `structure_anim_seq = NULL` guard for cities/razed sites, strategic spell/raze FX (`strat_fx[8]`), End-Turn `TBTurnBt.ILB` animation, tactical `AOW_UNIT_ANIM_HURT`, 36f death, pulsing active-unit ring, hit flash, animated `SEffect.ILB`/`FireSm2.ILB`/`TwinkGr.ILB` status overlays, 24-sector `Arrow.ILB` (`0/100/200/300`), `Balls.ILB`, `Bolts.ILB`, damage-scaled `BHSml1..BHBig1`/`BFSml1..BFBig1` blood (red vs alt via `gfx->type`), `TCombat/Misc.ILB` melee sparks, `TCombat/City/C_Tile.ILB` wall crumble, and `SEffect.ILB`/`Combat.ILB` ability FX (`src/ui/aow_ui.h`, `src/ui/ui_widgets.c`, `src/ui/ui_strategic.c`, `src/ui/ui_tactical.c`) | Done |
+| Tests & Rebase | `test_track20_animation_sequences()` (`tests/test_l2_render.c`), `test_track20_animations()` and updated `flow()` active FX range `2..6` (`tests/test_l3_ui.c`); base commit `origin/main` `8a0c7f8` (`v1.0.1` setup wizard on top of `55a4146`) | Done |
+
+### Verification Matrix (`Track 20`)
+
+```text
+strategic_sync_us=52.105
+strategic_frame_us=5683.977
+pathfind_us=6.564
+vision_us=12.932
+rss_mb=91.262
+soft_blit_1to1_mpix_s=622.742
+soft_blit_scaled_mpix_s=320.027
+soft_blit_bilinear_mpix_s=62.566
+soft_fill_opaque_mpix_s=18891.134
+soft_fill_alpha_mpix_s=638.169
+soft_text_ilb_us=2.069
+```
+
+- **Debug CTest:** 0 warnings, **15/15** PASS (`3.47s`).
+- **Release CTest:** 0 warnings, **15/15** PASS (`3.16s`); quiet Release `aow-bench` results above.
+- **ASan+UBSan (`-O1`):** 0 warnings, `l1_fmt`, `l2_render`, `l3_sim`, `l3_ui`, and `l4_ai`: **5/5** PASS (`12.34s`), verified before the 2-line `draw_objects` reorder; `hex_render.c` re-verified by Debug+Release **15/15**.
+- **Visual verification:** `port-01-title-v11-t20.png`, `port-02-roc-v11-t20.png` (northern watchtower + skull dungeon clean, zero black box), and `port-03-keepers-v11-t20.png` (both Magic Nodes clean with translucent cyan mana haze, zero black blobs) uploaded to `pcloud:AI Archive/aow-port-comparison/`.
+
+### Next Queue (Track 21+ Handoff for Future Agents)
+
+1. Retail `Dict/Release.mld` elemental immunity/protection wording in `aow_sim_unit_effective_elemental_flags()` (`src/sim/sim_world.c:135`: `"Renders the unit immune to <elem>-based attacks."`, `"Reduces the damage...by 50%."`, `"magically-based"`, `"physically-based"`).
+2. Retail `Dict/Release.mld` Dark Vision, Invisibility, all 9 terrain concealments (`"Allows the unit to travel unseen in..."`), and Smoke wording (`src/sim/sim_world.c:115, 365`).
+3. Silver/Gold medal rank promotion abilities (`d->silver_abilities`, `d->gold_abilities`) in `award()` (`src/sim/sim_combat.c:1016`) and Warmonger city production (`src/sim/sim_turn.c:1838`, including +1 Silver HP bonus).
+4. Hero equipped item abilities (`aow_item_def_t.abilities`) applied dynamically without mutating intrinsic `u->abilities` (`src/sim/sim_turn.c:1439`).
